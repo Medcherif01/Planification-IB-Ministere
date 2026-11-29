@@ -608,7 +608,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   // Sécurité plein écran & surveillance anti-fraude
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [terminatedReason, setTerminatedReason] = useState<string | null>(null);
+  const [exitConfirmInfo, setExitConfirmInfo] = useState<{ reason: string } | null>(null);
   const hasTriggeredViolationRef = useRef(false);
+  const hasBeaconSubmittedOnUnloadRef = useRef(false);
   const fullscreenEngagedRef = useRef(false);
   const examStartTimeRef = useRef(0);
   const answersRef = useRef(answers);
@@ -618,6 +620,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   const studentNameRef = useRef(studentName);
   const isLockedAlreadyRef = useRef(isLockedAlready);
   const isSubmittingRef = useRef(isSubmitting);
+  const exitConfirmInfoRef = useRef(exitConfirmInfo);
+  const showConfirmSubmitRef = useRef(showConfirmSubmit);
+  const isCalculatorOpenRef = useRef(isCalculatorOpen);
+  const drawingModalTargetRef = useRef(drawingModalTarget);
+  const zoomedDocRef = useRef(zoomedDoc);
   const handleSubmitRef = useRef<((forceAutoSubmit?: boolean, reason?: string) => Promise<void>) | null>(null);
 
   useEffect(() => { answersRef.current = answers; }, [answers]);
@@ -627,6 +634,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   useEffect(() => { studentNameRef.current = studentName; }, [studentName]);
   useEffect(() => { isLockedAlreadyRef.current = isLockedAlready; }, [isLockedAlready]);
   useEffect(() => { isSubmittingRef.current = isSubmitting; }, [isSubmitting]);
+  useEffect(() => { exitConfirmInfoRef.current = exitConfirmInfo; }, [exitConfirmInfo]);
+  useEffect(() => { showConfirmSubmitRef.current = showConfirmSubmit; }, [showConfirmSubmit]);
+  useEffect(() => { isCalculatorOpenRef.current = isCalculatorOpen; }, [isCalculatorOpen]);
+  useEffect(() => { drawingModalTargetRef.current = drawingModalTarget; }, [drawingModalTarget]);
+  useEffect(() => { zoomedDocRef.current = zoomedDoc; }, [zoomedDoc]);
 
   // Synchroniser le code d'accès si fourni par l'URL (ex: ?code=EVAL-1234-01)
   useEffect(() => {
@@ -1275,15 +1287,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     }
   };
 
-  // Mise à jour de la réponse (synchronisation immédiate des refs + auto-save local & MongoDB)
+  // Mise à jour de la réponse (synchronisation SYNCHRONE des refs avant setState + auto-save local & MongoDB)
   const handleResponseChange = (key: string, value: string) => {
     if (isLockedAlreadyRef.current) return;
-    setAnswers(prev => {
-      const next = { ...prev, [key]: value };
-      answersRef.current = next;
-      autoSaveDraftAnswers(next, drawingsRef.current);
-      return next;
-    });
+    const next = { ...answersRef.current, [key]: value };
+    answersRef.current = next;
+    setAnswers(next);
+    autoSaveDraftAnswers(next, drawingsRef.current);
   };
 
   // Insertion de symboles mathématiques, parenthèses (), accolades {}, crochets [] dans le textarea ciblé
@@ -1326,16 +1336,87 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     handleResponseChange(key, updated);
   };
 
-  // Sauvegarde d'un tracé géométrique ou dessin d'art (enregistrement serveur immédiat)
+  // Sauvegarde d'un tracé géométrique ou dessin d'art (synchronisation SYNCHRONE des refs + enregistrement serveur immédiat)
   const handleSaveDrawing = (dataUrl: string) => {
     if (!drawingModalTarget || isLockedAlreadyRef.current) return;
-    setDrawings(prev => {
-      const next = { ...prev, [drawingModalTarget]: dataUrl };
-      drawingsRef.current = next;
-      autoSaveDraftAnswers(answersRef.current, next, true);
-      return next;
-    });
+    const next = { ...drawingsRef.current, [drawingModalTarget]: dataUrl };
+    drawingsRef.current = next;
+    setDrawings(next);
+    autoSaveDraftAnswers(answersRef.current, next, true);
     setDrawingModalTarget(null);
+  };
+
+  // Capture instantanée triple-sécurité (brouillon local + refs React + champs DOM en cours de frappe)
+  // afin de garantir qu'aucune copie vierge ne soit jamais envoyée si l'élève a déjà saisi une réponse.
+  const collectLatestAnswersAndDrawings = (): {
+    mergedAnswers: Record<string, string>;
+    mergedDrawings: Record<string, string>;
+  } => {
+    const mergedAnswers: Record<string, string> = {};
+    const mergedDrawings: Record<string, string> = {};
+
+    // 1. Socle de sécurité depuis le brouillon localStorage
+    try {
+      const curEval = evaluationRef.current || evaluation;
+      const curNum = (studentNumberRef.current || studentNumber).trim();
+      if (curEval && curNum) {
+        const raw =
+          localStorage.getItem(`draft_eval_${curEval.accessCode}_${curNum}`) ||
+          (curEval.id ? localStorage.getItem(`draft_eval_${curEval.id}_${curNum}`) : null);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed?.answers && typeof parsed.answers === 'object') {
+            Object.entries(parsed.answers).forEach(([k, v]) => {
+              if (typeof v === 'string' && v.trim().length > 0) mergedAnswers[k] = v;
+            });
+          }
+          if (parsed?.drawings && typeof parsed.drawings === 'object') {
+            Object.entries(parsed.drawings).forEach(([k, v]) => {
+              if (typeof v === 'string' && v.length > 0) mergedDrawings[k] = v;
+            });
+          }
+        }
+      }
+    } catch {}
+
+    // 2. Superposer les refs React les plus récentes (préserve le brouillon si la ref était vide/non initialisée)
+    const refHasAnyAnswer = Object.values(answersRef.current || {}).some(
+      v => typeof v === 'string' && v.trim().length > 0
+    );
+    Object.entries(answersRef.current || {}).forEach(([k, v]) => {
+      if (typeof v === 'string') {
+        if (refHasAnyAnswer || v.trim().length > 0 || !(k in mergedAnswers)) {
+          mergedAnswers[k] = v;
+        }
+      }
+    });
+    const refHasAnyDrawing = Object.values(drawingsRef.current || {}).some(
+      v => typeof v === 'string' && v.length > 0
+    );
+    if (refHasAnyDrawing) {
+      Object.entries(drawingsRef.current || {}).forEach(([k, v]) => {
+        if (typeof v === 'string' && v.length > 0) {
+          mergedDrawings[k] = v;
+        }
+      });
+    }
+
+    // 3. Lire directement les <textarea id="textarea_..."> montés dans le DOM (capture même la dernière frappe en cours)
+    try {
+      if (typeof document !== 'undefined') {
+        const textareas = document.querySelectorAll<HTMLTextAreaElement>('textarea[id^="textarea_"]');
+        textareas.forEach(ta => {
+          const key = ta.id.replace(/^textarea_/, '');
+          if (key && typeof ta.value === 'string' && ta.value.trim().length > 0) {
+            mergedAnswers[key] = ta.value;
+          }
+        });
+      }
+    } catch {}
+
+    answersRef.current = mergedAnswers;
+    drawingsRef.current = mergedDrawings;
+    return { mergedAnswers, mergedDrawings };
   };
 
   // ── Calcul de l'avancement global ──────────────────────────────────────────
@@ -1353,14 +1434,14 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           subQuestions.forEach((_, sIdx) => {
             totalQuestionsCount++;
             const subKey = `${crit.criterion}_${exIdx}_sub_${sIdx}`;
-            if (answers[subKey] && answers[subKey].trim().length > 0) {
+            if ((answers[subKey] && answers[subKey].trim().length > 0) || Boolean(drawings[subKey])) {
               answeredQuestionsCount++;
             }
           });
         } else {
           totalQuestionsCount++;
           const key = `${crit.criterion}_${exIdx}`;
-          if (answers[key] && answers[key].trim().length > 0) {
+          if ((answers[key] && answers[key].trim().length > 0) || Boolean(drawings[key])) {
             answeredQuestionsCount++;
           }
         }
@@ -1371,12 +1452,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   // ── SÉCURITÉ DE PASSATION & PROTECTION DU PROCESSUS D'EXAMEN ──
   const isTakingExam = Boolean(evaluation && !existingSubmission && !isLockedAlready);
 
-  // Construction du payload de soumission synchronisé avec l'état le plus récent
+  // Construction du payload de soumission synchronisé avec l'état le plus récent (DOM + Refs + Brouillon)
   const buildSubmissionPayload = () => {
     const curEval = evaluationRef.current || evaluation;
     if (!curEval) return null;
-    const curAnswers = answersRef.current;
-    const curDrawings = drawingsRef.current;
+    const { mergedAnswers: curAnswers, mergedDrawings: curDrawings } = collectLatestAnswersAndDrawings();
     const curNum = (studentNumberRef.current || studentNumber).trim();
     const curName = (studentNameRef.current || studentName).trim();
     const isEnSubject = isEnglishSubject(curEval.subject);
@@ -1525,21 +1605,71 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     handleResponseChange(activeTextareaKey, updated);
   };
 
-  // ── PLEIN ÉCRAN PERSISTANT & CLÔTURE AUTOMATIQUE SUR TOUCHE ÉCHAP (ESCAPE) ──
-  // RÈGLE :
-  // - L'évaluation se déclenche automatiquement en plein écran persistant.
-  // - Le plein écran ne se quitte que lorsque l'élève clique sur "Soumettre ma copie" ou que le temps est écoulé.
-  // - Si l'élève appuie sur Échap (Escape) pour quitter le plein écran, l'évaluation se clôture et est soumise automatiquement.
+  // ── PLEIN ÉCRAN PERSISTANT, CONFIRMATION AVANT SORTIE & ENVOI AUTO SUR FERMETURE D'ONGLET ──
+  // RÈGLES :
+  // - Avant toute clôture liée à une sortie de page / Échap / Retour navigateur : afficher un message de confirmation
+  //   avertissant que quitter la page clôture l'examen et envoie immédiatement toutes les réponses déjà saisies.
+  // - Sauf en cas de fermeture de l'onglet (pagehide/unload) : toutes les réponses déjà saisies sont envoyées
+  //   automatiquement et immédiatement en soumission finale.
   useEffect(() => {
     if (!isTakingExam) return;
 
     examStartTimeRef.current = Date.now();
     hasTriggeredViolationRef.current = false;
+    hasBeaconSubmittedOnUnloadRef.current = false;
+
+    // Garde d'historique navigateur pour intercepter le bouton "Précédent" / geste retour tablette
+    try {
+      window.history.pushState({ ibExamGuard: true }, '', window.location.href);
+    } catch {}
 
     // Activer immédiatement le plein écran dès le lancement de l'épreuve
     enterFullscreen();
 
-    // 1. Suivi de l'état plein écran : si l'élève sort du plein écran via Échap (Escape), clôturer automatiquement l'évaluation
+    // Demande de confirmation avant clôture & envoi (sauvegarde instantanée des réponses saisies)
+    const requestExitConfirmation = (reason: string) => {
+      if (isSubmittingRef.current || isLockedAlreadyRef.current) return;
+      const { mergedAnswers, mergedDrawings } = collectLatestAnswersAndDrawings();
+      autoSaveDraftAnswers(mergedAnswers, mergedDrawings, true);
+      if (!exitConfirmInfoRef.current) {
+        setExitConfirmInfo({ reason });
+      }
+    };
+
+    // Envoi automatique immédiat et définitif en cas de fermeture de l'onglet ou de la fenêtre
+    const finalizeAndSendOnTabClose = () => {
+      if (isLockedAlreadyRef.current || isSubmittingRef.current || hasBeaconSubmittedOnUnloadRef.current) return;
+      hasBeaconSubmittedOnUnloadRef.current = true;
+
+      const payload = buildSubmissionPayload();
+      if (!payload || !payload.studentNumber || !payload.studentName) return;
+
+      const closeReason = "Fermeture de l'onglet — Copie enregistrée et envoyée automatiquement.";
+      sendBeaconAutoSave(
+        {
+          ...payload,
+          isLocked: true,
+          autoClosed: true,
+          submissionReason: closeReason,
+        },
+        'submit'
+      );
+
+      // Verrouillage local immédiat (sans effacer la file d'attente de synchronisation)
+      try {
+        const cleanNum = payload.studentNumber.trim();
+        const cleanCode = (payload.accessCode || '').trim().toUpperCase();
+        localStorage.setItem(`ib_locked_${payload.accessCode}_${cleanNum}`, 'true');
+        if (cleanCode) localStorage.setItem(`ib_locked_${cleanCode}_${cleanNum}`, 'true');
+        if (payload.evaluationId) {
+          localStorage.setItem(`ib_locked_${payload.evaluationId}_${cleanNum}`, 'true');
+        }
+        localStorage.removeItem(`timer_${payload.accessCode}_${cleanNum}`);
+        localStorage.removeItem(`timer_end_${payload.accessCode}_${cleanNum}`);
+      } catch {}
+    };
+
+    // 1. Suivi de l'état plein écran : si l'élève sort du plein écran, afficher la confirmation avant clôture
     const handleFullscreenChange = () => {
       const activeFs = Boolean(
         document.fullscreenElement ||
@@ -1554,22 +1684,29 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         fullscreenEngagedRef.current &&
         !isSubmittingRef.current &&
         !isLockedAlreadyRef.current &&
-        !hasTriggeredViolationRef.current &&
         document.visibilityState === 'visible'
       ) {
-        // L'élève a pressé Échap pour sortir du plein écran navigateur -> Clôture automatique immédiate
-        hasTriggeredViolationRef.current = true;
-        autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
-        handleSubmitRef.current?.(
-          true,
-          "Sortie du mode plein écran (touche Échap) — Évaluation clôturée automatiquement."
+        requestExitConfirmation(
+          "Sortie de la page / mode plein écran — Évaluation clôturée et réponses envoyées."
         );
         return;
       }
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
+      const { mergedAnswers, mergedDrawings } = collectLatestAnswersAndDrawings();
+      autoSaveDraftAnswers(mergedAnswers, mergedDrawings);
     };
 
-    // 2. Menu contextuel : autoriser la sélection et le copier-coller dans l'évaluation
+    // 2. Bouton Retour navigateur / geste retour tablette : rester sur la page et afficher la confirmation
+    const handlePopState = () => {
+      if (isSubmittingRef.current || isLockedAlreadyRef.current) return;
+      try {
+        window.history.pushState({ ibExamGuard: true }, '', window.location.href);
+      } catch {}
+      requestExitConfirmation(
+        "Tentative de quitter la page de l'examen (bouton Retour) — Évaluation clôturée et réponses envoyées."
+      );
+    };
+
+    // 3. Menu contextuel : autoriser la sélection et le copier-coller dans l'évaluation
     const handleContextMenu = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       const isInput = target && (target.tagName === 'TEXTAREA' || target.tagName === 'INPUT' || (target as any).isContentEditable);
@@ -1581,17 +1718,36 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       return false;
     };
 
-    // 3. Touche Échap (Escape) : clôture automatique immédiate de l'évaluation
+    // 4. Touche Échap (Escape) : fermer une sous-modale si ouverte, sinon afficher la confirmation avant clôture
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' || e.code === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (!isSubmittingRef.current && !isLockedAlreadyRef.current && !hasTriggeredViolationRef.current) {
-          hasTriggeredViolationRef.current = true;
-          autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
-          handleSubmitRef.current?.(
-            true,
-            "Touche Échap pressée — Évaluation clôturée automatiquement."
+
+        // Si une sous-fenêtre outil est ouverte (zoom, calculatrice, dessin, confirmation), la fermer sans quitter l'examen
+        if (zoomedDocRef.current) {
+          setZoomedDoc(null);
+          return;
+        }
+        if (isCalculatorOpenRef.current) {
+          setIsCalculatorOpen(false);
+          return;
+        }
+        if (drawingModalTargetRef.current) {
+          setDrawingModalTarget(null);
+          return;
+        }
+        if (showConfirmSubmitRef.current) {
+          setShowConfirmSubmit(false);
+          return;
+        }
+        if (exitConfirmInfoRef.current) {
+          return;
+        }
+
+        if (!isSubmittingRef.current && !isLockedAlreadyRef.current) {
+          requestExitConfirmation(
+            "Touche Échap pressée pour quitter l'examen — Évaluation clôturée et réponses envoyées."
           );
         }
         return;
@@ -1605,12 +1761,22 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       ) {
         e.preventDefault();
         e.stopPropagation();
+        requestExitConfirmation(
+          "Raccourci de sortie / actualisation — Évaluation clôturée et réponses envoyées."
+        );
       }
     };
 
     // Maintenir le plein écran persistant au moindre clic si le navigateur attendait un geste utilisateur
     const handleEnsureFullscreen = () => {
-      if (isSubmittingRef.current || isLockedAlreadyRef.current || hasTriggeredViolationRef.current) return;
+      if (
+        isSubmittingRef.current ||
+        isLockedAlreadyRef.current ||
+        hasTriggeredViolationRef.current ||
+        exitConfirmInfoRef.current
+      ) {
+        return;
+      }
       const activeFs = Boolean(
         document.fullscreenElement ||
         (document as any).webkitFullscreenElement ||
@@ -1622,10 +1788,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       }
     };
 
-    // 4. Sauvegarde continue en brouillon (local + serveur résistant à la fermeture)
+    // 5. Sauvegarde continue en brouillon (local + serveur résistant à la fermeture)
     const flushAutoSaveNow = (useBeacon = false) => {
       if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current, false);
+      const { mergedAnswers, mergedDrawings } = collectLatestAnswersAndDrawings();
+      autoSaveDraftAnswers(mergedAnswers, mergedDrawings, false);
       const draftPayload = buildSubmissionPayload();
       if (draftPayload && draftPayload.studentNumber && draftPayload.studentName) {
         if (useBeacon) {
@@ -1644,17 +1811,22 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       flushAutoSaveNow(false);
     };
 
+    // 6. Fermeture de l'onglet : avertissement navigateur + sauvegarde immédiate, puis envoi définitif auto sur pagehide/unload
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
       flushAutoSaveNow(true);
       e.preventDefault();
-      e.returnValue = "Votre évaluation est en cours. Vos réponses sont sauvegardées automatiquement.";
+      e.returnValue =
+        "Attention : si vous fermez cet onglet, votre examen sera clôturé et vos réponses déjà saisies seront envoyées automatiquement.";
       return e.returnValue;
     };
 
     const handlePageHide = () => {
-      if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
-      flushAutoSaveNow(true);
+      finalizeAndSendOnTabClose();
+    };
+
+    const handleUnload = () => {
+      finalizeAndSendOnTabClose();
     };
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -1663,11 +1835,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     document.addEventListener('msfullscreenchange', handleFullscreenChange);
     document.addEventListener('visibilitychange', handleVisibilityChange);
     document.addEventListener('pointerdown', handleEnsureFullscreen);
+    window.addEventListener('popstate', handlePopState);
     window.addEventListener('blur', handleWindowBlur);
     window.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('beforeunload', handleBeforeUnload);
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('unload', handleUnload);
 
     return () => {
       document.removeEventListener('fullscreenchange', handleFullscreenChange);
@@ -1676,11 +1850,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       document.removeEventListener('msfullscreenchange', handleFullscreenChange);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       document.removeEventListener('pointerdown', handleEnsureFullscreen);
+      window.removeEventListener('popstate', handlePopState);
       window.removeEventListener('blur', handleWindowBlur);
       window.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('beforeunload', handleBeforeUnload);
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('unload', handleUnload);
     };
   }, [isTakingExam]);
 
@@ -1689,9 +1865,10 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     const curEval = evaluationRef.current || evaluation;
     if (!curEval || isSubmittingRef.current || isLockedAlreadyRef.current) return;
 
-    // Verrouillage synchrone immédiat anti double-déclenchement (Échap + fullscreenchange)
+    // Verrouillage synchrone immédiat anti double-déclenchement
     isSubmittingRef.current = true;
     hasTriggeredViolationRef.current = true;
+    setExitConfirmInfo(null);
     if (autoSaveDebounceRef.current) {
       clearTimeout(autoSaveDebounceRef.current);
       autoSaveDebounceRef.current = null;
@@ -1703,8 +1880,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
     setIsSubmitting(true);
     try {
-      const curAnswers = answersRef.current;
-      const curDrawings = drawingsRef.current;
+      const { mergedAnswers: curAnswers, mergedDrawings: curDrawings } = collectLatestAnswersAndDrawings();
       const curNum = (studentNumberRef.current || studentNumber).trim();
       const curName = (studentNameRef.current || studentName).trim();
       const isEnSubject = isEnglishSubject(curEval.subject);
@@ -2371,7 +2547,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           <div className="flex items-center gap-2">
             <ShieldCheck size={15} className="text-emerald-400 flex-shrink-0" />
             <span>
-              <strong>Mode Plein Écran Sécurisé Actif :</strong> Ne touchez pas la touche <strong>Échap (Esc)</strong> avant d'avoir terminé (la touche Échap clôture et remet automatiquement votre copie).
+              <strong>Mode Plein Écran Sécurisé Actif :</strong> Si vous quittez la page ou appuyez sur <strong>Échap (Esc)</strong>, un message de confirmation vous préviendra que l'examen sera clôturé et vos réponses envoyées immédiatement. En cas de fermeture de l'onglet, vos réponses sont envoyées automatiquement.
             </span>
           </div>
           {!isFullscreen && (
@@ -3171,9 +3347,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                             <button
                                               type="button"
                                               onClick={() => {
-                                                const next = { ...drawings };
+                                                const next = { ...drawingsRef.current };
                                                 delete next[subKey];
+                                                drawingsRef.current = next;
                                                 setDrawings(next);
+                                                autoSaveDraftAnswers(answersRef.current, next, true);
                                               }}
                                               className="text-[11px] text-rose-600 hover:text-rose-800 font-bold"
                                             >
@@ -3332,9 +3510,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const next = { ...drawings };
+                                          const next = { ...drawingsRef.current };
                                           delete next[`${activeAssessment.criterion}_${exIdx}`];
+                                          drawingsRef.current = next;
                                           setDrawings(next);
+                                          autoSaveDraftAnswers(answersRef.current, next, true);
                                         }}
                                         className="text-[11px] text-rose-600 hover:text-rose-800 font-bold"
                                       >
@@ -3549,8 +3729,80 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         </div>
       )}
 
+      {/* ── MODALE DE CONFIRMATION AVANT SORTIE DE LA PAGE D'EXAMEN ── */}
+      {exitConfirmInfo && !isLockedAlready && (
+        <div className="fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden animate-fadeIn border-2 border-amber-300">
+            <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-600 p-6 text-white text-center">
+              <div className="w-14 h-14 bg-white/20 rounded-2xl flex items-center justify-center mx-auto mb-2">
+                <AlertTriangle size={30} />
+              </div>
+              <h3 className="text-xl font-black">Attention : quitter la page de l'examen ?</h3>
+              <p className="text-amber-50 text-xs mt-1.5 font-semibold leading-relaxed">
+                Si vous sortez de la page de l'examen, votre évaluation sera immédiatement clôturée et toutes vos réponses déjà saisies seront enregistrées et envoyées automatiquement.
+              </p>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-xs text-amber-950 space-y-1.5">
+                <p className="font-bold flex items-center gap-1.5">
+                  <ShieldCheck size={15} className="text-emerald-600 flex-shrink-0" />
+                  <span>Vos réponses déjà effectuées sont sauvegardées et ne seront pas perdues.</span>
+                </p>
+                <p className="text-amber-800 leading-relaxed">
+                  Une fois la sortie confirmée, la copie sera verrouillée et transmise à votre enseignant — vous ne pourrez plus la modifier.
+                </p>
+              </div>
+
+              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 text-xs space-y-1.5">
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-semibold">Élève :</span>
+                  <span className="font-bold text-slate-800">{studentName} (Matricule {studentNumber})</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-500 font-semibold">Réponses déjà saisies :</span>
+                  <span className={`font-black ${answeredQuestionsCount > 0 ? 'text-emerald-700' : 'text-amber-600'}`}>
+                    {answeredQuestionsCount} sur {totalQuestionsCount}
+                  </span>
+                </div>
+              </div>
+
+              {isSubmitting && submitRetryNotice && (
+                <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3 text-xs text-indigo-800 flex items-center gap-2 font-semibold animate-pulse">
+                  <Loader2 size={15} className="text-indigo-600 animate-spin flex-shrink-0" />
+                  <span>{submitRetryNotice}</span>
+                </div>
+              )}
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setExitConfirmInfo(null);
+                    hasTriggeredViolationRef.current = false;
+                    enterFullscreen();
+                  }}
+                  disabled={isSubmitting}
+                  className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black rounded-xl text-xs shadow-md transition"
+                >
+                  ↩️ Rester et continuer l'examen
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSubmitEvaluation(true, exitConfirmInfo.reason)}
+                  disabled={isSubmitting}
+                  className="flex-1 py-3 px-4 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow transition flex items-center justify-center gap-1.5"
+                >
+                  {isSubmitting ? 'Enregistrement et envoi…' : '🔒 Quitter, clôturer et envoyer'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── OVERLAY ENVOI AUTOMATIQUE EN COURS ── */}
-      {isSubmitting && !showConfirmSubmit && (
+      {isSubmitting && !showConfirmSubmit && !exitConfirmInfo && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl shadow-2xl p-6 max-w-md w-full text-center space-y-3 border border-indigo-100">
             <Loader2 size={32} className="text-indigo-600 animate-spin mx-auto" />

@@ -9,6 +9,7 @@ import {
   getLocalSubmissions,
   gradeSubmission,
   generateAIGradingWithGemini,
+  generateGradingCommentsWithAI,
   deleteStudentSubmission,
   resolveStudentAnswerForExercise,
   resolveMainExerciseResponseText,
@@ -171,6 +172,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [editedOverallFeedback, setEditedOverallFeedback] = useState('');
   const [editedComments, setEditedComments] = useState<Record<string, string>>({}); // key: `${criterion}_${exerciseIndex}`
   const [isAiGrading, setIsAiGrading] = useState(false);
+  const [isGeneratingAllComments, setIsGeneratingAllComments] = useState(false);
+  const [generatingCommentKey, setGeneratingCommentKey] = useState<string | null>(null);
   const [isSavingGrade, setIsSavingGrade] = useState(false);
   const [saveGradeSuccess, setSaveGradeSuccess] = useState(false);
 
@@ -1574,10 +1577,12 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       }
       setEditedOverallFeedback(feedbackText);
 
-      // Appliquer les commentaires par question
+      // Appliquer les commentaires par question (garantis pour chaque question)
       const newComments: Record<string, string> = {};
       aiResult.answersGrading.forEach(g => {
-        newComments[`${g.criterion}_${g.exerciseIndex}`] = g.comment;
+        if (g.comment && g.comment.trim()) {
+          newComments[`${g.criterion}_${g.exerciseIndex}`] = g.comment.trim();
+        }
       });
       setEditedComments(newComments);
 
@@ -1588,6 +1593,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
         return {
           ...ans,
           teacherComment: comment,
+          aiFeedback: comment || ans.aiFeedback,
           score: critScore !== undefined ? critScore : ans.score,
         };
       });
@@ -1627,15 +1633,138 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     }
   };
 
-  // ── ENREGISTRER LA CORRECTION (MANUELLE OU VALIDÉE) + TRANSMISSION AU LIVRET ─────────────────────────
+  // ── GÉNÉRER TOUS LES COMMENTAIRES (QUESTION PAR QUESTION + APPRÉCIATION GÉNÉRALE) SANS TOUCHER AUX NOTES ──
+  const handleGenerateAllComments = async () => {
+    if (!selectedEvaluation || !activeSubmission) return;
+    setIsGeneratingAllComments(true);
+    try {
+      const result = await generateGradingCommentsWithAI(
+        selectedEvaluation,
+        activeSubmission,
+        editedCriteriaScores,
+        { existingComments: editedComments }
+      );
+      setEditedComments(prev => ({ ...prev, ...result.questionComments }));
+
+      let fullOverall = result.overallFeedback;
+      if (result.strengths?.length > 0 && !fullOverall.includes('Points forts')) {
+        fullOverall += `\n\nPoints forts : ${result.strengths.join(' ; ')}`;
+      }
+      if (result.areasForImprovement?.length > 0 && !fullOverall.includes("Axes d'amélioration")) {
+        fullOverall += `\n\nAxes d'amélioration : ${result.areasForImprovement.join(' ; ')}`;
+      }
+      setEditedOverallFeedback(fullOverall);
+    } catch (err: any) {
+      alert(`Erreur génération des commentaires : ${err?.message || 'Veuillez réessayer'}`);
+    } finally {
+      setIsGeneratingAllComments(false);
+    }
+  };
+
+  // ── GÉNÉRER LE COMMENTAIRE D'UNE QUESTION PRÉCISE ──
+  const handleGenerateSingleQuestionComment = async (commentKey: string) => {
+    if (!selectedEvaluation || !activeSubmission) return;
+    setGeneratingCommentKey(commentKey);
+    try {
+      const result = await generateGradingCommentsWithAI(
+        selectedEvaluation,
+        activeSubmission,
+        editedCriteriaScores,
+        { targetQuestionKey: commentKey, existingComments: editedComments }
+      );
+      const generated = result.questionComments[commentKey];
+      if (generated) {
+        setEditedComments(prev => ({ ...prev, [commentKey]: generated }));
+      }
+    } catch (err: any) {
+      alert(`Erreur génération commentaire : ${err?.message || 'Veuillez réessayer'}`);
+    } finally {
+      setGeneratingCommentKey(null);
+    }
+  };
+
+  // ── GÉNÉRER L'APPRÉCIATION GÉNÉRALE SEULE ──
+  const handleGenerateOverallFeedback = async () => {
+    if (!selectedEvaluation || !activeSubmission) return;
+    setGeneratingCommentKey('__overall__');
+    try {
+      const result = await generateGradingCommentsWithAI(
+        selectedEvaluation,
+        activeSubmission,
+        editedCriteriaScores,
+        { onlyOverall: true, existingComments: editedComments }
+      );
+      let fullOverall = result.overallFeedback;
+      if (result.strengths?.length > 0 && !fullOverall.includes('Points forts')) {
+        fullOverall += `\n\nPoints forts : ${result.strengths.join(' ; ')}`;
+      }
+      if (result.areasForImprovement?.length > 0 && !fullOverall.includes("Axes d'amélioration")) {
+        fullOverall += `\n\nAxes d'amélioration : ${result.areasForImprovement.join(' ; ')}`;
+      }
+      setEditedOverallFeedback(fullOverall);
+    } catch (err: any) {
+      alert(`Erreur génération appréciation : ${err?.message || 'Veuillez réessayer'}`);
+    } finally {
+      setGeneratingCommentKey(null);
+    }
+  };
+
+  // ── ENREGISTRER LA CORRECTION (MANUELLE OU VALIDÉE) + GÉNÉRATION AUTO DES COMMENTAIRES MANQUANTS + LIVRET ──
   const handleSaveGrading = async () => {
     if (!activeSubmission) return;
 
     setIsSavingGrade(true);
     try {
+      let finalCommentsMap: Record<string, string> = { ...editedComments };
+      let finalOverallFeedback = editedOverallFeedback.trim();
+
+      // Si des commentaires par question ou l'appréciation générale sont encore vides lors de l'enregistrement,
+      // les générer automatiquement selon les notes choisies par l'enseignant et les réponses de l'élève
+      // (sans jamais écraser les commentaires déjà saisis manuellement par l'enseignant).
+      const hasMissingQuestionComments = (activeSubmission.answers || []).some(
+        ans => !String(finalCommentsMap[`${ans.criterion}_${ans.exerciseIndex}`] || '').trim()
+      );
+      const isMissingOverall = !finalOverallFeedback;
+
+      if (selectedEvaluation && (hasMissingQuestionComments || isMissingOverall)) {
+        try {
+          const generated = await generateGradingCommentsWithAI(
+            selectedEvaluation,
+            activeSubmission,
+            editedCriteriaScores,
+            {
+              onlyOverall: !hasMissingQuestionComments && isMissingOverall,
+              existingComments: finalCommentsMap,
+            }
+          );
+          if (hasMissingQuestionComments) {
+            (activeSubmission.answers || []).forEach(ans => {
+              const key = `${ans.criterion}_${ans.exerciseIndex}`;
+              if (!String(finalCommentsMap[key] || '').trim() && generated.questionComments[key]) {
+                finalCommentsMap[key] = generated.questionComments[key];
+              }
+            });
+            setEditedComments(finalCommentsMap);
+          }
+          if (isMissingOverall && generated.overallFeedback) {
+            let fullOverall = generated.overallFeedback;
+            if (generated.strengths?.length > 0 && !fullOverall.includes('Points forts')) {
+              fullOverall += `\n\nPoints forts : ${generated.strengths.join(' ; ')}`;
+            }
+            if (generated.areasForImprovement?.length > 0 && !fullOverall.includes("Axes d'amélioration")) {
+              fullOverall += `\n\nAxes d'amélioration : ${generated.areasForImprovement.join(' ; ')}`;
+            }
+            finalOverallFeedback = fullOverall;
+            setEditedOverallFeedback(finalOverallFeedback);
+          }
+        } catch (commentErr) {
+          console.warn('[Save Grading] Génération auto des commentaires manquants ignorée:', commentErr);
+        }
+      }
+
       // Mettre à jour les réponses avec commentaires
       const updatedAnswers = activeSubmission.answers.map(ans => {
-        const comment = editedComments[`${ans.criterion}_${ans.exerciseIndex}`] || '';
+        const comment = finalCommentsMap[`${ans.criterion}_${ans.exerciseIndex}`] || '';
         const critScore = editedCriteriaScores[ans.criterion];
         return {
           ...ans,
@@ -1650,7 +1779,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       const graded = await gradeSubmission(activeSubmission.id, {
         criteriaScores: editedCriteriaScores,
         totalScore: total,
-        overallFeedback: editedOverallFeedback,
+        overallFeedback: finalOverallFeedback,
         answers: updatedAnswers,
         gradedBy: currentUser?.displayName || 'Enseignant',
       });
@@ -3095,11 +3224,24 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap justify-end">
+                  {/* Bouton Générer uniquement les commentaires (conserve vos notes manuelles) */}
+                  <button
+                    onClick={handleGenerateAllComments}
+                    disabled={isGeneratingAllComments || isAiGrading}
+                    className="flex items-center gap-1.5 px-3 py-2 bg-emerald-400 hover:bg-emerald-300 text-emerald-950 font-black text-xs rounded-xl shadow-lg transition disabled:opacity-60"
+                    title="Générer tous les commentaires (question par question + appréciation générale) en conservant vos notes"
+                  >
+                    {isGeneratingAllComments ? (
+                      <><Loader2 size={14} className="animate-spin" /> Génération commentaires…</>
+                    ) : (
+                      <><Sparkles size={14} /> Générer commentaires</>
+                    )}
+                  </button>
                   {/* Bouton IA Auto-Grading */}
                   <button
                     onClick={handleAiAutoGrading}
-                    disabled={isAiGrading}
+                    disabled={isAiGrading || isGeneratingAllComments}
                     className="flex items-center gap-1.5 px-3.5 py-2 bg-yellow-400 hover:bg-yellow-300 text-yellow-950 font-black text-xs rounded-xl shadow-lg transition disabled:opacity-60"
                     title="Générer une proposition de note et des commentaires détaillés avec Gemini"
                   >
@@ -3303,10 +3445,27 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                         {/* Commentaire individuel pour cette question */}
                         <div className="bg-purple-50/70 border border-purple-200 rounded-xl p-3 space-y-1.5">
-                          <label className="text-[11px] font-black text-purple-950 uppercase flex items-center justify-between">
+                          <div className="text-[11px] font-black text-purple-950 uppercase flex items-center justify-between gap-2 flex-wrap">
                             <span>💬 Commentaire personnalisé pour cette question :</span>
-                            <span className="text-[10px] font-normal text-purple-700">Expliquez les réussites et les points à corriger</span>
-                          </label>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] font-normal text-purple-700 hidden sm:inline">
+                                Expliquez les réussites et les points à corriger
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleGenerateSingleQuestionComment(commentKey)}
+                                disabled={generatingCommentKey === commentKey || isGeneratingAllComments || isAiGrading}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[10px] font-bold normal-case shadow-2xs transition disabled:opacity-60"
+                                title="Générer automatiquement un commentaire pédagogique adapté à la réponse de l'élève"
+                              >
+                                {generatingCommentKey === commentKey ? (
+                                  <><Loader2 size={11} className="animate-spin" /> Génération…</>
+                                ) : (
+                                  <><Sparkles size={11} /> Générer</>
+                                )}
+                              </button>
+                            </div>
+                          </div>
                           <textarea
                             value={commentValue}
                             onChange={e => setEditedComments(prev => ({ ...prev, [commentKey]: e.target.value }))}
@@ -3322,14 +3481,29 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                 {/* 💬 APPRÉCIATION GÉNÉRALE EN FIN DE CORRECTION (Bilan global de la copie) */}
                 <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-violet-50 border-2 border-purple-300 rounded-2xl p-5 space-y-3 shadow-xs">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
                     <label className="block text-xs font-black text-purple-950 uppercase tracking-wide flex items-center gap-2">
                       <span className="text-base">🎓</span>
                       <span>Appréciation Générale & Bilan de l'Évaluation (à la fin de la copie) :</span>
                     </label>
-                    <span className="text-[10px] font-bold text-purple-800 bg-white px-2.5 py-1 rounded-lg border border-purple-200">
-                      Bilan global élève
-                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={handleGenerateOverallFeedback}
+                        disabled={generatingCommentKey === '__overall__' || isGeneratingAllComments || isAiGrading}
+                        className="inline-flex items-center gap-1.5 px-3 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-bold shadow-2xs transition disabled:opacity-60"
+                        title="Générer automatiquement l'appréciation générale selon les notes et les réponses de l'élève"
+                      >
+                        {generatingCommentKey === '__overall__' ? (
+                          <><Loader2 size={12} className="animate-spin" /> Génération…</>
+                        ) : (
+                          <><Sparkles size={12} /> Générer l'appréciation</>
+                        )}
+                      </button>
+                      <span className="text-[10px] font-bold text-purple-800 bg-white px-2.5 py-1 rounded-lg border border-purple-200">
+                        Bilan global élève
+                      </span>
+                    </div>
                   </div>
                   <p className="text-[11px] text-slate-600 leading-relaxed">
                     Ce commentaire d'ensemble apparaîtra à la fin de la copie de l'élève et sur le bulletin officiel. Il synthétise l'acquisition globale des compétences, valorise les réussites et fixe les objectifs de progression.

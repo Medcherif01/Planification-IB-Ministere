@@ -802,7 +802,7 @@ export function sendBeaconAutoSave(
 ): void {
   try {
     const now = new Date().toISOString();
-    const payload = {
+    const payload: StudentSubmission = {
       ...draft,
       id: draft.id || generateCollisionProofId('sub'),
       submittedAt: draft.submittedAt || now,
@@ -810,17 +810,80 @@ export function sendBeaconAutoSave(
       status: mode === 'submit' ? 'submitted' : 'in_progress',
       isLocked: mode === 'submit',
     };
+
+    // En cas de soumission finale (fermeture d'onglet), enregistrer immédiatement dans la file
+    // d'attente locale et le cache local afin qu'aucune réponse ne soit jamais perdue hors-ligne.
+    if (mode === 'submit') {
+      enqueuePendingSubmission(payload);
+      try {
+        const normNum = normalizeMatStrictLocal(payload.studentNumber);
+        const locals = getLocalSubmissions().filter(
+          s => !(s && s.evaluationId === payload.evaluationId && normalizeMatStrictLocal(s.studentNumber) === normNum)
+        );
+        locals.unshift(payload);
+        saveLocalSubmissions(locals);
+      } catch {}
+    }
+
     const url = `${API_BASE}?action=${mode}`;
-    const bodyStr = JSON.stringify(payload);
+    const fullBodyStr = JSON.stringify(payload);
+    const fullByteSize = new Blob([fullBodyStr]).size;
+
+    // sendBeacon et fetch(keepalive) ont une limite navigateur d'environ 64 Ko.
+    // Si la copie contient des dessins volumineux, on envoie d'abord une version garantie < 60 Ko
+    // contenant 100 % des réponses textuelles (le serveur conserve automatiquement les dessins déjà auto-sauvés),
+    // puis on tente aussi un fetch complet.
+    if (fullByteSize > 58000) {
+      const compactAnswers: StudentAnswer[] = (payload.answers || []).map(ans => {
+        const compactSubAnswers = ans.subAnswers
+          ? Object.fromEntries(
+              Object.entries(ans.subAnswers).map(([k, v]) => [
+                k,
+                {
+                  response: v?.response || '',
+                  ...(v?.drawingDataUrl && v.drawingDataUrl.length <= 6000 ? { drawingDataUrl: v.drawingDataUrl } : {}),
+                },
+              ])
+            )
+          : undefined;
+        return {
+          ...ans,
+          drawingDataUrl: ans.drawingDataUrl && ans.drawingDataUrl.length <= 6000 ? ans.drawingDataUrl : undefined,
+          ...(compactSubAnswers ? { subAnswers: compactSubAnswers } : {}),
+        };
+      });
+      const compactBodyStr = JSON.stringify({ ...payload, answers: compactAnswers });
+
+      let compactSent = false;
+      if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+        compactSent = navigator.sendBeacon(url, new Blob([compactBodyStr], { type: 'application/json' }));
+      }
+      if (!compactSent) {
+        fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: compactBodyStr,
+          keepalive: true,
+        }).catch(() => {});
+      }
+      // Tentative complémentaire avec les dessins complets
+      fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: fullBodyStr,
+      }).catch(() => {});
+      return;
+    }
+
     if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-      const blob = new Blob([bodyStr], { type: 'application/json' });
+      const blob = new Blob([fullBodyStr], { type: 'application/json' });
       const sent = navigator.sendBeacon(url, blob);
       if (sent) return;
     }
     fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: bodyStr,
+      body: fullBodyStr,
       keepalive: true,
     }).catch(() => {});
   } catch {}
@@ -1303,10 +1366,486 @@ function generateSmartLocalIBGrading(
   };
 }
 
+function normalizeCriterionCode(raw?: string): string {
+  const clean = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^CRIT[ÈE]RE\s*/i, '')
+    .replace(/^CRITERION\s*/i, '')
+    .trim();
+  const match = clean.match(/[A-D]/);
+  return match ? match[0] : clean;
+}
+
+function isEnglishEvaluationSubject(subject?: string): boolean {
+  return /\b(english|anglais)\b/i.test(String(subject || ''));
+}
+
+function answerHasDrawing(ans: StudentAnswer): boolean {
+  return Boolean(
+    ans.drawingDataUrl ||
+      (ans.subAnswers && Object.values(ans.subAnswers).some(sa => Boolean(sa?.drawingDataUrl)))
+  );
+}
+
+/**
+ * Aligne de manière résiliente les commentaires renvoyés par l'IA sur les questions exactes de la copie
+ * (tolère "Critère A" vs "A", index 0-based vs 1-based, ou oubli d'une question par le modèle).
+ */
+function alignAnswersGradingToSubmission(
+  submissionAnswers: StudentAnswer[],
+  rawAnswersGrading: Array<{ criterion?: string; exerciseIndex?: number | string; suggestedScore?: number; comment?: string }>,
+  fallbackAnswersGrading: AIGradingResult['answersGrading']
+): AIGradingResult['answersGrading'] {
+  const rawList = Array.isArray(rawAnswersGrading) ? rawAnswersGrading : [];
+  const usedRawIndices = new Set<number>();
+
+  return submissionAnswers.map((ans, idx) => {
+    const targetCrit = normalizeCriterionCode(ans.criterion);
+    const targetExIdx = Number(ans.exerciseIndex);
+
+    // 1. Correspondance exacte (critère + exerciseIndex 0-based)
+    let matchedIdx = rawList.findIndex(
+      (g, i) =>
+        !usedRawIndices.has(i) &&
+        normalizeCriterionCode(g?.criterion) === targetCrit &&
+        Number(g?.exerciseIndex) === targetExIdx &&
+        Boolean(String(g?.comment || '').trim())
+    );
+
+    // 2. Correspondance 1-based si le modèle a numéroté à partir de 1
+    if (matchedIdx === -1) {
+      matchedIdx = rawList.findIndex(
+        (g, i) =>
+          !usedRawIndices.has(i) &&
+          normalizeCriterionCode(g?.criterion) === targetCrit &&
+          Number(g?.exerciseIndex) === targetExIdx + 1 &&
+          Boolean(String(g?.comment || '').trim())
+      );
+    }
+
+    // 3. Correspondance positionnelle globale si le critère correspond (ou n'a pas été précisé)
+    if (matchedIdx === -1 && rawList[idx] && !usedRawIndices.has(idx)) {
+      const candidate = rawList[idx];
+      const candCrit = normalizeCriterionCode(candidate?.criterion);
+      if ((!candCrit || candCrit === targetCrit) && Boolean(String(candidate?.comment || '').trim())) {
+        matchedIdx = idx;
+      }
+    }
+
+    const fallback =
+      fallbackAnswersGrading.find(
+        f => normalizeCriterionCode(f.criterion) === targetCrit && Number(f.exerciseIndex) === targetExIdx
+      ) || fallbackAnswersGrading[idx];
+
+    if (matchedIdx !== -1) {
+      usedRawIndices.add(matchedIdx);
+      const matched = rawList[matchedIdx];
+      return {
+        criterion: ans.criterion,
+        exerciseIndex: ans.exerciseIndex,
+        suggestedScore: Number(matched.suggestedScore) || fallback?.suggestedScore || 4,
+        comment: String(matched.comment || '').trim(),
+      };
+    }
+
+    return {
+      criterion: ans.criterion,
+      exerciseIndex: ans.exerciseIndex,
+      suggestedScore: fallback?.suggestedScore || 4,
+      comment:
+        fallback?.comment ||
+        `Travail analysé pour cette question (Critère ${ans.criterion}). Veillez à bien justifier votre démarche selon les attentes du PEI.`,
+    };
+  });
+}
+
+function buildScoreAwareFallbackComments(
+  evaluation: OnlineEvaluation,
+  submission: StudentSubmission,
+  currentCriteriaScores: Record<string, number>
+): {
+  questionComments: Record<string, string>;
+  overallFeedback: string;
+  strengths: string[];
+  areasForImprovement: string[];
+} {
+  const localBase = generateSmartLocalIBGrading(evaluation, submission);
+  const isEn = isEnglishEvaluationSubject(evaluation.subject);
+  const questionComments: Record<string, string> = {};
+
+  (submission.answers || []).forEach((ans, idx) => {
+    const key = `${ans.criterion}_${ans.exerciseIndex}`;
+    const critScore = Number(currentCriteriaScores[ans.criterion]);
+    const localItem =
+      localBase.answersGrading.find(
+        g => normalizeCriterionCode(g.criterion) === normalizeCriterionCode(ans.criterion) && g.exerciseIndex === ans.exerciseIndex
+      ) || localBase.answersGrading[idx];
+
+    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const exObj = critObj?.exercises?.[ans.exerciseIndex];
+    const cleanTitle = stripHtmlTags(ans.exerciseTitle || exObj?.title || (isEn ? `Question ${idx + 1}` : `Question ${idx + 1}`));
+    const fullText = extractFullStudentResponseText(ans);
+    const hasDraw = answerHasDrawing(ans);
+
+    if (!Number.isNaN(critScore) && critScore > 0) {
+      if (!fullText && !hasDraw) {
+        questionComments[key] = isEn
+          ? `No answer provided for "${cleanTitle}". Make sure to address all parts of Criterion ${ans.criterion} using course concepts.`
+          : `Aucune réponse rédigée pour « ${cleanTitle} ». Pensez à traiter chaque consigne du Critère ${ans.criterion} en mobilisant les notions vues en classe.`;
+      } else if (critScore >= 7) {
+        questionComments[key] = isEn
+          ? `Excellent work on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Clear, accurate reasoning and strong command of the subject terminology.`
+          : `Très bonne maîtrise sur « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). La réponse est structurée, précise et répond pleinement aux exigences du PEI.`;
+      } else if (critScore >= 5) {
+        questionComments[key] = isEn
+          ? `Solid and relevant response for "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Key elements are present; deepen your justification to reach level 7–8.`
+          : `Réponse pertinente et satisfaisante pour « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). L'essentiel est maîtrisé ; approfondissez la justification et la précision du vocabulaire pour atteindre le niveau 7-8.`;
+      } else if (critScore >= 3) {
+        questionComments[key] = isEn
+          ? `Partial understanding shown on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Review the core concepts and explain each step of your reasoning more clearly.`
+          : `Réponse partielle pour « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). Des éléments intéressants apparaissent, mais la démarche doit être complétée et justifiée étape par étape.`;
+      } else {
+        questionComments[key] = isEn
+          ? `Limited response on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Revisit the lesson fundamentals and practice structuring complete justified answers.`
+          : `Maîtrise encore fragile sur « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). Reprenez les notions de base de l'unité et entraînez-vous à justifier chaque réponse.`;
+      }
+    } else {
+      questionComments[key] = localItem?.comment || '';
+    }
+  });
+
+  // Calcul du bilan global cohérent avec les notes de l'enseignant (ou celles du fallback local)
+  const effectiveScores: Record<string, number> = { ...localBase.criteriaScores };
+  Object.entries(currentCriteriaScores || {}).forEach(([k, v]) => {
+    const n = Number(v);
+    if (!Number.isNaN(n) && n > 0) effectiveScores[k] = n;
+  });
+
+  const totalScore = Object.values(effectiveScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
+  const maxPossible = (evaluation.assessments || []).reduce((sum, a) => sum + (a.maxPoints || 8), 0) || 8;
+  const ratio = totalScore / maxPossible;
+  const cleanEvalTitle = stripHtmlTags(evaluation.title);
+
+  const strengths = isEn
+    ? ratio >= 0.7
+      ? ['Strong grasp of key MYP concepts and clear argumentation.', 'Consistent rigor across the evaluated criteria.']
+      : ratio >= 0.45
+      ? ['Good understanding of core concepts.', 'Encouraging engagement with the assessment tasks.']
+      : ['Attempted the assessment tasks and engaged with the subject.', 'Initial familiarity with key vocabulary.']
+    : localBase.strengths;
+
+  const areasForImprovement = isEn
+    ? ratio >= 0.7
+      ? ['Continue refining precision and critical evaluation to consistently achieve top level 7–8.']
+      : ratio >= 0.45
+      ? ['Develop more detailed step-by-step justifications supported by evidence from the prompt.']
+      : ['Review foundational unit concepts and practice writing structured, justified responses.']
+    : localBase.areasForImprovement;
+
+  const overallFeedback = isEn
+    ? ratio >= 0.7
+      ? `Excellent overall work by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". The evaluated MYP criteria are well mastered with clear and structured reasoning.`
+      : ratio >= 0.45
+      ? `Encouraging performance by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". The core concepts are understood; strengthening justifications and subject terminology will help reach higher achievement levels.`
+      : `Developing performance by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". Reviewing the unit fundamentals and detailing each step of the reasoning will support steady progress.`
+    : ratio >= 0.7
+    ? `Très bon travail d'ensemble de ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Les compétences évaluées au PEI sont solidement maîtrisées et les réponses témoignent d'une démarche rigoureuse.`
+    : ratio >= 0.45
+    ? `Ensemble encourageant de ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Les bases sont acquises ; un effort supplémentaire dans la justification détaillée et l'emploi du vocabulaire disciplinaire permettra d'atteindre les niveaux supérieurs.`
+    : `Travail encore fragile pour ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Il est conseillé de reprendre les exercices clés de l'unité et de structurer systématiquement chaque justification pour progresser.`;
+
+  return {
+    questionComments,
+    overallFeedback,
+    strengths,
+    areasForImprovement,
+  };
+}
+
+export interface GeneratedCommentsResult {
+  questionComments: Record<string, string>;
+  overallFeedback: string;
+  strengths: string[];
+  areasForImprovement: string[];
+}
+
+/**
+ * Génère par IA (Gemini côté serveur) les commentaires pédagogiques détaillés lors de la correction :
+ * - soit pour toute la copie (toutes les questions + appréciation générale),
+ * - soit pour une question précise (`targetQuestionKey`),
+ * - soit uniquement pour l'appréciation générale (`onlyOverall`).
+ * Respecte strictement les notes déjà saisies par l'enseignant sans jamais les modifier.
+ */
+export async function generateGradingCommentsWithAI(
+  evaluation: OnlineEvaluation,
+  submission: StudentSubmission,
+  currentCriteriaScores: Record<string, number> = {},
+  options?: {
+    targetQuestionKey?: string;
+    onlyOverall?: boolean;
+    existingComments?: Record<string, string>;
+  }
+): Promise<GeneratedCommentsResult> {
+  const isEn = isEnglishEvaluationSubject(evaluation.subject);
+  const langLabel = isEn ? 'anglais' : 'français';
+  const fallback = buildScoreAwareFallbackComments(evaluation, submission, currentCriteriaScores);
+
+  const criteriaSummary = (evaluation.assessments || []).map(a => ({
+    criterion: a.criterion,
+    name: stripHtmlTags(a.criterionName),
+    maxPoints: a.maxPoints || 8,
+    teacherSelectedLevel: currentCriteriaScores[a.criterion] ?? null,
+    rubric: (a.rubricRows || []).map(r => ({
+      level: stripHtmlTags(r.level),
+      descriptor: stripHtmlTags(r.descriptor),
+    })),
+  }));
+
+  const allStudentResponses = (submission.answers || []).map((ans, idx) => {
+    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const exObj = critObj?.exercises?.[ans.exerciseIndex];
+    const key = `${ans.criterion}_${ans.exerciseIndex}`;
+    const fullText = extractFullStudentResponseText(ans);
+    const hasDraw = answerHasDrawing(ans);
+    return {
+      key,
+      questionIndex: idx + 1,
+      criterion: ans.criterion,
+      exerciseIndex: ans.exerciseIndex,
+      exerciseTitle: stripHtmlTags(ans.exerciseTitle || exObj?.title || `Exercice ${idx + 1}`),
+      strandReference: stripHtmlTags(ans.criterionReference || ''),
+      questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 500),
+      expectedAnswer: exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 260) : undefined),
+      studentText: fullText || (hasDraw ? '(Figure / schéma géométrique ou artistique fourni par l’élève)' : '(Aucune réponse fournie)'),
+      hasDrawing: hasDraw,
+      existingComment: options?.existingComments?.[key] || ans.teacherComment || '',
+    };
+  });
+
+  // ── Mode 1 : Commentaire pour UNE seule question ciblée ──
+  if (options?.targetQuestionKey) {
+    const targetItem = allStudentResponses.find(r => r.key === options.targetQuestionKey);
+    if (!targetItem) {
+      return fallback;
+    }
+    const targetCrit = criteriaSummary.find(c => normalizeCriterionCode(c.criterion) === normalizeCriterionCode(targetItem.criterion));
+
+    const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI / MYP) de l'IB.
+Rédige un commentaire pédagogique précis, concret et constructif en ${langLabel} pour UNE question précise d'une copie d'élève.
+- Analyse la réponse réelle de l'élève par rapport à l'énoncé et au corrigé attendu.
+- Pointe ce qui est réussi, explique clairement l'erreur éventuelle ou ce qui manque, et donne un conseil concret d'amélioration.
+- Reste cohérent avec le niveau de critère sélectionné par l'enseignant s'il est fourni.
+- Concis mais complet (2 à 4 phrases). Réponds UNIQUEMENT en JSON valide : { "comment": "..." }.`;
+
+    const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
+ÉLÈVE : ${submission.studentName}
+CRITÈRE CONCERNÉ : ${JSON.stringify(targetCrit || { criterion: targetItem.criterion })}
+QUESTION ET RÉPONSE DE L'ÉLÈVE :
+${JSON.stringify(targetItem)}
+
+Retourne UNIQUEMENT le JSON : { "comment": "<Commentaire détaillé en ${langLabel}>" }`;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 18000);
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: prompt,
+          systemInstruction,
+          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json();
+        let text = String(data?.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        const fb = text.indexOf('{');
+        const lb = text.lastIndexOf('}');
+        if (fb !== -1 && lb > fb) text = text.slice(fb, lb + 1);
+        const parsed = JSON.parse(text);
+        if (parsed?.comment && String(parsed.comment).trim()) {
+          return {
+            ...fallback,
+            questionComments: {
+              ...fallback.questionComments,
+              [targetItem.key]: String(parsed.comment).trim(),
+            },
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[Comments AI] Repli local pour la question ciblée:', err);
+    }
+    return fallback;
+  }
+
+  // ── Mode 2 : Uniquement l'appréciation générale ──
+  if (options?.onlyOverall) {
+    const systemInstruction = `Tu es un examinateur expert et bienveillant du PEI (IB).
+Rédige en ${langLabel} l'appréciation générale de fin de copie d'un élève, en t'appuyant sur ses réponses, les commentaires par question et les niveaux de critères attribués par l'enseignant.
+Réponds UNIQUEMENT en JSON valide avec les champs "overallFeedback", "strengths" (tableau de 2 points forts) et "areasForImprovement" (tableau de 2 axes de progrès).`;
+
+    const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
+ÉLÈVE : ${submission.studentName}
+NIVEAUX ATTRIBUÉS PAR L'ENSEIGNANT : ${JSON.stringify(criteriaSummary)}
+SYNTHÈSE DES RÉPONSES ET COMMENTAIRES :
+${JSON.stringify(allStudentResponses.map(r => ({
+  title: r.exerciseTitle,
+  criterion: r.criterion,
+  studentText: r.studentText.slice(0, 220),
+  comment: r.existingComment.slice(0, 220),
+})))}
+
+Retourne UNIQUEMENT le JSON :
+{
+  "overallFeedback": "<Appréciation générale complète, bienveillante et personnalisée en ${langLabel}>",
+  "strengths": ["<Point fort 1>", "<Point fort 2>"],
+  "areasForImprovement": ["<Axe de progrès 1>", "<Axe de progrès 2>"]
+}`;
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 18000);
+      const res = await fetch('/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: prompt,
+          systemInstruction,
+          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeoutId);
+      if (res.ok) {
+        const data = await res.json();
+        let text = String(data?.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        const fb = text.indexOf('{');
+        const lb = text.lastIndexOf('}');
+        if (fb !== -1 && lb > fb) text = text.slice(fb, lb + 1);
+        const parsed = JSON.parse(text);
+        if (parsed?.overallFeedback && String(parsed.overallFeedback).trim()) {
+          return {
+            questionComments: fallback.questionComments,
+            overallFeedback: String(parsed.overallFeedback).trim(),
+            strengths: Array.isArray(parsed.strengths) ? parsed.strengths.filter(Boolean) : fallback.strengths,
+            areasForImprovement: Array.isArray(parsed.areasForImprovement)
+              ? parsed.areasForImprovement.filter(Boolean)
+              : fallback.areasForImprovement,
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[Comments AI] Repli local pour l’appréciation générale:', err);
+    }
+    return fallback;
+  }
+
+  // ── Mode 3 : Génération complète de TOUS les commentaires (chaque question + appréciation générale) ──
+  const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI / MYP) du Baccalauréat International.
+Ta mission est de générer les COMMENTAIRES PÉDAGOGIQUES complets pour la correction de la copie d'un élève en ${langLabel}.
+RÈGLES IMPÉRATIVES :
+1. Rédige un commentaire individuel, précis et personnalisé pour CHAQUE question dans "answersGrading" (analyse la réponse réelle de l'élève, valorise ce qui est exact, explique l'erreur ou l'élément manquant, donne un conseil concret).
+2. Respecte la cohérence avec les notes par critère déjà attribuées par l'enseignant (si renseignées).
+3. Rédige une appréciation générale ("overallFeedback") chaleureuse et structurée, accompagnée de "strengths" et "areasForImprovement".
+4. Réponds UNIQUEMENT en JSON valide strict.`;
+
+  const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
+ÉLÈVE : ${submission.studentName} (Matricule : ${submission.studentNumber})
+CRITÈRES ET NIVEAUX DE L'ENSEIGNANT :
+${JSON.stringify(criteriaSummary)}
+
+RÉPONSES DE L'ÉLÈVE :
+${JSON.stringify(allStudentResponses)}
+
+Réponds en JSON STRICT :
+{
+  "overallFeedback": "<Appréciation générale complète et bienveillante en ${langLabel}>",
+  "strengths": ["<Point fort 1>", "<Point fort 2>"],
+  "areasForImprovement": ["<Axe de progrès 1>", "<Axe de progrès 2>"],
+  "answersGrading": [
+    ${allStudentResponses
+      .map(
+        (r, i) => `{
+      "criterion": "${r.criterion}",
+      "exerciseIndex": ${r.exerciseIndex},
+      "comment": "<Commentaire précis et personnalisé en ${langLabel} pour la question ${i + 1} (${r.exerciseTitle})>"
+    }`
+      )
+      .join(',\n    ')}
+  ]
+}`;
+
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 24000);
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: prompt,
+        systemInstruction,
+        generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+
+    if (res.ok) {
+      const data = await res.json();
+      let text = String(data?.text || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+      const fb = text.indexOf('{');
+      const lb = text.lastIndexOf('}');
+      if (fb !== -1 && lb > fb) text = text.slice(fb, lb + 1);
+      const parsed = JSON.parse(text);
+
+      const fallbackGrading = (submission.answers || []).map(ans => ({
+        criterion: ans.criterion,
+        exerciseIndex: ans.exerciseIndex,
+        suggestedScore: Number(currentCriteriaScores[ans.criterion]) || 4,
+        comment: fallback.questionComments[`${ans.criterion}_${ans.exerciseIndex}`] || '',
+      }));
+
+      const aligned = alignAnswersGradingToSubmission(
+        submission.answers || [],
+        Array.isArray(parsed?.answersGrading) ? parsed.answersGrading : [],
+        fallbackGrading
+      );
+
+      const questionComments: Record<string, string> = {};
+      aligned.forEach(item => {
+        questionComments[`${item.criterion}_${item.exerciseIndex}`] = item.comment;
+      });
+
+      return {
+        questionComments,
+        overallFeedback: String(parsed?.overallFeedback || '').trim() || fallback.overallFeedback,
+        strengths: Array.isArray(parsed?.strengths) && parsed.strengths.length > 0 ? parsed.strengths.filter(Boolean) : fallback.strengths,
+        areasForImprovement:
+          Array.isArray(parsed?.areasForImprovement) && parsed.areasForImprovement.length > 0
+            ? parsed.areasForImprovement.filter(Boolean)
+            : fallback.areasForImprovement,
+      };
+    }
+  } catch (err) {
+    console.warn('[Comments AI] Basculement sur le générateur de commentaires PEI local:', err);
+  }
+
+  return fallback;
+}
+
 export async function generateAIGradingWithGemini(
   evaluation: OnlineEvaluation,
   submission: StudentSubmission
 ): Promise<AIGradingResult> {
+  const isEn = isEnglishEvaluationSubject(evaluation.subject);
+  const langLabel = isEn ? 'anglais' : 'français';
+  const localFallback = generateSmartLocalIBGrading(evaluation, submission);
+
   const criteriaData = (evaluation.assessments || []).map(a => ({
     criterion: a.criterion,
     name: stripHtmlTags(a.criterionName),
@@ -1322,6 +1861,7 @@ export async function generateAIGradingWithGemini(
     const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
     const exObj = critObj?.exercises?.[ans.exerciseIndex];
     const fullText = extractFullStudentResponseText(ans);
+    const hasDraw = answerHasDrawing(ans);
     return {
       questionIndex: idx + 1,
       criterion: ans.criterion,
@@ -1330,20 +1870,21 @@ export async function generateAIGradingWithGemini(
       strandReference: stripHtmlTags(ans.criterionReference || ''),
       questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 600),
       expectedAnswer: exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 300) : undefined),
-      studentText: fullText || '(Aucune réponse fournie)',
+      studentText: fullText || (hasDraw ? '(Figure / schéma géométrique ou artistique fourni par l’élève)' : '(Aucune réponse fournie)'),
+      hasDrawing: hasDraw,
     };
   });
 
   const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International (IB).
-Ta mission est d'évaluer la copie d'un élève pour une évaluation critériée PEI.
+Ta mission est d'évaluer la copie d'un élève pour une évaluation critériée PEI et de rédiger tous les commentaires en ${langLabel}.
 
 RÈGLES D'ÉVALUATION IB PEI IMPÉRATIVES :
 1. Chaque critère (A, B, C, D) est évalué sur l'échelle officielle discrète de 1 à 8 (niveaux 1-2, 3-4, 5-6, 7-8).
 2. EXIGENCE MAJEURE - COMMENTAIRE POUR CHAQUE QUESTION SÉPARÉMENT :
-   - Tu DOIS impérativement rédiger un commentaire précis, constructif et pédagogique pour CHAQUE question individuelle (champ "comment" dans "answersGrading").
-   - Ne donne JAMAIS de commentaire générique. Analyse la réponse exacte de l'élève, pointe les réussites, explique les erreurs de raisonnement ou de calcul, et formule le conseil direct d'amélioration selon le descripteur du critère.
+   - Tu DOIS impérativement rédiger un commentaire précis, constructif et pédagogique en ${langLabel} pour CHAQUE question individuelle (champ "comment" dans "answersGrading").
+   - Ne donne JAMAIS de commentaire générique ou vide. Analyse la réponse exacte de l'élève, pointe les réussites, explique les erreurs de raisonnement ou de calcul, et formule le conseil direct d'amélioration selon le descripteur du critère.
 3. EXIGENCE MAJEURE - APPRÉCIATION GÉNÉRALE EN FIN DE CORRECTION :
-   - Rédige une appréciation générale complète, chaleureuse et motivante (champ "overallFeedback") qui fait le bilan global de la copie, met en avant l'engagement de l'élève, et synthétise les points forts ("strengths") et les axes de progrès ("areasForImprovement").
+   - Rédige une appréciation générale complète, chaleureuse et motivante en ${langLabel} (champ "overallFeedback") qui fait le bilan global de la copie, met en avant l'engagement de l'élève, et synthétise les points forts ("strengths") et les axes de progrès ("areasForImprovement").
 4. Sois équitable, rigoureux selon les rubriques PEI et valorisant pour l'élève.
 
 IMPORTANT : Tu DOIS répondre UNIQUEMENT en format JSON valide, sans aucun texte autour, selon le schéma demandé.`;
@@ -1366,7 +1907,7 @@ Réponds en JSON STRICT avec la structure exacte suivante :
   "criteriaScores": {
     ${criteriaData.map(c => `"${c.criterion}": 6`).join(', ')}
   },
-  "overallFeedback": "<Bilan général et appréciation générale complète, détaillée et bienveillante en français à la fin de la copie>",
+  "overallFeedback": "<Bilan général et appréciation générale complète, détaillée et bienveillante en ${langLabel} à la fin de la copie>",
   "strengths": [
     "<Point fort 1 constaté dans la copie>",
     "<Point fort 2 constaté dans la copie>"
@@ -1380,7 +1921,7 @@ Réponds en JSON STRICT avec la structure exacte suivante :
       "criterion": "${r.criterion}",
       "exerciseIndex": ${r.exerciseIndex},
       "suggestedScore": 6,
-      "comment": "<Commentaire spécifique, personnalisé et détaillé pour cette question ${i + 1} (${r.exerciseTitle}) analysant la réponse de l'élève>"
+      "comment": "<Commentaire spécifique, personnalisé et détaillé en ${langLabel} pour cette question ${i + 1} (${r.exerciseTitle}) analysant la réponse de l'élève>"
     }`).join(',\n    ')}
   ]
 }`;
@@ -1419,12 +1960,40 @@ Réponds en JSON STRICT avec la structure exacte suivante :
     }
     const parsed = JSON.parse(text) as AIGradingResult;
 
-    const total = Object.values(parsed.criteriaScores || {}).reduce((sum, val) => sum + (Number(val) || 0), 0);
-    parsed.totalScore = total;
+    // Normaliser les clés de criteriaScores (ex: "Critère A" -> "A") et compléter tout critère manquant
+    const normalizedScores: Record<string, number> = {};
+    const rawScores = parsed.criteriaScores || {};
+    (evaluation.assessments || []).forEach(a => {
+      const targetCrit = normalizeCriterionCode(a.criterion);
+      const matchingKey = Object.keys(rawScores).find(k => normalizeCriterionCode(k) === targetCrit);
+      const rawVal = matchingKey !== undefined ? Number(rawScores[matchingKey]) : NaN;
+      const fallbackVal = localFallback.criteriaScores[a.criterion] ?? 4;
+      normalizedScores[a.criterion] =
+        !Number.isNaN(rawVal) && rawVal >= 1 ? Math.min(a.maxPoints || 8, Math.round(rawVal)) : fallbackVal;
+    });
 
-    return parsed;
+    const total = Object.values(normalizedScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
+
+    // Garantir un commentaire aligné et non-vide pour CHAQUE question individuelle
+    const alignedAnswersGrading = alignAnswersGradingToSubmission(
+      submission.answers || [],
+      Array.isArray(parsed.answersGrading) ? parsed.answersGrading : [],
+      localFallback.answersGrading
+    );
+
+    return {
+      criteriaScores: normalizedScores,
+      totalScore: total,
+      overallFeedback: String(parsed.overallFeedback || '').trim() || localFallback.overallFeedback,
+      strengths: Array.isArray(parsed.strengths) && parsed.strengths.length > 0 ? parsed.strengths.filter(Boolean) : localFallback.strengths,
+      areasForImprovement:
+        Array.isArray(parsed.areasForImprovement) && parsed.areasForImprovement.length > 0
+          ? parsed.areasForImprovement.filter(Boolean)
+          : localFallback.areasForImprovement,
+      answersGrading: alignedAnswersGrading,
+    };
   } catch (error: any) {
     console.warn('[AI Grading] Basculement automatique sur le moteur de correction critériée PEI local:', error?.message || error);
-    return generateSmartLocalIBGrading(evaluation, submission);
+    return localFallback;
   }
 }
