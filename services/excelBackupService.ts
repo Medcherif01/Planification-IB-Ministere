@@ -8,6 +8,12 @@ import { loadAllPlansForGrade } from './databaseService';
 import { listUsers } from './authService';
 import { loadExamsFromDatabase } from './examDatabaseService';
 import { sanitizeUnitPlan } from './geminiService';
+import {
+  loadInterdisciplinaryUnits,
+  saveInterdisciplinaryUnits,
+  loadSEAPlans,
+  saveSEAPlans,
+} from './interdisciplinarySeaService';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Structure des statistiques d'import/export
@@ -750,14 +756,14 @@ export const exportAllDataToExcel = async (
 
   let allInter: InterdisciplinaryUnit[] = [];
   try {
-    const rawInter = localStorage.getItem('interdisciplinary_units');
-    if (rawInter) allInter = mergeInterWithReplacement([], JSON.parse(rawInter));
+    const loadedInter = await loadInterdisciplinaryUnits();
+    allInter = mergeInterWithReplacement([], loadedInter);
   } catch (_) {}
 
   let allSEA: ServiceActionPlan[] = [];
   try {
-    const rawSEA = localStorage.getItem('sea_plans');
-    if (rawSEA) allSEA = mergeSEAWithReplacement([], JSON.parse(rawSEA));
+    const loadedSEA = await loadSEAPlans();
+    allSEA = mergeSEAWithReplacement([], loadedSEA);
   } catch (_) {}
 
   let allUsers: AppUser[] = [];
@@ -1514,7 +1520,7 @@ export const importAllDataFromExcel = async (
 
       if (restoredInter.length > 0) {
         try {
-          localStorage.setItem('interdisciplinary_units', JSON.stringify(restoredInter));
+          await saveInterdisciplinaryUnits(restoredInter);
         } catch (_) {}
       }
     }
@@ -1573,7 +1579,7 @@ export const importAllDataFromExcel = async (
 
       if (restoredSEA.length > 0) {
         try {
-          localStorage.setItem('sea_plans', JSON.stringify(restoredSEA));
+          await saveSEAPlans(restoredSEA);
         } catch (_) {}
       }
     }

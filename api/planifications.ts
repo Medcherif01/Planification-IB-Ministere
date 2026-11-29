@@ -6,61 +6,113 @@ import * as XLSX from 'xlsx';
 const MONGO_URL = (process.env.MONGO_URL || process.env.MONGODB_URI || '').trim();
 const DB_NAME = 'planpei';
 const COLLECTION_NAME = 'planifications';
+const INTER_COLLECTION_NAME = 'interdisciplinary_units';
+const SEA_COLLECTION_NAME = 'sea_plans';
 
-// In-memory store fallback en cas d'absence de MONGO_URL
+// In-memory store fallbacks uniquement si MONGO_URL n'est pas configurée
 const inMemoryStore = new Map<string, { key: string; subject: string; grade: string; plans: any[]; lastUpdated: string }>();
+const inMemoryInterStore = new Map<string, any>();
+const inMemorySeaStore = new Map<string, any>();
 
-// Timeout de connexion réduit pour éviter des blocages trop longs
-const CONNECT_TIMEOUT_MS = 5_000;
-const SOCKET_TIMEOUT_MS  = 10_000;
+const CONNECT_TIMEOUT_MS = 10_000;
+const SOCKET_TIMEOUT_MS = 30_000;
+const SERVER_SELECTION_TIMEOUT_MS = 10_000;
+const MONGO_RETRY_COOLDOWN_MS = 10_000;
 
 let cachedClient: MongoClient | null = null;
-let mongoDisabled = false;
+let connectingPromise: Promise<MongoClient | null> | null = null;
+let mongoRetryAfter = 0;
+
+function stripMongoId<T extends Record<string, any>>(doc: T): Omit<T, '_id'> {
+  if (!doc || typeof doc !== 'object') return doc;
+  const { _id, ...rest } = doc;
+  return rest;
+}
 
 async function connectToDatabase(): Promise<MongoClient | null> {
-  if (!MONGO_URL || mongoDisabled) {
+  if (!MONGO_URL) return null;
+  if (!MONGO_URL.startsWith('mongodb://') && !MONGO_URL.startsWith('mongodb+srv://')) {
     return null;
   }
 
-  // Réutiliser le client s'il est déjà connecté
   if (cachedClient) {
+    return cachedClient;
+  }
+
+  if (Date.now() < mongoRetryAfter) {
+    return null;
+  }
+
+  if (connectingPromise) {
+    return connectingPromise;
+  }
+
+  connectingPromise = (async () => {
     try {
-      await cachedClient.db('admin').command({ ping: 1 });
-      return cachedClient;
-    } catch (_) {
-      console.warn('[MongoDB] Connexion cached perdue, reconnexion...');
-      try { await cachedClient.close(); } catch (_) {}
-      cachedClient = null;
+      const client = new MongoClient(MONGO_URL, {
+        serverApi: {
+          version: ServerApiVersion.v1,
+          strict: false,
+          deprecationErrors: false,
+        },
+        maxPoolSize: 30,
+        minPoolSize: 1,
+        maxIdleTimeMS: 60_000,
+        connectTimeoutMS: CONNECT_TIMEOUT_MS,
+        socketTimeoutMS: SOCKET_TIMEOUT_MS,
+        serverSelectionTimeoutMS: SERVER_SELECTION_TIMEOUT_MS,
+        retryWrites: true,
+        retryReads: true,
+      });
+
+      await client.connect();
+      client.on('topologyClosed', () => {
+        if (cachedClient === client) {
+          cachedClient = null;
+        }
+      });
+      cachedClient = client;
+      mongoRetryAfter = 0;
+      console.log('[MongoDB/planifications] Connexion établie avec succès');
+      return client;
+    } catch (err: any) {
+      console.warn('[MongoDB/planifications] Connexion temporairement impossible (nouvelle tentative dans 10s):', err?.message || err);
+      mongoRetryAfter = Date.now() + MONGO_RETRY_COOLDOWN_MS;
+      return null;
+    } finally {
+      connectingPromise = null;
+    }
+  })();
+
+  return connectingPromise;
+}
+
+async function withMongoRetry<T>(operation: () => Promise<T>, maxAttempts = 3): Promise<T> {
+  let lastError: any;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await operation();
+    } catch (err: any) {
+      lastError = err;
+      const msg = String(err?.message || '');
+      const isTransient =
+        err?.hasErrorLabel?.('TransientTransactionError') ||
+        err?.hasErrorLabel?.('RetryableWriteError') ||
+        /ECONNRESET|ETIMEDOUT|socket|topology|pool|closed|WriteConflict|temporarily/i.test(msg);
+
+      if (/topology.*closed|client.*closed/i.test(msg)) {
+        cachedClient = null;
+      }
+
+      if (!isTransient || attempt === maxAttempts) {
+        throw err;
+      }
+
+      const backoff = 120 * attempt + Math.floor(Math.random() * 120);
+      await new Promise(resolve => setTimeout(resolve, backoff));
     }
   }
-
-  // Valider le format basique de l'URL
-  if (!MONGO_URL.startsWith('mongodb://') && !MONGO_URL.startsWith('mongodb+srv://')) {
-    console.warn('[MongoDB] MONGO_URL invalide, basculement en mode local');
-    return null;
-  }
-
-  try {
-    const client = new MongoClient(MONGO_URL, {
-      serverApi: {
-        version: ServerApiVersion.v1,
-        strict: false,
-        deprecationErrors: false,
-      },
-      connectTimeoutMS: CONNECT_TIMEOUT_MS,
-      socketTimeoutMS: SOCKET_TIMEOUT_MS,
-      serverSelectionTimeoutMS: CONNECT_TIMEOUT_MS,
-    });
-
-    await client.connect();
-    cachedClient = client;
-    console.log('[MongoDB] Connexion établie avec succès');
-    return client;
-  } catch (err: any) {
-    console.warn('[MongoDB] Impossible de se connecter à MongoDB Atlas, utilisation du stockage local:', err?.message || err);
-    mongoDisabled = true;
-    return null;
-  }
+  throw lastError;
 }
 
 export default async function handler(req: VercelRequest, res: VercelResponse) {
@@ -78,14 +130,87 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
+  const dataType = String(req.query.type || '').trim().toLowerCase();
+  const isInterType = dataType === 'interdisciplinary';
+  const isSeaType = dataType === 'sea';
+  const mongoConfigured = Boolean(
+    MONGO_URL && (MONGO_URL.startsWith('mongodb://') || MONGO_URL.startsWith('mongodb+srv://'))
+  );
+
   try {
     const client = await connectToDatabase();
-    
+
+    // CRITIQUE : Si MongoDB est configuré mais momentanément injoignable lors d'une écriture,
+    // renvoyer 503 afin que le client réessaie au lieu de perdre les données en RAM volatile !
+    if (!client && mongoConfigured && (req.method === 'POST' || req.method === 'DELETE')) {
+      return res.status(503).json({
+        success: false,
+        retryable: true,
+        error: 'Base de données temporairement indisponible — nouvelle tentative automatique requise.',
+      });
+    }
+
     // ═════════════════════════════════════════════════════════════════════════
-    // MODE LOCAL (IN-MEMORY) SI MONGO INDISPONIBLE
+    // MODE LOCAL (IN-MEMORY) UNIQUEMENT SI MONGO_URL NON CONFIGURÉE
     // ═════════════════════════════════════════════════════════════════════════
     if (!client) {
       res.setHeader('X-Storage-Mode', 'in-memory');
+
+      // ── Interdisciplinaire & SEA en mode local ──
+      if (isInterType || isSeaType) {
+        const store = isInterType ? inMemoryInterStore : inMemorySeaStore;
+
+        if (req.method === 'GET') {
+          const gradeFilter = req.query.grade ? String(req.query.grade).trim() : '';
+          let items = Array.from(store.values());
+          if (gradeFilter) {
+            items = items.filter(it => String(it?.grade || '').trim() === gradeFilter);
+          }
+          return res.status(200).json({ items, lastUpdated: new Date().toISOString(), mode: 'local' });
+        }
+
+        if (req.method === 'POST') {
+          const body = req.body || {};
+          const incoming: any[] = Array.isArray(body.items) ? body.items : (body.item ? [body.item] : []);
+          const now = new Date().toISOString();
+          let savedCount = 0;
+
+          for (const rawItem of incoming) {
+            if (!rawItem || typeof rawItem !== 'object') continue;
+            const clean = stripMongoId(rawItem);
+            const itemId = String(clean.id || '').trim() || `${isInterType ? 'inter' : 'sea'}_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
+            store.set(itemId, { ...clean, id: itemId, updatedAt: now });
+            savedCount++;
+          }
+
+          return res.status(200).json({
+            success: true,
+            saved: savedCount,
+            total: store.size,
+            lastUpdated: now,
+            mode: 'local',
+          });
+        }
+
+        if (req.method === 'DELETE') {
+          const idParam = req.query.id ? String(req.query.id).trim() : '';
+          const gradeParam = req.query.grade ? String(req.query.grade).trim() : '';
+          let deleted = 0;
+          if (idParam) {
+            if (store.delete(idParam)) deleted = 1;
+          } else if (gradeParam) {
+            for (const [k, v] of store.entries()) {
+              if (String(v?.grade || '').trim() === gradeParam) {
+                store.delete(k);
+                deleted++;
+              }
+            }
+          }
+          return res.status(200).json({ success: true, deleted, mode: 'local' });
+        }
+
+        return res.status(405).json({ error: 'Méthode non autorisée' });
+      }
 
       if (req.method === 'GET') {
         const { subject, grade, export: exportType } = req.query;
@@ -120,12 +245,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
 
         if (!subject && grade) {
-          const list = Array.from(inMemoryStore.values()).filter(item => item.grade === grade);
+          const list = Array.from(inMemoryStore.values()).filter(item => item.grade === String(grade));
           return res.status(200).json(list);
         }
 
         if (subject && grade) {
-          const key = `${subject}_${grade}`;
+          const key = `${String(subject)}_${String(grade)}`;
           const existing = inMemoryStore.get(key);
           if (existing) {
             return res.status(200).json(existing);
@@ -141,16 +266,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         if (!subject || !grade || !Array.isArray(plans)) {
           return res.status(400).json({ error: 'Les champs subject, grade et plans sont requis' });
         }
-        const key = `${subject}_${grade}`;
+        const key = `${String(subject)}_${String(grade)}`;
         const now = new Date().toISOString();
-        inMemoryStore.set(key, { key, subject, grade, plans, lastUpdated: now });
+        inMemoryStore.set(key, { key, subject: String(subject), grade: String(grade), plans, lastUpdated: now });
         return res.status(200).json({ success: true, key, modified: 1, upserted: 1, lastUpdated: now, mode: 'local' });
       }
 
       if (req.method === 'DELETE') {
         const { subject, grade } = req.query;
         if (subject && grade) {
-          inMemoryStore.delete(`${subject}_${grade}`);
+          inMemoryStore.delete(`${String(subject)}_${String(grade)}`);
         }
         return res.status(200).json({ success: true, deleted: 1 });
       }
@@ -162,6 +287,85 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     // MODE MONGODB ATLAS
     // ═════════════════════════════════════════════════════════════════════════
     const db = client.db(DB_NAME);
+
+    // ── Collections dédiées : Thèmes Interdisciplinaires & Service en tant qu'Action (SEA) ──
+    if (isInterType || isSeaType) {
+      const targetCol = db.collection(isInterType ? INTER_COLLECTION_NAME : SEA_COLLECTION_NAME);
+
+      if (req.method === 'GET') {
+        const gradeFilter = req.query.grade ? String(req.query.grade).trim() : '';
+        const filter: Record<string, any> = gradeFilter ? { grade: gradeFilter } : {};
+        const docs = await withMongoRetry(() =>
+          targetCol.find(filter).sort({ updatedAt: -1, createdAt: -1 }).toArray()
+        );
+        const items = docs.map(d => stripMongoId(d));
+        return res.status(200).json({
+          items,
+          lastUpdated: items[0]?.updatedAt || items[0]?.createdAt || new Date().toISOString(),
+        });
+      }
+
+      if (req.method === 'POST') {
+        const body = req.body || {};
+        const incoming: any[] = Array.isArray(body.items) ? body.items : (body.item ? [body.item] : []);
+        const now = new Date().toISOString();
+
+        if (incoming.length === 0) {
+          return res.status(200).json({ success: true, saved: 0, lastUpdated: now });
+        }
+
+        const ops = incoming
+          .filter(it => it && typeof it === 'object')
+          .map((rawItem, idx) => {
+            const clean = stripMongoId(rawItem);
+            const itemId =
+              String(clean.id || '').trim() ||
+              `${isInterType ? 'inter' : 'sea'}_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 8)}`;
+            const docToSave = {
+              ...clean,
+              id: itemId,
+              grade: String(clean.grade || '').trim(),
+              createdAt: clean.createdAt || now,
+              updatedAt: now,
+            };
+            return {
+              updateOne: {
+                filter: { id: itemId },
+                update: { $set: docToSave },
+                upsert: true,
+              },
+            };
+          });
+
+        if (ops.length > 0) {
+          await withMongoRetry(() => targetCol.bulkWrite(ops, { ordered: false }));
+        }
+
+        return res.status(200).json({
+          success: true,
+          persisted: true,
+          saved: ops.length,
+          lastUpdated: now,
+        });
+      }
+
+      if (req.method === 'DELETE') {
+        const idParam = req.query.id ? String(req.query.id).trim() : '';
+        const gradeParam = req.query.grade ? String(req.query.grade).trim() : '';
+        if (idParam) {
+          const result = await withMongoRetry(() => targetCol.deleteOne({ id: idParam }));
+          return res.status(200).json({ success: true, deleted: result.deletedCount });
+        }
+        if (gradeParam) {
+          const result = await withMongoRetry(() => targetCol.deleteMany({ grade: gradeParam }));
+          return res.status(200).json({ success: true, deleted: result.deletedCount });
+        }
+        return res.status(400).json({ error: 'Le paramètre id ou grade est requis' });
+      }
+
+      return res.status(405).json({ error: 'Méthode non autorisée' });
+    }
+
     const collection = db.collection(COLLECTION_NAME);
 
     // GET: Récupérer les planifications pour une matière/classe
@@ -233,6 +437,56 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         const ws = XLSX.utils.json_to_sheet(rows);
         XLSX.utils.book_append_sheet(wb, ws, 'Unités PEI');
+
+        // Inclure également les unités interdisciplinaires et projets SEA stockés dans MongoDB
+        try {
+          const allInterDocs = await withMongoRetry(() =>
+            db.collection(INTER_COLLECTION_NAME).find({}).toArray()
+          );
+          if (allInterDocs.length > 0) {
+            const interRows = allInterDocs.map(doc => {
+              const u = stripMongoId(doc);
+              const rawJson = JSON.stringify(u);
+              return {
+                'ID': sanitizeCell(u.id || ''),
+                'Titre': sanitizeCell(u.title || ''),
+                'Classe': sanitizeCell(u.grade || ''),
+                'Disciplines': sanitizeCell(Array.isArray(u.disciplines) ? u.disciplines.join(' + ') : ''),
+                'Concept_Clé': sanitizeCell(u.keyConcept || ''),
+                'Contexte_Mondial': sanitizeCell(u.globalContext || ''),
+                'Énoncé_de_Recherche': sanitizeCell(u.statementOfInquiry || ''),
+                'Date_Création': sanitizeCell(u.createdAt || ''),
+                '_full_data_json': rawJson.length > 30000 ? rawJson.slice(0, 30000) : rawJson,
+              };
+            });
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(interRows), 'Interdisciplinaire');
+          }
+        } catch {}
+
+        try {
+          const allSeaDocs = await withMongoRetry(() =>
+            db.collection(SEA_COLLECTION_NAME).find({}).toArray()
+          );
+          if (allSeaDocs.length > 0) {
+            const seaRows = allSeaDocs.map(doc => {
+              const s = stripMongoId(doc);
+              const rawJson = JSON.stringify(s);
+              return {
+                'ID': sanitizeCell(s.id || ''),
+                'Titre_Projet': sanitizeCell(s.title || ''),
+                'Classe': sanitizeCell(s.grade || ''),
+                'Matière_Source': sanitizeCell(s.subject || ''),
+                'Unité_Source': sanitizeCell(s.sourceUnitTitle || ''),
+                'Description': sanitizeCell(s.projectDescription || ''),
+                'Besoin_Communautaire': sanitizeCell(s.communityNeed || ''),
+                'Date_Création': sanitizeCell(s.createdAt || ''),
+                '_full_data_json': rawJson.length > 30000 ? rawJson.slice(0, 30000) : rawJson,
+              };
+            });
+            XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(seaRows), 'Service_et_Action');
+          }
+        } catch {}
+
         const buffer = XLSX.write(wb, { bookType: 'xlsx', type: 'buffer' });
 
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -242,7 +496,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
       // Si seulement grade est fourni, retourner toutes les matières pour cette classe
       if (!subject && grade) {
-        const planifications = await collection.find({ grade }).toArray();
+        const cleanGrade = String(grade).trim();
+        const planifications = await withMongoRetry(() => collection.find({ grade: cleanGrade }).toArray());
         return res.status(200).json(planifications);
       }
 
@@ -252,8 +507,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      const key = `${subject}_${grade}`;
-      const planification = await collection.findOne({ key });
+      const cleanSubject = String(subject).trim();
+      const cleanGrade = String(grade).trim();
+      const key = `${cleanSubject}_${cleanGrade}`;
+      const planification = await withMongoRetry(() => collection.findOne({ key }));
 
       if (planification) {
         return res.status(200).json({ 
@@ -272,7 +529,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     // POST: Sauvegarder/Mettre à jour les planifications
     if (req.method === 'POST') {
-      const { subject, grade, plans } = req.body;
+      const { subject, grade, plans } = req.body || {};
 
       if (!subject || !grade || !Array.isArray(plans)) {
         return res.status(400).json({ 
@@ -280,21 +537,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      const key = `${subject}_${grade}`;
+      const cleanSubject = String(subject).trim();
+      const cleanGrade = String(grade).trim();
+      const key = `${cleanSubject}_${cleanGrade}`;
       const now = new Date().toISOString();
 
-      const result = await collection.updateOne(
-        { key },
-        {
-          $set: {
-            key,
-            subject,
-            grade,
-            plans,
-            lastUpdated: now
-          }
-        },
-        { upsert: true }
+      const result = await withMongoRetry(() =>
+        collection.updateOne(
+          { key },
+          {
+            $set: {
+              key,
+              subject: cleanSubject,
+              grade: cleanGrade,
+              plans,
+              lastUpdated: now
+            }
+          },
+          { upsert: true }
+        )
       );
 
       return res.status(200).json({
@@ -311,7 +572,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       const { subject, grade, all } = req.query;
 
       if (all === 'true') {
-        const result = await collection.deleteMany({});
+        const result = await withMongoRetry(() => collection.deleteMany({}));
         return res.status(200).json({
           success: true,
           deleted: result.deletedCount,
@@ -325,8 +586,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      const key = `${subject}_${grade}`;
-      const result = await collection.deleteOne({ key });
+      const key = `${String(subject).trim()}_${String(grade).trim()}`;
+      const result = await withMongoRetry(() => collection.deleteOne({ key }));
 
       return res.status(200).json({
         success: true,

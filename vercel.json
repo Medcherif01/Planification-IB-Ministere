@@ -21,6 +21,9 @@
     },
     "api/modification-requests.ts": {
       "maxDuration": 30
+    },
+    "api/online-evaluations.ts": {
+      "maxDuration": 60
     }
   },
   "rewrites": [

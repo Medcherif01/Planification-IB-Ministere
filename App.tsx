@@ -14,6 +14,8 @@ import { loadPlansFromDatabase, savePlansToDatabase, migrateLocalStorageToMongoD
 import { mergePlansWithReplacement, deduplicatePlans } from './services/excelBackupService';
 import { loadCriteria } from './services/ibCriteriaService';
 import { getCurrentUser, setCurrentUser, recordTeacherUnitChange, type AppUser } from './services/authService';
+import { flushPendingInterAndSEASync } from './services/interdisciplinarySeaService';
+import { flushPendingSubmissions } from './services/onlineEvaluationService';
 
 // ─── Initialisation synchrone depuis localStorage ───────────────────────────
 function getInitialAuthState(): boolean {
@@ -122,6 +124,9 @@ const App: React.FC = () => {
           const result = await migrateLocalStorageToMongoDB();
           console.log(`✅ Migration: ${result.migrated} planification(s) migrée(s)`);
         }
+        // Synchroniser automatiquement les travaux d'élèves et thèmes interdisciplinaires/SEA en attente vers MongoDB
+        flushPendingSubmissions().catch(() => {});
+        flushPendingInterAndSEASync().catch(() => {});
         setMigrationDone(true);
       } catch (error) {
         console.error('❌ Erreur migration:', error);
@@ -129,6 +134,13 @@ const App: React.FC = () => {
       }
     };
     runMigration();
+
+    const handleOnlineSync = () => {
+      flushPendingSubmissions().catch(() => {});
+      flushPendingInterAndSEASync().catch(() => {});
+    };
+    window.addEventListener('online', handleOnlineSync);
+    return () => window.removeEventListener('online', handleOnlineSync);
   }, []);
 
   // Charger les plans et les critères IB quand la session change (et vider immédiatement pour éviter toute fuite vers une autre classe)

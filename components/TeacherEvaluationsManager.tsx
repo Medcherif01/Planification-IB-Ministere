@@ -1696,6 +1696,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     let totalCopiesCount = 0;
     let gradedCopiesCount = 0;
     let pendingCopiesCount = 0;
+    let inProgressCopiesCount = 0;
 
     evaluations.forEach(ev => {
       const subs = allSubmissionsMap[ev.id] || [];
@@ -1707,6 +1708,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       totalCopiesCount += subs.length;
       subs.forEach(s => {
         if (s.status === 'graded') gradedCopiesCount++;
+        else if (s.status === 'in_progress') inProgressCopiesCount++;
         else pendingCopiesCount++;
       });
     });
@@ -1718,6 +1720,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       totalCopiesCount,
       gradedCopiesCount,
       pendingCopiesCount,
+      inProgressCopiesCount,
     };
   }, [evaluations, allSubmissionsMap]);
 
@@ -1979,6 +1982,11 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                 ⏳ {globalEvalStats.pendingCopiesCount} à corriger
               </span>
             )}
+            {globalEvalStats.inProgressCopiesCount > 0 && (
+              <span className="px-3 py-1 rounded-xl bg-blue-100 text-blue-900 border border-blue-300">
+                💾 {globalEvalStats.inProgressCopiesCount} en cours (auto-sauvée{globalEvalStats.inProgressCopiesCount > 1 ? 's' : ''})
+              </span>
+            )}
             <span className="px-3 py-1 rounded-xl bg-purple-100 text-purple-900 border border-purple-300">
               ✓ {globalEvalStats.gradedCopiesCount} corrigée(s)
             </span>
@@ -2074,6 +2082,9 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                         return submissions.map(sub => {
                           const isGraded = sub.status === 'graded';
+                          const isInProgress = sub.status === 'in_progress';
+                          const isAutoClosed = Boolean(sub.autoClosed);
+                          const displayDate = sub.lastAutoSavedAt || sub.submittedAt;
                           const totalMax = (selectedEvaluation.assessments || []).reduce((acc, a) => acc + (a.maxPoints || 8), 0);
                           const studentKey = (sub.studentName || sub.studentNumber || '').trim().toLowerCase();
                           const bestScore = studentBestScores.get(studentKey);
@@ -2091,16 +2102,36 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               </td>
                               <td className="px-4 py-3 font-mono font-bold text-purple-800">{sub.studentNumber}</td>
                               <td className="px-4 py-3 text-slate-500">
-                                {new Date(sub.submittedAt).toLocaleString('fr-FR', {
-                                  day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
-                                })}
+                                {displayDate
+                                  ? new Date(displayDate).toLocaleString('fr-FR', {
+                                      day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
+                                    })
+                                  : '—'}
                               </td>
                               <td className="px-4 py-3">
-                                <span className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
-                                  isGraded ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-amber-100 text-amber-800 border border-amber-300'
-                                }`}>
-                                  {isGraded ? '✓ Corrigée' : '⏳ À corriger'}
-                                </span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className={`px-2.5 py-1 rounded-full text-[10px] font-black ${
+                                    isGraded
+                                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                      : isInProgress
+                                      ? 'bg-blue-100 text-blue-800 border border-blue-300'
+                                      : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                  }`}>
+                                    {isGraded
+                                      ? '✓ Corrigée'
+                                      : isInProgress
+                                      ? '💾 En cours (auto-sauvé)'
+                                      : '⏳ À corriger'}
+                                  </span>
+                                  {isAutoClosed && !isInProgress && (
+                                    <span
+                                      className="px-2 py-0.5 rounded-full text-[9px] font-black bg-rose-100 text-rose-800 border border-rose-200"
+                                      title={sub.submissionReason || 'Copie clôturée et sauvegardée automatiquement'}
+                                    >
+                                      🔒 Clôturée auto
+                                    </span>
+                                  )}
+                                </div>
                               </td>
                               <td className="px-4 py-3 font-black text-slate-900 text-sm">
                                 {isGraded ? (
@@ -2115,10 +2146,16 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                   className={`px-3.5 py-1.5 rounded-xl font-black text-xs shadow-xs transition ${
                                     isGraded
                                       ? 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                      : isInProgress
+                                      ? 'bg-blue-600 hover:bg-blue-700 text-white'
                                       : 'bg-purple-600 hover:bg-purple-700 text-white'
                                   }`}
                                 >
-                                  {isGraded ? '👁️ Voir / Modifier correction' : '✍️ Corriger la copie (IA)'}
+                                  {isGraded
+                                    ? '👁️ Voir / Modifier correction'
+                                    : isInProgress
+                                    ? '👁️ Voir / Corriger (auto)'
+                                    : '✍️ Corriger la copie (IA)'}
                                 </button>
                                 <button
                                   onClick={() => {
@@ -2237,7 +2274,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                 const isLinkCopied = copiedCode === `link_${ev.accessCode}`;
                 const subsForEv = allSubmissionsMap[ev.id] || [];
                 const gradedCount = subsForEv.filter(s => s.status === 'graded').length;
-                const pendingCount = subsForEv.length - gradedCount;
+                const inProgressCount = subsForEv.filter(s => s.status === 'in_progress').length;
+                const pendingCount = subsForEv.filter(s => s.status !== 'graded' && s.status !== 'in_progress').length;
                 const codes = ev.studentAccessCodes || [];
                 const totalCodes = codes.length;
                 const usedCodes = codes.filter(c => c.isUsed).length;
@@ -2334,13 +2372,18 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               <span className="font-black text-emerald-950 flex items-center gap-1.5">
                                 📥 Copies reçues : {subsForEv.length}
                               </span>
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 flex-wrap justify-end">
                                 <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-200 text-emerald-900">
                                   ✓ {gradedCount} corrigée{gradedCount > 1 ? 's' : ''}
                                 </span>
                                 {pendingCount > 0 && (
                                   <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-200 text-amber-900">
                                     ⏳ {pendingCount} à corriger
+                                  </span>
+                                )}
+                                {inProgressCount > 0 && (
+                                  <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-200 text-blue-900">
+                                    💾 {inProgressCount} en cours
                                   </span>
                                 )}
                               </div>
@@ -2350,6 +2393,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               <div className="space-y-1 max-h-24 overflow-y-auto pr-1 pt-1 border-t border-emerald-200/70">
                                 {subsForEv.map(sub => {
                                   const isGraded = sub.status === 'graded';
+                                  const isInProgress = sub.status === 'in_progress';
                                   return (
                                     <div
                                       key={sub.id}
@@ -2365,9 +2409,19 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                         👤 {sub.studentName} <span className="text-slate-400 font-mono text-[10px]">({sub.studentNumber})</span>
                                       </span>
                                       <span className={`font-black px-2 py-0.5 rounded-md flex-shrink-0 text-[10px] ${
-                                        isGraded ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800'
+                                        isGraded
+                                          ? 'bg-emerald-100 text-emerald-800'
+                                          : isInProgress
+                                          ? 'bg-blue-100 text-blue-800'
+                                          : 'bg-amber-100 text-amber-800'
                                       }`}>
-                                        {isGraded ? `${sub.totalScore ?? 0}/${totalPoints}` : 'Corriger →'}
+                                        {isGraded
+                                          ? `${sub.totalScore ?? 0}/${totalPoints}`
+                                          : isInProgress
+                                          ? '💾 En cours'
+                                          : sub.autoClosed
+                                          ? '🔒 Corriger →'
+                                          : 'Corriger →'}
                                       </span>
                                     </div>
                                   );

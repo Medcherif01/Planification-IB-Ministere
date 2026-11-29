@@ -20,6 +20,8 @@ import {
   getStudentSubmission,
   getLocalSubmissions,
   submitStudentEvaluationGuaranteed,
+  autoSaveStudentProgress,
+  sendBeaconAutoSave,
   markStudentAccessUsed,
   flushPendingSubmissions,
   resolveMainExerciseResponseText,
@@ -558,6 +560,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   const [showConfirmSubmit, setShowConfirmSubmit] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [lastAutoSave, setLastAutoSave] = useState<string | null>(null);
+  const [serverAutoSaveState, setServerAutoSaveState] = useState<'idle' | 'saving' | 'saved' | 'offline'>('idle');
+  const autoSaveDebounceRef = useRef<any>(null);
+  const autoSaveInFlightRef = useRef<boolean>(false);
+  const lastSyncedPayloadSigRef = useRef<string>('');
+  const isDirtyForServerRef = useRef<boolean>(false);
 
   // Geometric & Art drawing modal state
   const [drawingModalTarget, setDrawingModalTarget] = useState<string | null>(null);
@@ -799,14 +806,144 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  // ── Sauvegarde automatique du brouillon ────────────────────────────────────
-  const autoSaveDraftAnswers = (newAnswers: Record<string, string>, newDrawings: Record<string, string>) => {
-    if (!evaluation || isLockedAlready) return;
+  // ── Helper : Extraction complète des réponses/dessins depuis une copie sauvegardée ──
+  const extractAnswersAndDrawingsFromSubmission = (
+    sub: StudentSubmission,
+    evalData: OnlineEvaluation
+  ): { prefilledAnswers: Record<string, string>; prefilledDrawings: Record<string, string> } => {
+    const prefilledAnswers: Record<string, string> = {};
+    const prefilledDrawings: Record<string, string> = {};
+
+    (sub.answers || []).forEach(ans => {
+      if (!ans) return;
+      const mainKey = `${ans.criterion}_${ans.exerciseIndex}`;
+      const critObj = (evalData.assessments || []).find(
+        c => String(c.criterion || '').toUpperCase() === String(ans.criterion || '').toUpperCase()
+      );
+      const exObj = critObj?.exercises?.[ans.exerciseIndex];
+      const subQuestions = exObj ? getExerciseSubQuestions(exObj, critObj!.criterion, critObj!.strands) : [];
+
+      if (ans.subAnswers && Object.keys(ans.subAnswers).length > 0) {
+        Object.entries(ans.subAnswers).forEach(([subId, subData], fallbackIdx) => {
+          let sIdx = subQuestions.findIndex(sq => sq.id === subId);
+          if (sIdx === -1) {
+            const sIdxMatch = subId.match(/sub_(\d+)/i);
+            sIdx = sIdxMatch ? Math.max(0, parseInt(sIdxMatch[1], 10) - 1) : fallbackIdx;
+          }
+          const subKey = `${ans.criterion}_${ans.exerciseIndex}_sub_${sIdx}`;
+          const respText = typeof subData === 'string' ? subData : subData?.response;
+          const drawUrl = typeof subData === 'object' ? subData?.drawingDataUrl : undefined;
+          if (respText) prefilledAnswers[subKey] = respText;
+          if (drawUrl) prefilledDrawings[subKey] = drawUrl;
+        });
+      } else if (
+        ans.studentResponse &&
+        ans.studentResponse.trim() &&
+        ans.studentResponse.trim() !== '(Sans réponse)'
+      ) {
+        prefilledAnswers[mainKey] = ans.studentResponse;
+      }
+
+      if (ans.drawingDataUrl) {
+        prefilledDrawings[mainKey] = ans.drawingDataUrl;
+      }
+    });
+
+    return { prefilledAnswers, prefilledDrawings };
+  };
+
+  // ── Sauvegarde automatique locale + synchronisation continue vers MongoDB ───
+  const triggerServerAutoSave = async (force = false) => {
+    if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
+    const curEval = evaluationRef.current;
+    const curNum = (studentNumberRef.current || '').trim();
+    const curName = (studentNameRef.current || '').trim();
+    if (!curEval || !curNum || !curName) return;
+
+    const payload = buildSubmissionPayload();
+    if (!payload) return;
+
+    const sig = JSON.stringify({ a: answersRef.current, d: Object.keys(drawingsRef.current).map(k => [k, drawingsRef.current[k]?.length || 0]) });
+    if (!force && sig === lastSyncedPayloadSigRef.current && !isDirtyForServerRef.current) {
+      return;
+    }
+
+    if (autoSaveInFlightRef.current) {
+      isDirtyForServerRef.current = true;
+      return;
+    }
+
+    autoSaveInFlightRef.current = true;
+    isDirtyForServerRef.current = false;
+    setServerAutoSaveState('saving');
+
     try {
-      const draftKey = `draft_eval_${evaluation.accessCode}_${studentNumber}`;
-      localStorage.setItem(draftKey, JSON.stringify({ answers: newAnswers, drawings: newDrawings, updatedAt: new Date().toISOString() }));
+      const res = await autoSaveStudentProgress(payload);
+      if (res.ok) {
+        lastSyncedPayloadSigRef.current = sig;
+        setServerAutoSaveState('saved');
+        setLastAutoSave(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        // Si la copie a été clôturée côté serveur (ex: par l'enseignant), verrouiller proprement la session
+        if (res.alreadySubmitted && res.submission) {
+          setExistingSubmission(res.submission);
+          setIsLockedAlready(true);
+          isLockedAlreadyRef.current = true;
+        }
+      } else {
+        isDirtyForServerRef.current = true;
+        setServerAutoSaveState('offline');
+      }
+    } catch {
+      isDirtyForServerRef.current = true;
+      setServerAutoSaveState('offline');
+    } finally {
+      autoSaveInFlightRef.current = false;
+    }
+  };
+
+  const autoSaveDraftAnswers = (
+    newAnswers: Record<string, string>,
+    newDrawings: Record<string, string>,
+    immediateServerSync = false
+  ) => {
+    const curEval = evaluationRef.current || evaluation;
+    const curNum = (studentNumberRef.current || studentNumber).trim();
+    if (!curEval || !curNum || isLockedAlreadyRef.current) return;
+
+    // 1. Sauvegarde locale immédiate (avec repli texte-seul si quota localStorage atteint par un dessin lourd)
+    try {
+      const draftKey = `draft_eval_${curEval.accessCode}_${curNum}`;
+      const payloadStr = JSON.stringify({
+        answers: newAnswers,
+        drawings: newDrawings,
+        updatedAt: new Date().toISOString(),
+      });
+      try {
+        localStorage.setItem(draftKey, payloadStr);
+      } catch {
+        // Ne jamais perdre les réponses écrites même si un dessin dépasse le quota localStorage
+        localStorage.setItem(
+          draftKey,
+          JSON.stringify({ answers: newAnswers, drawings: {}, updatedAt: new Date().toISOString() })
+        );
+      }
       setLastAutoSave(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
     } catch {}
+
+    // 2. Planifier l'enregistrement automatique sur MongoDB (debounce 2s ou immédiat)
+    isDirtyForServerRef.current = true;
+    if (autoSaveDebounceRef.current) {
+      clearTimeout(autoSaveDebounceRef.current);
+      autoSaveDebounceRef.current = null;
+    }
+
+    if (immediateServerSync) {
+      triggerServerAutoSave(true);
+    } else {
+      autoSaveDebounceRef.current = setTimeout(() => {
+        triggerServerAutoSave(false);
+      }, 2000);
+    }
   };
 
   // Connexion de l'élève avec code + N° inscription + Nom
@@ -906,44 +1043,92 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       // Vérifier sur le serveur si une copie existe actuellement pour cet élève
       const prevSub = await getStudentSubmission(evalData.accessCode, cleanNum, evalData.id);
       const isRetakeAuthorized = Boolean(matchedStudentRecord && matchedStudentRecord.allowedRetake);
-      const isRecordUsed = Boolean(matchedStudentRecord && matchedStudentRecord.isUsed && !matchedStudentRecord.allowedRetake);
+      const isPrevSubFinalized = Boolean(prevSub && (prevSub.status === 'submitted' || prevSub.status === 'graded'));
+      const isPrevSubInProgress = Boolean(prevSub && prevSub.status === 'in_progress');
+      const isRecordFinalized = Boolean(
+        matchedStudentRecord &&
+        matchedStudentRecord.isUsed &&
+        Boolean(matchedStudentRecord.submissionId) &&
+        !matchedStudentRecord.allowedRetake
+      );
       const isLocallyLocked = localStorage.getItem(`ib_locked_${evalData.id}_${cleanNum}`) === 'true';
+
+      // CAS A : Une copie AUTO-ENREGISTRÉE en cours ('in_progress') existe sur le serveur -> reprendre exactement là où l'élève s'était arrêté !
+      if (isPrevSubInProgress && prevSub && !isRetakeAuthorized) {
+        const { prefilledAnswers, prefilledDrawings } = extractAnswersAndDrawingsFromSubmission(prevSub, evalData);
+
+        // Fusionner également avec un éventuel brouillon local plus récent
+        try {
+          const draftKey = `draft_eval_${evalData.accessCode}_${cleanNum}`;
+          const savedDraft = localStorage.getItem(draftKey);
+          if (savedDraft) {
+            const parsed = JSON.parse(savedDraft);
+            if (parsed.answers && typeof parsed.answers === 'object') {
+              Object.entries(parsed.answers).forEach(([k, v]) => {
+                if (typeof v === 'string' && v.trim() && !prefilledAnswers[k]?.trim()) {
+                  prefilledAnswers[k] = v;
+                }
+              });
+            }
+            if (parsed.drawings && typeof parsed.drawings === 'object') {
+              Object.entries(parsed.drawings).forEach(([k, v]) => {
+                if (typeof v === 'string' && v && !prefilledDrawings[k]) {
+                  prefilledDrawings[k] = v;
+                }
+              });
+            }
+          }
+        } catch {}
+
+        localStorage.setItem('ib_permanent_matricule', cleanNum);
+        localStorage.setItem('ib_permanent_student_name', prevSub.studentName || cleanName);
+        localStorage.setItem('ib_student_session', JSON.stringify({ accessCode: evalData.accessCode, studentNumber: cleanNum, studentName: prevSub.studentName || cleanName }));
+
+        evaluationRef.current = evalData;
+        studentNumberRef.current = prevSub.studentNumber || cleanNum;
+        studentNameRef.current = prevSub.studentName || cleanName;
+        answersRef.current = prefilledAnswers;
+        drawingsRef.current = prefilledDrawings;
+        isLockedAlreadyRef.current = false;
+
+        setEvaluation(evalData);
+        setStudentName(prevSub.studentName || cleanName);
+        setStudentNumber(prevSub.studentNumber || cleanNum);
+        setIsLockedAlready(false);
+        setAnswers(prefilledAnswers);
+        setDrawings(prefilledDrawings);
+        setServerAutoSaveState('saved');
+        setLastAutoSave(new Date(prevSub.lastAutoSavedAt || prevSub.submittedAt || Date.now()).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+        hasTriggeredViolationRef.current = false;
+        await enterFullscreen();
+        setIsValidating(false);
+        return;
+      }
 
       // 4. RÈGLE EXIGÉE : Si un élève a deux critères pour une évaluation et que l'enseignant a choisi un seul critère (ex: Critère A),
       // l'élève pourra faire l'évaluation avec le même matricule pour le deuxième ou les autres critères de la même unité !
       const evalCriteriaLetters = (evalData.assessments || []).map(a => a.criterion.toUpperCase());
       const answeredCriteriaLetters = prevSub?.answers
-        ? Array.from(new Set(prevSub.answers.filter(a => a.studentResponse && a.studentResponse.trim() !== '').map(a => a.criterion.toUpperCase())))
+        ? Array.from(new Set(prevSub.answers.filter(a => a.studentResponse && a.studentResponse.trim() !== '' && a.studentResponse.trim() !== '(Sans réponse)').map(a => a.criterion.toUpperCase())))
         : [];
       const hasUnfinishedCriteria = evalCriteriaLetters.some(crit => !answeredCriteriaLetters.includes(crit));
 
       // Si l'élève a des critères restants non encore complétés dans cette épreuve de la même unité :
-      if (hasUnfinishedCriteria && prevSub) {
+      if (hasUnfinishedCriteria && isPrevSubFinalized && prevSub) {
+        const { prefilledAnswers, prefilledDrawings } = extractAnswersAndDrawingsFromSubmission(prevSub, evalData);
+        evaluationRef.current = evalData;
+        studentNumberRef.current = prevSub.studentNumber || cleanNum;
+        studentNameRef.current = prevSub.studentName || cleanName;
+        answersRef.current = prefilledAnswers;
+        drawingsRef.current = prefilledDrawings;
+        isLockedAlreadyRef.current = false;
+
         setEvaluation(evalData);
         setStudentName(prevSub.studentName || cleanName);
         setStudentNumber(prevSub.studentNumber || cleanNum);
         setIsLockedAlready(false);
-        // Préremplir les réponses des critères déjà effectués
-        if (prevSub.answers) {
-          const prefilledAnswers: Record<string, string> = {};
-          const prefilledDrawings: Record<string, string> = {};
-          prevSub.answers.forEach(ans => {
-            const mainKey = `${ans.criterion}_${ans.exerciseIndex}`;
-            if (ans.studentResponse) prefilledAnswers[mainKey] = ans.studentResponse;
-            if (ans.drawingDataUrl) prefilledDrawings[mainKey] = ans.drawingDataUrl;
-            if (ans.subAnswers) {
-              Object.entries(ans.subAnswers).forEach(([subId, subData]) => {
-                const sIdxMatch = subId.match(/sub_(\d+)/);
-                const sIdx = sIdxMatch ? parseInt(sIdxMatch[1], 10) - 1 : 0;
-                const subKey = `${ans.criterion}_${ans.exerciseIndex}_sub_${sIdx}`;
-                if (subData.response) prefilledAnswers[subKey] = subData.response;
-                if (subData.drawingDataUrl) prefilledDrawings[subKey] = subData.drawingDataUrl;
-              });
-            }
-          });
-          setAnswers(prefilledAnswers);
-          setDrawings(prefilledDrawings);
-        }
+        setAnswers(prefilledAnswers);
+        setDrawings(prefilledDrawings);
         // Basculer vers le premier critère à composer
         const firstPendingIdx = evalData.assessments.findIndex(a => !answeredCriteriaLetters.includes(a.criterion.toUpperCase()));
         if (firstPendingIdx >= 0) {
@@ -955,15 +1140,16 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         return;
       }
 
-      // RÈGLE : Si l'élève a déjà composé pour TOUS les critères de cette évaluation :
+      // RÈGLE : Si l'élève a déjà composé et transmis/clôturé pour TOUS les critères de cette évaluation :
       // Il ne peut plus refaire l'évaluation, mais il peut VOIR sa copie clôturée ou corrigée !
-      if ((prevSub || isRecordUsed || isLocallyLocked) && !isRetakeAuthorized) {
-        let targetSub = prevSub;
+      if ((isPrevSubFinalized || isRecordFinalized || isLocallyLocked) && !isRetakeAuthorized) {
+        let targetSub = isPrevSubFinalized ? prevSub : null;
         if (!targetSub) {
           const localSubs = getLocalSubmissions();
           targetSub = localSubs.find(
             s => (s.accessCode?.trim().toUpperCase() === cleanCode || (evalData.id && s.evaluationId === evalData.id)) &&
-                 s.studentNumber?.trim().toLowerCase() === enteredMat.toLowerCase()
+                 s.studentNumber?.trim().toLowerCase() === enteredMat.toLowerCase() &&
+                 s.status !== 'in_progress'
           ) || null;
         }
 
@@ -972,6 +1158,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           setEvaluation(evalData);
           setExistingSubmission(targetSub);
           setIsLockedAlready(true);
+          isLockedAlreadyRef.current = true;
           setStudentName(targetSub.studentName || cleanName);
           setStudentNumber(targetSub.studentNumber || cleanNum);
           localStorage.setItem('ib_permanent_matricule', cleanNum);
@@ -980,17 +1167,19 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           return;
         }
 
-        // Si le matricule est marqué comme utilisé mais sans copie enregistrée :
-        setLoginError(
-          `🔒 Votre accès pour l'évaluation "${evalData.title}" a déjà été enregistré et clôturé.\n\nVeuillez contacter votre enseignant pour consulter votre note ou déverrouiller votre matricule.`
-        );
-        setIsValidating(false);
-        return;
+        if (isRecordFinalized) {
+          // Si le matricule a bien une soumission enregistrée mais introuvable localement :
+          setLoginError(
+            `🔒 Votre accès pour l'évaluation "${evalData.title}" a déjà été enregistré et clôturé.\n\nVeuillez contacter votre enseignant pour consulter votre note ou déverrouiller votre matricule.`
+          );
+          setIsValidating(false);
+          return;
+        }
       }
 
-      // Si aucune copie n'existe sur le serveur (jamais remise ou supprimée par l'enseignant) OU si un nouveau tour est autorisé :
-      // on lève tout verrou local résiduel pour permettre à l'élève de composer une nouvelle copie !
-      if (!prevSub || isRetakeAuthorized) {
+      // Si aucune copie finalisée n'existe sur le serveur (jamais remise ou supprimée par l'enseignant) OU si un nouveau tour est autorisé :
+      // on lève tout verrou local résiduel pour permettre à l'élève de composer !
+      if (!isPrevSubFinalized || isRetakeAuthorized) {
         const lockKey1 = `ib_locked_${evalData.accessCode}_${cleanNum}`;
         const lockKey2 = `ib_locked_${cleanCode}_${cleanNum}`;
         const lockKey3 = `ib_locked_${evalData.id}_${cleanNum}`;
@@ -1007,6 +1196,8 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           localStorage.removeItem(`draft_eval_${evalData.id}_${cleanNum}`);
           localStorage.removeItem(`timer_${evalData.accessCode}_${cleanNum}`);
           localStorage.removeItem(`timer_end_${evalData.accessCode}_${cleanNum}`);
+          answersRef.current = {};
+          drawingsRef.current = {};
           setAnswers({});
           setDrawings({});
         }
@@ -1018,16 +1209,27 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       localStorage.setItem('ib_student_session', JSON.stringify({ accessCode: evalData.accessCode, studentNumber: cleanNum, studentName: cleanName }));
 
       // 4. Charger l'évaluation et le brouillon existant
-      setEvaluation(evalData);
+      evaluationRef.current = evalData;
+      studentNumberRef.current = cleanNum;
+      studentNameRef.current = cleanName;
+      isLockedAlreadyRef.current = false;
+
+      let restoredAnswers: Record<string, string> = {};
+      let restoredDrawings: Record<string, string> = {};
       const draftKey = `draft_eval_${evalData.accessCode}_${cleanNum}`;
       const savedDraft = localStorage.getItem(draftKey);
       if (savedDraft) {
         try {
           const parsed = JSON.parse(savedDraft);
-          if (parsed.answers) setAnswers(parsed.answers);
-          if (parsed.drawings) setDrawings(parsed.drawings);
+          if (parsed.answers) restoredAnswers = parsed.answers;
+          if (parsed.drawings) restoredDrawings = parsed.drawings;
         } catch {}
       }
+      answersRef.current = restoredAnswers;
+      drawingsRef.current = restoredDrawings;
+      setAnswers(restoredAnswers);
+      setDrawings(restoredDrawings);
+      setEvaluation(evalData);
 
       // 5. Marquer atomiquement uniquement le matricule de CET élève (sans écraser les autres élèves connectés)
       if (evalData.studentAccessCodes && evalData.studentAccessCodes.length > 0) {
@@ -1058,6 +1260,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         }
       }
 
+      // Enregistrer immédiatement une session de brouillon 'in_progress' sur MongoDB pour zéro perte
+      setTimeout(() => {
+        triggerServerAutoSave(true);
+      }, 400);
+
       // 6. Réinitialiser la surveillance et activer le mode plein écran obligatoire (Exigence brief)
       hasTriggeredViolationRef.current = false;
       await enterFullscreen();
@@ -1068,22 +1275,23 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     }
   };
 
-  // Mise à jour de la réponse (pour question principale ou sous-question)
+  // Mise à jour de la réponse (synchronisation immédiate des refs + auto-save local & MongoDB)
   const handleResponseChange = (key: string, value: string) => {
-    if (isLockedAlready) return;
+    if (isLockedAlreadyRef.current) return;
     setAnswers(prev => {
       const next = { ...prev, [key]: value };
-      autoSaveDraftAnswers(next, drawings);
+      answersRef.current = next;
+      autoSaveDraftAnswers(next, drawingsRef.current);
       return next;
     });
   };
 
   // Insertion de symboles mathématiques, parenthèses (), accolades {}, crochets [] dans le textarea ciblé
   const handleInsertMathSymbol = (key: string, symbol: string, cursorOffset?: number) => {
-    if (isLockedAlready) return;
+    if (isLockedAlreadyRef.current) return;
     setActiveTextareaKey(key);
     const textarea = document.getElementById(`textarea_${key}`) as HTMLTextAreaElement | null;
-    const current = answers[key] || '';
+    const current = answersRef.current[key] || '';
 
     let updated = current;
     let newCursorPos = current.length + symbol.length + (cursorOffset || 0);
@@ -1118,12 +1326,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     handleResponseChange(key, updated);
   };
 
-  // Sauvegarde d'un tracé géométrique ou dessin d'art
+  // Sauvegarde d'un tracé géométrique ou dessin d'art (enregistrement serveur immédiat)
   const handleSaveDrawing = (dataUrl: string) => {
-    if (!drawingModalTarget || isLockedAlready) return;
+    if (!drawingModalTarget || isLockedAlreadyRef.current) return;
     setDrawings(prev => {
       const next = { ...prev, [drawingModalTarget]: dataUrl };
-      autoSaveDraftAnswers(answers, next);
+      drawingsRef.current = next;
+      autoSaveDraftAnswers(answersRef.current, next, true);
       return next;
     });
     setDrawingModalTarget(null);
@@ -1227,68 +1436,34 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     };
   };
 
-  // Envoi réseau immédiat lors de la fermeture de fenêtre/onglet (Beacon ou Fetch keepalive)
-  const sendBeaconOrKeepaliveSubmission = () => {
-    if (isLockedAlreadyRef.current) return;
-    const payload = buildSubmissionPayload();
-    if (!payload || !payload.studentNumber) return;
-
-    const cleanNum = payload.studentNumber;
-    const accessCode = payload.accessCode;
-
-    // 1. Verrouillage local immédiat
-    try {
-      localStorage.setItem(`ib_locked_${accessCode}_${cleanNum}`, 'true');
-      if (payload.evaluationId) {
-        localStorage.setItem(`ib_locked_${payload.evaluationId}_${cleanNum}`, 'true');
-      }
-      localStorage.removeItem(`draft_eval_${accessCode}_${cleanNum}`);
-      if (payload.evaluationId) {
-        localStorage.removeItem(`draft_eval_${payload.evaluationId}_${cleanNum}`);
-      }
-      localStorage.removeItem(`timer_${accessCode}_${cleanNum}`);
-      localStorage.removeItem(`timer_end_${accessCode}_${cleanNum}`);
-    } catch {}
-
-    const fullPayload: StudentSubmission = {
-      ...payload,
-      id:
-        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-          ? `sub_${crypto.randomUUID()}`
-          : `sub_${Date.now()}_${Math.random().toString(36).slice(2, 9)}${Math.random().toString(36).slice(2, 6)}`,
-      submittedAt: new Date().toISOString(),
-      status: 'submitted',
-    };
-
-    // 2. Sauvegarde locale de la soumission dans la file d'attente persistante
-    try {
-      const raw = localStorage.getItem('ib_pending_submissions_queue_v1');
-      const existing = raw ? JSON.parse(raw) : [];
-      const filtered = existing.filter((s: any) => !(s.evaluationId === fullPayload.evaluationId && s.studentNumber === cleanNum));
-      filtered.unshift(fullPayload);
-      localStorage.setItem('ib_pending_submissions_queue_v1', JSON.stringify(filtered));
-    } catch {}
-
-    // 3. Transmission réseau synchrone/résistante à la fermeture
-    try {
-      const bodyStr = JSON.stringify(fullPayload);
-      if (typeof navigator !== 'undefined' && navigator.sendBeacon) {
-        const blob = new Blob([bodyStr], { type: 'application/json' });
-        navigator.sendBeacon('/api/online-evaluations?action=submit', blob);
-      } else {
-        fetch('/api/online-evaluations?action=submit', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: bodyStr,
-          keepalive: true,
-        }).catch(() => {});
-      }
-    } catch {}
-  };
-
   useEffect(() => {
     handleSubmitRef.current = handleSubmitEvaluation;
   });
+
+  // ── Enregistrement automatique périodique sur le serveur toutes les 12s & dès retour réseau ──
+  useEffect(() => {
+    if (!isTakingExam) return;
+
+    const interval = setInterval(() => {
+      if (isDirtyForServerRef.current || !lastSyncedPayloadSigRef.current) {
+        triggerServerAutoSave(false);
+      }
+    }, 12000);
+
+    const handleBackOnline = () => {
+      triggerServerAutoSave(true);
+    };
+    window.addEventListener('online', handleBackOnline);
+
+    return () => {
+      clearInterval(interval);
+      window.removeEventListener('online', handleBackOnline);
+      if (autoSaveDebounceRef.current) {
+        clearTimeout(autoSaveDebounceRef.current);
+        autoSaveDebounceRef.current = null;
+      }
+    };
+  }, [isTakingExam]);
 
   // Gestion de la saisie au clavier virtuel pour tablette
   const handleVirtualInsertText = (text: string, cursorOffset = 0) => {
@@ -1447,26 +1622,39 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       }
     };
 
-    // 4. Sauvegarde continue en brouillon
+    // 4. Sauvegarde continue en brouillon (local + serveur résistant à la fermeture)
+    const flushAutoSaveNow = (useBeacon = false) => {
+      if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
+      autoSaveDraftAnswers(answersRef.current, drawingsRef.current, false);
+      const draftPayload = buildSubmissionPayload();
+      if (draftPayload && draftPayload.studentNumber && draftPayload.studentName) {
+        if (useBeacon) {
+          sendBeaconAutoSave(draftPayload, 'autosave');
+        } else {
+          triggerServerAutoSave(true);
+        }
+      }
+    };
+
     const handleVisibilityChange = () => {
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
+      flushAutoSaveNow(document.visibilityState === 'hidden');
     };
 
     const handleWindowBlur = () => {
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
+      flushAutoSaveNow(false);
     };
 
     const handleBeforeUnload = (e: BeforeUnloadEvent) => {
       if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
+      flushAutoSaveNow(true);
       e.preventDefault();
-      e.returnValue = "Votre évaluation est en cours. Vos réponses sont sauvegardées en brouillon.";
+      e.returnValue = "Votre évaluation est en cours. Vos réponses sont sauvegardées automatiquement.";
       return e.returnValue;
     };
 
     const handlePageHide = () => {
       if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
-      autoSaveDraftAnswers(answersRef.current, drawingsRef.current);
+      flushAutoSaveNow(true);
     };
 
     document.addEventListener('fullscreenchange', handleFullscreenChange);
@@ -1496,18 +1684,25 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     };
   }, [isTakingExam]);
 
-  // ── Soumission de la copie (avec verrouillage immédiat et définitif) ───────
+  // ── Soumission de la copie (envoi manuel OU clôture automatique avec garantie serveur) ──
   const handleSubmitEvaluation = async (forceAutoSubmit = false, reason = '') => {
-    if (!evaluation || isSubmitting || isLockedAlready) return;
+    const curEval = evaluationRef.current || evaluation;
+    if (!curEval || isSubmittingRef.current || isLockedAlreadyRef.current) return;
+
+    // Verrouillage synchrone immédiat anti double-déclenchement (Échap + fullscreenchange)
+    isSubmittingRef.current = true;
+    hasTriggeredViolationRef.current = true;
+    if (autoSaveDebounceRef.current) {
+      clearTimeout(autoSaveDebounceRef.current);
+      autoSaveDebounceRef.current = null;
+    }
 
     if (reason) {
       setTerminatedReason(reason);
     }
 
-    hasTriggeredViolationRef.current = true;
     setIsSubmitting(true);
     try {
-      const curEval = evaluationRef.current || evaluation;
       const curAnswers = answersRef.current;
       const curDrawings = drawingsRef.current;
       const curNum = (studentNumberRef.current || studentNumber).trim();
@@ -1559,16 +1754,21 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         });
       });
 
+      const submissionPayload = {
+        evaluationId: curEval.id,
+        accessCode: curEval.accessCode,
+        studentNumber: curNum,
+        studentName: curName,
+        isLocked: true,
+        autoClosed: Boolean(forceAutoSubmit),
+        submissionReason:
+          reason || (forceAutoSubmit ? 'Clôture automatique de l\'évaluation' : 'Soumission manuelle par l\'élève'),
+        answers: formattedAnswers,
+      };
+
       setSubmitRetryNotice('Enregistrement sécurisé sur le serveur en cours...');
       const submitResult = await submitStudentEvaluationGuaranteed(
-        {
-          evaluationId: curEval.id,
-          accessCode: curEval.accessCode,
-          studentNumber: curNum,
-          studentName: curName,
-          isLocked: true,
-          answers: formattedAnswers,
-        },
+        submissionPayload,
         (attempt, max) => {
           setSubmitRetryNotice(`Réseau chargé — nouvelle tentative automatique (${attempt}/${max})...`);
         }
@@ -1612,6 +1812,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         }
       } catch {}
 
+      isLockedAlreadyRef.current = true;
       setExistingSubmission(submission);
       setIsLockedAlready(true);
       setShowConfirmSubmit(false);
@@ -1619,6 +1820,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       setSubmitRetryNotice(null);
       alert(`Erreur lors de la remise : ${err.message || 'Impossible de soumettre la copie'}`);
     } finally {
+      isSubmittingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -2289,11 +2491,31 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
               <span>{formatTimeRemaining(secondsRemaining)}</span>
             </div>
 
-            {/* Progression */}
+            {/* Progression & Auto-enregistrement continu */}
             <div className="hidden md:flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700">
               <CheckCircle size={14} className={answeredQuestionsCount === totalQuestionsCount && totalQuestionsCount > 0 ? 'text-green-600' : 'text-purple-600'} />
               <span>{answeredQuestionsCount} / {totalQuestionsCount}</span>
             </div>
+
+            {lastAutoSave && (
+              <div
+                className={`hidden lg:flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-bold border ${
+                  serverAutoSaveState === 'offline'
+                    ? 'bg-amber-50 text-amber-800 border-amber-200'
+                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                }`}
+                title="Vos réponses sont enregistrées automatiquement sur le serveur"
+              >
+                <Save size={12} className={serverAutoSaveState === 'saving' ? 'animate-pulse text-purple-600' : 'text-emerald-600'} />
+                <span>
+                  {serverAutoSaveState === 'saving'
+                    ? 'Sauvegarde…'
+                    : serverAutoSaveState === 'offline'
+                    ? `Local ${lastAutoSave}`
+                    : `Auto ${lastAutoSave}`}
+                </span>
+              </div>
+            )}
 
             <button
               onClick={() => setShowConfirmSubmit(true)}

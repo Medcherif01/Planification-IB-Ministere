@@ -8,6 +8,14 @@ import { listModificationRequests, type AppUser, type ModificationRequest } from
 import ModificationRequestModal from './ModificationRequestModal';
 import { exportUnitPlanToWord, exportAllUnitPlansToZip, exportAssessmentsToZip, exportConsolidatedPlanByGrade, exportOverviewToWord, exportInterdisciplinaryToWord, exportInterdisciplinaryOverviewToWord, exportSEAOverviewToWord, exportSEAPlanToWord, exportCompleteInterdisciplinaryThemePlan, exportInterdisciplinaryAssessmentsToZip } from '../services/wordExportService';
 import { checkSubjectCompletionAllGrades } from '../services/databaseService';
+import {
+  loadInterdisciplinaryUnits,
+  saveInterdisciplinaryUnits,
+  deleteInterdisciplinaryUnit,
+  loadSEAPlans,
+  saveSEAPlans,
+  deleteSEAPlan,
+} from '../services/interdisciplinarySeaService';
 import { SUBJECTS, INTERDISCIPLINARY_SUBJECT, PEI_GRADES, DRIVE_FORM_TAG_GUIDE } from '../constants';
 import AddEditUnitModal from './AddEditUnitModal';
 import IbCriteriaEditor from './IbCriteriaEditor';
@@ -812,16 +820,29 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
     }
   };
 
-  // ── Charger les unités interdisciplinaires + SEA sauvegardées au montage ───
+  // ── Charger les unités interdisciplinaires + SEA sauvegardées (MongoDB + localStorage) ───
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem('interdisciplinary_units');
-      if (raw) setSavedInterUnits(JSON.parse(raw));
-    } catch { /* ignore */ }
-    try {
-      const rawSEA = localStorage.getItem('sea_plans');
-      if (rawSEA) setSavedSEAPlans(JSON.parse(rawSEA));
-    } catch { /* ignore */ }
+    let active = true;
+    const fetchInterAndSEA = async () => {
+      try {
+        const [interUnits, seaPlans] = await Promise.all([
+          loadInterdisciplinaryUnits(),
+          loadSEAPlans(),
+        ]);
+        if (active) {
+          setSavedInterUnits(interUnits);
+          setSavedSEAPlans(seaPlans);
+        }
+      } catch {
+        /* ignore */
+      }
+    };
+    fetchInterAndSEA();
+    window.addEventListener('inter_sea_updated', fetchInterAndSEA);
+    return () => {
+      active = false;
+      window.removeEventListener('inter_sea_updated', fetchInterAndSEA);
+    };
   }, []);
 
   // ── Handlers : Unités interdisciplinaires ─────────────────────────────────
@@ -888,6 +909,13 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
         sharedObjs,
       );
       setGeneratedInterUnits(units);
+      // Auto-sauvegarde immédiate en base de données dès la génération (évite toute perte même si la modale est fermée)
+      try {
+        const { allUnits } = await saveInterdisciplinaryUnits(units);
+        setSavedInterUnits(allUnits);
+      } catch (saveErr) {
+        console.warn('Auto-sauvegarde interdisciplinaire en attente de synchro:', saveErr);
+      }
       setInterStep('result');
     } catch (e: any) {
       alert('❌ Erreur lors de la génération interdisciplinaire:\n\n' + (e?.message || e));
@@ -896,17 +924,11 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
     }
   };
 
-  const handleSaveInterdisciplinaryUnits = () => {
+  const handleSaveInterdisciplinaryUnits = async () => {
     try {
-      const existing = JSON.parse(localStorage.getItem('interdisciplinary_units') || '[]');
-      const merged = [
-        ...existing.filter((u: InterdisciplinaryUnit) =>
-          !generatedInterUnits.some(g => g.id === u.id)),
-        ...generatedInterUnits,
-      ];
-      localStorage.setItem('interdisciplinary_units', JSON.stringify(merged));
-      setSavedInterUnits(merged);
-      alert(`✅ ${generatedInterUnits.length} unité(s) interdisciplinaire(s) sauvegardée(s) pour ${interGrade}.\n\nRetrouvez-les dans le panneau "Unités interdisciplinaires sauvegardées" du tableau de bord.`);
+      const { allUnits } = await saveInterdisciplinaryUnits(generatedInterUnits);
+      setSavedInterUnits(allUnits);
+      alert(`✅ ${generatedInterUnits.length} unité(s) interdisciplinaire(s) sauvegardée(s) en base de données pour ${interGrade}.\n\nRetrouvez-les dans le panneau "Unités interdisciplinaires sauvegardées" du tableau de bord.`);
       setIsInterdisciplinaryModalOpen(false);
       setInterStep('form');
       setGeneratedInterUnits([]);
@@ -915,11 +937,10 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
     }
   };
 
-  const handleDeleteSavedInterUnit = (id: string) => {
+  const handleDeleteSavedInterUnit = async (id: string) => {
     if (!window.confirm('Supprimer cette unité interdisciplinaire ?')) return;
-    const updated = savedInterUnits.filter(u => u.id !== id);
+    const updated = await deleteInterdisciplinaryUnit(id);
     setSavedInterUnits(updated);
-    localStorage.setItem('interdisciplinary_units', JSON.stringify(updated));
   };
 
   // Déléguer l'export Word IB complet au service dédié
@@ -976,6 +997,13 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
         (current, total, unitTitle) => setSeaProgress({ current, total, unitTitle })
       );
       setGeneratedSEAPlans(sea);
+      // Auto-sauvegarde immédiate en base de données dès la génération SEA
+      try {
+        const { allPlans } = await saveSEAPlans(sea);
+        setSavedSEAPlans(allPlans);
+      } catch (saveErr) {
+        console.warn('Auto-sauvegarde SEA en attente de synchro:', saveErr);
+      }
       setSeaStep('result');
     } catch (e: any) {
       alert('❌ Erreur génération SEA:\n\n' + (e?.message || e));
@@ -993,16 +1021,11 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
     setIsSEAModalOpen(true);
   };
 
-  const handleSaveSEAPlans = () => {
+  const handleSaveSEAPlans = async () => {
     try {
-      const existing: ServiceActionPlan[] = JSON.parse(localStorage.getItem('sea_plans') || '[]');
-      const merged = [
-        ...existing.filter(s => !generatedSEAPlans.some(g => g.id === s.id)),
-        ...generatedSEAPlans,
-      ];
-      localStorage.setItem('sea_plans', JSON.stringify(merged));
-      setSavedSEAPlans(merged);
-      alert(`✅ ${generatedSEAPlans.length} projet(s) SEA sauvegardé(s) pour ${seaGrade}.`);
+      const { allPlans } = await saveSEAPlans(generatedSEAPlans);
+      setSavedSEAPlans(allPlans);
+      alert(`✅ ${generatedSEAPlans.length} projet(s) SEA sauvegardé(s) en base de données pour ${seaGrade}.`);
       setIsSEAModalOpen(false);
       setSeaStep('form');
       setGeneratedSEAPlans([]);
@@ -1011,11 +1034,10 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
     }
   };
 
-  const handleDeleteSEAPlan = (id: string) => {
+  const handleDeleteSEAPlan = async (id: string) => {
     if (!window.confirm('Supprimer ce projet SEA ?')) return;
-    const updated = savedSEAPlans.filter(s => s.id !== id);
+    const updated = await deleteSEAPlan(id);
     setSavedSEAPlans(updated);
-    localStorage.setItem('sea_plans', JSON.stringify(updated));
   };
 
   const handleExportSEAOverview = async () => {
@@ -1585,11 +1607,9 @@ const Dashboard: React.FC<DashboardProps> = ({ currentSubject, currentGrade, pla
 
       if (driveFormParsed.isInterdisciplinary) {
         const newUnits = result as InterdisciplinaryUnit[];
-        const existing = JSON.parse(localStorage.getItem('interdisciplinary_units') || '[]');
-        const merged = [...existing, ...newUnits];
-        localStorage.setItem('interdisciplinary_units', JSON.stringify(merged));
-        setSavedInterUnits(merged);
-        alert(`✅ ${newUnits.length} unité(s) interdisciplinaire(s) générée(s) et sauvegardée(s).\n\nRetrouvez-les dans le panneau "Unités interdisciplinaires sauvegardées".`);
+        const { allUnits } = await saveInterdisciplinaryUnits(newUnits);
+        setSavedInterUnits(allUnits);
+        alert(`✅ ${newUnits.length} unité(s) interdisciplinaire(s) générée(s) et sauvegardée(s) en base de données.\n\nRetrouvez-les dans le panneau "Unités interdisciplinaires sauvegardées".`);
       } else {
         onAddPlans(result as UnitPlan[]);
       }

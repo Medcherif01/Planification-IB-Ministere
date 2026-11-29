@@ -14,8 +14,8 @@ import {
 } from '../services/geminiService';
 import { exportCalendarToWord } from '../services/wordExportService';
 import { loadAllPlansForGrade } from '../services/databaseService';
+import { loadInterdisciplinaryUnits } from '../services/interdisciplinarySeaService';
 import type { UnitPlan } from '../types';
-import type { InterdisciplinaryUnit } from '../services/geminiService';
 import { SUBJECTS } from '../constants';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
@@ -147,9 +147,7 @@ const CalendarView: React.FC<CalendarViewProps> = ({ grade, onClose }) => {
         return;
       }
 
-      const rawInter = localStorage.getItem('interdisciplinary_units');
-      const allInter: InterdisciplinaryUnit[] = rawInter ? JSON.parse(rawInter) : [];
-      const interForGrade = allInter.filter(u => u.grade === grade);
+      const interForGrade = await loadInterdisciplinaryUnits(grade);
 
       const result = await generateAnnualCalendarWithAI(
         grade, bySubject, interForGrade,

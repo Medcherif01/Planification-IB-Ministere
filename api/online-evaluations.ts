@@ -158,6 +158,92 @@ async function withMongoRetry<T>(operation: () => Promise<T>, maxAttempts = 3): 
   throw lastError;
 }
 
+function hasMeaningfulResponseText(val: any): boolean {
+  const s = String(val || '').trim();
+  return Boolean(s && s !== '(Sans réponse)' && s !== '(Aucune réponse fournie)');
+}
+
+function hasMeaningfulSubAnswers(subAnswers: any): boolean {
+  if (!subAnswers || typeof subAnswers !== 'object') return false;
+  return Object.values(subAnswers).some((v: any) => {
+    if (!v) return false;
+    if (typeof v === 'string') return hasMeaningfulResponseText(v);
+    return hasMeaningfulResponseText(v.response || v.text) || Boolean(v.drawingDataUrl);
+  });
+}
+
+/**
+ * Fusionne non-destructivement les réponses entrantes avec celles déjà enregistrées
+ * (ex: lors d'une clôture automatique brutale où un champ pourrait arriver vide par race condition,
+ * on préserve le texte/dessin déjà auto-sauvegardé).
+ */
+function mergeStudentAnswersNonDestructive(existingAnswers: any[], incomingAnswers: any[]): any[] {
+  if (!Array.isArray(existingAnswers) || existingAnswers.length === 0) {
+    return Array.isArray(incomingAnswers) ? incomingAnswers : [];
+  }
+  if (!Array.isArray(incomingAnswers) || incomingAnswers.length === 0) {
+    return existingAnswers;
+  }
+
+  return incomingAnswers.map((inc: any, idx: number) => {
+    const match =
+      existingAnswers.find(
+        (ea: any) =>
+          ea &&
+          String(ea.criterion || '').toUpperCase() === String(inc?.criterion || '').toUpperCase() &&
+          Number(ea.exerciseIndex) === Number(inc?.exerciseIndex)
+      ) || existingAnswers[idx];
+
+    if (!match) return inc;
+
+    const mergedSubAnswers: Record<string, any> = {};
+    const existingSubs = match.subAnswers && typeof match.subAnswers === 'object' ? match.subAnswers : {};
+    const incomingSubs = inc?.subAnswers && typeof inc.subAnswers === 'object' ? inc.subAnswers : {};
+    const allSubKeys = new Set([...Object.keys(existingSubs), ...Object.keys(incomingSubs)]);
+    allSubKeys.forEach(k => {
+      const exSub = existingSubs[k];
+      const inSub = incomingSubs[k];
+      const inResp = typeof inSub === 'string' ? inSub : inSub?.response;
+      const exResp = typeof exSub === 'string' ? exSub : exSub?.response;
+      const inDraw = typeof inSub === 'object' ? inSub?.drawingDataUrl : undefined;
+      const exDraw = typeof exSub === 'object' ? exSub?.drawingDataUrl : undefined;
+      mergedSubAnswers[k] = {
+        response: hasMeaningfulResponseText(inResp) ? inResp : (exResp || inResp || ''),
+        ...(inDraw || exDraw ? { drawingDataUrl: inDraw || exDraw } : {}),
+      };
+    });
+
+    const incHasText = hasMeaningfulResponseText(inc?.studentResponse);
+    const exHasText = hasMeaningfulResponseText(match?.studentResponse);
+
+    return {
+      ...match,
+      ...inc,
+      studentResponse: incHasText ? inc.studentResponse : (exHasText ? match.studentResponse : (inc?.studentResponse || '')),
+      drawingDataUrl: inc?.drawingDataUrl || match?.drawingDataUrl,
+      subAnswers: Object.keys(mergedSubAnswers).length > 0 ? mergedSubAnswers : (hasMeaningfulSubAnswers(inc?.subAnswers) ? inc.subAnswers : match?.subAnswers),
+    };
+  });
+}
+
+function getSubmissionStatusPriority(status?: string): number {
+  if (status === 'graded') return 3;
+  if (status === 'submitted') return 2;
+  if (status === 'in_progress') return 1;
+  return 0;
+}
+
+function pickBestSubmission(subs: any[]): any | null {
+  if (!Array.isArray(subs) || subs.length === 0) return null;
+  return [...subs].sort((a, b) => {
+    const pDiff = getSubmissionStatusPriority(b?.status) - getSubmissionStatusPriority(a?.status);
+    if (pDiff !== 0) return pDiff;
+    const tA = new Date(a?.lastAutoSavedAt || a?.submittedAt || 0).getTime();
+    const tB = new Date(b?.lastAutoSavedAt || b?.submittedAt || 0).getTime();
+    return tB - tA;
+  })[0] || null;
+}
+
 function mergeGradedAnswers(existingAnswers: any[], incomingAnswers: any[]): any[] {
   if (!Array.isArray(incomingAnswers) || incomingAnswers.length === 0) {
     return existingAnswers;
@@ -272,9 +358,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   try {
     const client = await connectToDatabase();
 
-    // Si MongoDB est configuré mais momentanément inaccessible pour une soumission critique,
+    // Si MongoDB est configuré mais momentanément inaccessible pour une soumission ou auto-sauvegarde critique,
     // renvoyer 503 afin que le client réessaie automatiquement au lieu de perdre la copie en mémoire !
-    if (!client && mongoConfigured && req.method === 'POST' && action === 'submit') {
+    if (!client && mongoConfigured && req.method === 'POST' && (action === 'submit' || action === 'autosave')) {
       return res.status(503).json({
         success: false,
         retryable: true,
@@ -296,13 +382,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           const targetStrict = normalizeMatStrict(studentNumber);
           const targetEvalId = String(evalId || '').trim();
 
-          const sub = inMemorySubmissions.find(s => {
+          const matches = inMemorySubmissions.filter(s => {
             const matchesNum = normalizeMatStrict(s.studentNumber) === targetStrict;
             if (!matchesNum) return false;
             if (targetCode && s.accessCode?.trim().toUpperCase() === targetCode) return true;
             if (targetEvalId && s.evaluationId === targetEvalId) return true;
             return false;
           });
+          const sub = pickBestSubmission(matches);
           return res.status(200).json({ submission: sub || null });
         }
 
@@ -426,34 +513,102 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(200).json({ success: true, updatedEvaluations: updatedEvals, updatedSubmissions: updatedSubs });
         }
 
-        // Soumission de l'élève
+        // Sauvegarde automatique continue en cours de composition (ne verrouille pas et ne rétrograde jamais une copie déjà soumise)
+        if (action === 'autosave') {
+          const draftData = stripMongoInternalFields(req.body || {});
+          const evalIdStr = String(draftData.evaluationId || '').trim();
+          const cleanNum = String(draftData.studentNumber || '').trim();
+          const cleanName = String(draftData.studentName || '').trim();
+          if (!evalIdStr || !cleanNum || !cleanName) {
+            return res.status(400).json({ error: 'Données de sauvegarde automatique incomplètes' });
+          }
+
+          const normNum = normalizeMatStrict(cleanNum);
+          const cleanCode = String(draftData.accessCode || '').trim().toUpperCase();
+          const now = new Date().toISOString();
+
+          const existingIdx = inMemorySubmissions.findIndex(
+            s => s.evaluationId === evalIdStr && normalizeMatStrict(s.studentNumber) === normNum
+          );
+          const existing = existingIdx !== -1 ? inMemorySubmissions[existingIdx] : null;
+
+          // Ne jamais écraser ni rétrograder une copie déjà soumise ou corrigée
+          if (existing && (existing.status === 'submitted' || existing.status === 'graded')) {
+            return res.status(200).json({
+              success: true,
+              alreadySubmitted: true,
+              persisted: true,
+              submission: existing,
+            });
+          }
+
+          const id = existing?.id || draftData.id || generateUniqueId('sub');
+          const draftDoc: Record<string, any> = {
+            ...(existing || {}),
+            ...draftData,
+            id,
+            evaluationId: evalIdStr,
+            accessCode: cleanCode || existing?.accessCode || draftData.accessCode,
+            studentNumber: cleanNum,
+            studentName: cleanName,
+            normalizedStudentNumber: normNum,
+            submittedAt: existing?.submittedAt || now,
+            lastAutoSavedAt: now,
+            status: 'in_progress',
+            isLocked: false,
+            answers: Array.isArray(draftData.answers) ? draftData.answers : (existing?.answers || []),
+          };
+
+          if (existingIdx !== -1) {
+            inMemorySubmissions[existingIdx] = draftDoc;
+          } else {
+            inMemorySubmissions.unshift(draftDoc);
+          }
+
+          return res.status(200).json({ success: true, persisted: true, submission: draftDoc });
+        }
+
+        // Soumission de l'élève (envoi manuel ou clôture automatique)
         if (action === 'submit') {
           const submissionData = stripMongoInternalFields(req.body || {});
-          if (!submissionData.evaluationId || !submissionData.studentNumber || !submissionData.studentName) {
+          const evalIdStr = String(submissionData.evaluationId || '').trim();
+          const cleanNum = String(submissionData.studentNumber || '').trim();
+          const cleanName = String(submissionData.studentName || '').trim();
+          if (!evalIdStr || !cleanNum || !cleanName) {
             return res.status(400).json({ error: 'Données de soumission incomplètes' });
           }
 
-          const cleanNum = String(submissionData.studentNumber).trim();
           const normNum = normalizeMatStrict(cleanNum);
           const cleanCode = String(submissionData.accessCode || '').trim().toUpperCase();
+          const now = new Date().toISOString();
 
           const existingIdx = inMemorySubmissions.findIndex(
-            s => s.evaluationId === submissionData.evaluationId && normalizeMatStrict(s.studentNumber) === normNum
+            s => s.evaluationId === evalIdStr && normalizeMatStrict(s.studentNumber) === normNum
+          );
+          const existing = existingIdx !== -1 ? inMemorySubmissions[existingIdx] : null;
+
+          const id = existing?.id || submissionData.id || generateUniqueId('sub');
+          const mergedAnswers = mergeStudentAnswersNonDestructive(
+            existing?.answers || [],
+            Array.isArray(submissionData.answers) ? submissionData.answers : []
           );
 
-          const id =
-            (existingIdx !== -1 && inMemorySubmissions[existingIdx]?.id) ||
-            submissionData.id ||
-            generateUniqueId('sub');
-
           const newSubmission: Record<string, any> = {
+            ...(existing || {}),
             ...submissionData,
             id,
-            accessCode: cleanCode || submissionData.accessCode,
+            evaluationId: evalIdStr,
+            accessCode: cleanCode || existing?.accessCode || submissionData.accessCode,
             studentNumber: cleanNum,
+            studentName: cleanName,
             normalizedStudentNumber: normNum,
-            submittedAt: submissionData.submittedAt || new Date().toISOString(),
-            status: submissionData.status || 'submitted',
+            submittedAt: submissionData.submittedAt || now,
+            lastAutoSavedAt: now,
+            isLocked: true,
+            autoClosed: Boolean(submissionData.autoClosed),
+            submissionReason: submissionData.submissionReason || existing?.submissionReason,
+            answers: mergedAnswers,
+            status: existing?.status === 'graded' ? 'graded' : 'submitted',
           };
 
           if (existingIdx !== -1) {
@@ -538,6 +693,24 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           inMemoryEvaluations[existingIdx] = updatedEval;
         } else {
           inMemoryEvaluations.unshift(updatedEval);
+        }
+
+        // Si l'enseignant clôture l'évaluation, finaliser automatiquement toutes les copies auto-enregistrées en cours
+        if (updatedEval.status === 'closed') {
+          const closedAt = new Date().toISOString();
+          for (let i = 0; i < inMemorySubmissions.length; i++) {
+            const sub = inMemorySubmissions[i];
+            if (sub && sub.evaluationId === id && sub.status === 'in_progress') {
+              inMemorySubmissions[i] = {
+                ...sub,
+                status: 'submitted',
+                isLocked: true,
+                autoClosed: true,
+                submittedAt: sub.lastAutoSavedAt || closedAt,
+                submissionReason: 'Évaluation clôturée par l\'enseignant (copie auto-enregistrée)',
+              };
+            }
+          }
         }
 
         return res.status(200).json({ success: true, evaluation: updatedEval });
@@ -649,7 +822,10 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             ? { $and: [{ $or: studentMatchOr }, { $or: evalMatchOr }] }
             : { $or: studentMatchOr };
 
-        const sub = await withMongoRetry(() => subCol.findOne(filter, { sort: { submittedAt: -1 } }));
+        const candidates = await withMongoRetry(() =>
+          subCol.find(filter).sort({ lastAutoSavedAt: -1, submittedAt: -1 }).limit(10).toArray()
+        );
+        const sub = pickBestSubmission(candidates);
         return res.status(200).json({ submission: sub || null });
       }
 
@@ -799,23 +975,94 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         });
       }
 
-      // Soumission d'un élève — 100% atomique et isolée par (evaluationId + normalizedStudentNumber)
+      // Sauvegarde automatique continue en cours de composition — atomique, sans jamais rétrograder une copie déjà remise/corrigée
+      if (action === 'autosave') {
+        const draftData = stripMongoInternalFields(req.body || {});
+        const evalIdStr = String(draftData.evaluationId || '').trim();
+        const cleanNum = String(draftData.studentNumber || '').trim();
+        const cleanName = String(draftData.studentName || '').trim();
+        if (!evalIdStr || !cleanNum || !cleanName) {
+          return res.status(400).json({ error: 'Données de sauvegarde automatique incomplètes' });
+        }
+
+        const normNum = normalizeMatStrict(cleanNum);
+        const escapedNum = escapeRegex(cleanNum);
+        const cleanCode = String(draftData.accessCode || '').trim().toUpperCase();
+        const now = new Date().toISOString();
+
+        const existing = await withMongoRetry(() =>
+          subCol.findOne({
+            evaluationId: evalIdStr,
+            $or: [
+              { normalizedStudentNumber: normNum },
+              { studentNumber: { $regex: new RegExp(`^\\s*${escapedNum}\\s*$`, 'i') } },
+            ],
+          })
+        );
+
+        // Protéger une copie déjà soumise ou corrigée contre un paquet d'auto-save tardif
+        if (existing && (existing.status === 'submitted' || existing.status === 'graded')) {
+          return res.status(200).json({
+            success: true,
+            alreadySubmitted: true,
+            persisted: true,
+            submission: stripMongoInternalFields(existing),
+          });
+        }
+
+        const id = existing?.id || draftData.id || generateUniqueId('sub');
+        const draftDoc: Record<string, any> = {
+          ...(existing ? stripMongoInternalFields(existing) : {}),
+          ...draftData,
+          id,
+          evaluationId: evalIdStr,
+          accessCode: cleanCode || existing?.accessCode || draftData.accessCode,
+          studentNumber: cleanNum,
+          studentName: cleanName,
+          normalizedStudentNumber: normNum,
+          submittedAt: existing?.submittedAt || now,
+          lastAutoSavedAt: now,
+          status: 'in_progress',
+          isLocked: false,
+          answers: Array.isArray(draftData.answers) ? draftData.answers : (existing?.answers || []),
+        };
+
+        if (existing?._id) {
+          await withMongoRetry(() =>
+            subCol.updateOne({ _id: existing._id, status: { $nin: ['submitted', 'graded'] } }, { $set: draftDoc })
+          );
+        } else {
+          await withMongoRetry(() =>
+            subCol.updateOne(
+              { evaluationId: evalIdStr, normalizedStudentNumber: normNum },
+              { $set: draftDoc },
+              { upsert: true }
+            )
+          );
+        }
+
+        return res.status(200).json({ success: true, persisted: true, submission: draftDoc });
+      }
+
+      // Soumission d'un élève (envoi manuel ou clôture automatique) — 100% atomique et non-destructive
       if (action === 'submit') {
         const submissionData = stripMongoInternalFields(req.body || {});
-        if (!submissionData.evaluationId || !submissionData.studentNumber || !submissionData.studentName) {
+        const evalIdStr = String(submissionData.evaluationId || '').trim();
+        const cleanNum = String(submissionData.studentNumber || '').trim();
+        const cleanName = String(submissionData.studentName || '').trim();
+        if (!evalIdStr || !cleanNum || !cleanName) {
           return res.status(400).json({ error: 'Données de soumission incomplètes' });
         }
 
-        const cleanNum = String(submissionData.studentNumber).trim();
         const normNum = normalizeMatStrict(cleanNum);
         const escapedNum = escapeRegex(cleanNum);
         const cleanCode = String(submissionData.accessCode || '').trim().toUpperCase();
         const now = new Date().toISOString();
 
-        // Chercher une éventuelle copie déjà existante de CE MÊME élève pour CETTE évaluation
+        // Chercher une éventuelle copie déjà existante (notamment auto-enregistrée 'in_progress') de CE MÊME élève pour CETTE évaluation
         const existing = await withMongoRetry(() =>
           subCol.findOne({
-            evaluationId: submissionData.evaluationId,
+            evaluationId: evalIdStr,
             $or: [
               { normalizedStudentNumber: normNum },
               { studentNumber: { $regex: new RegExp(`^\\s*${escapedNum}\\s*$`, 'i') } },
@@ -824,14 +1071,27 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         );
 
         const id = existing?.id || submissionData.id || generateUniqueId('sub');
+        const mergedAnswers = mergeStudentAnswersNonDestructive(
+          existing?.answers || [],
+          Array.isArray(submissionData.answers) ? submissionData.answers : []
+        );
+
         const newSubmission: Record<string, any> = {
+          ...(existing ? stripMongoInternalFields(existing) : {}),
           ...submissionData,
           id,
-          accessCode: cleanCode || submissionData.accessCode,
+          evaluationId: evalIdStr,
+          accessCode: cleanCode || existing?.accessCode || submissionData.accessCode,
           studentNumber: cleanNum,
+          studentName: cleanName,
           normalizedStudentNumber: normNum,
           submittedAt: submissionData.submittedAt || now,
-          status: existing?.status === 'graded' ? 'graded' : (submissionData.status || 'submitted'),
+          lastAutoSavedAt: now,
+          isLocked: true,
+          autoClosed: Boolean(submissionData.autoClosed),
+          submissionReason: submissionData.submissionReason || existing?.submissionReason,
+          answers: mergedAnswers,
+          status: existing?.status === 'graded' ? 'graded' : 'submitted',
         };
 
         if (existing?._id) {
@@ -915,6 +1175,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         evalCol.updateOne({ id }, { $set: updatedEval }, { upsert: true })
       );
 
+      // Si l'enseignant clôture l'évaluation, finaliser automatiquement toutes les copies auto-enregistrées en cours
+      if (updatedEval.status === 'closed') {
+        const closedAt = new Date().toISOString();
+        await withMongoRetry(() =>
+          subCol.updateMany(
+            { evaluationId: id, status: 'in_progress' },
+            {
+              $set: {
+                status: 'submitted',
+                isLocked: true,
+                autoClosed: true,
+                lastAutoSavedAt: closedAt,
+                submissionReason: 'Évaluation clôturée par l\'enseignant (copie auto-enregistrée)',
+              },
+            }
+          )
+        ).catch(() => {});
+      }
+
       return res.status(200).json({ success: true, evaluation: updatedEval });
     }
 
@@ -993,9 +1272,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   } catch (error: any) {
     console.error('❌ [API/online-evaluations] Erreur critique:', error?.message || error);
 
-    // CRITIQUE : Pour une soumission d'élève, NE JAMAIS renvoyer un faux 200 OK si la sauvegarde a échoué !
-    // Renvoyer 503 afin que le client relance automatiquement la soumission jusqu'à confirmation réelle.
-    if (req.method === 'POST' && action === 'submit') {
+    // CRITIQUE : Pour une soumission ou auto-sauvegarde d'élève, NE JAMAIS renvoyer un faux 200 OK si la sauvegarde a échoué !
+    // Renvoyer 503 afin que le client relance automatiquement jusqu'à confirmation réelle.
+    if (req.method === 'POST' && (action === 'submit' || action === 'autosave')) {
       return res.status(503).json({
         success: false,
         retryable: true,

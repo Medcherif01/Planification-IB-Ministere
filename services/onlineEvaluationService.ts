@@ -328,7 +328,21 @@ function saveLocalSubmissions(subs: StudentSubmission[]): void {
     const valid = (subs || [])
       .filter((s): s is StudentSubmission => Boolean(s && typeof s === 'object' && (s.id || s.evaluationId || s.studentNumber)))
       .slice(0, 500);
-    localStorage.setItem(LOCAL_STORAGE_SUBS_KEY, JSON.stringify(valid));
+    const serialized = JSON.stringify(valid);
+    try {
+      localStorage.setItem(LOCAL_STORAGE_SUBS_KEY, serialized);
+    } catch {
+      // Libérer le cache secondaire des évaluations si le quota localStorage est saturé
+      try {
+        localStorage.removeItem(LOCAL_STORAGE_EVALS_KEY);
+        localStorage.setItem(LOCAL_STORAGE_SUBS_KEY, serialized);
+      } catch {
+        // En dernier recours, conserver les 50 copies les plus récentes
+        try {
+          localStorage.setItem(LOCAL_STORAGE_SUBS_KEY, JSON.stringify(valid.slice(0, 50)));
+        } catch {}
+      }
+    }
   } catch {}
 }
 
@@ -365,7 +379,20 @@ function savePendingSubmissionsQueue(queue: StudentSubmission[]): void {
     if (!queue || queue.length === 0) {
       localStorage.removeItem(PENDING_SUBMISSIONS_QUEUE_KEY);
     } else {
-      localStorage.setItem(PENDING_SUBMISSIONS_QUEUE_KEY, JSON.stringify(queue.slice(0, 100)));
+      const payload = JSON.stringify(queue.slice(0, 100));
+      try {
+        localStorage.setItem(PENDING_SUBMISSIONS_QUEUE_KEY, payload);
+      } catch {
+        // Libérer le cache secondaire si nécessaire pour ne JAMAIS perdre une copie en attente
+        try {
+          localStorage.removeItem(LOCAL_STORAGE_EVALS_KEY);
+          localStorage.setItem(PENDING_SUBMISSIONS_QUEUE_KEY, payload);
+        } catch {
+          try {
+            localStorage.setItem(PENDING_SUBMISSIONS_QUEUE_KEY, JSON.stringify(queue.slice(0, 10)));
+          } catch {}
+        }
+      }
     }
   } catch {}
 }
@@ -727,6 +754,79 @@ export interface GuaranteedSubmitResult {
 }
 
 /**
+ * Enregistre automatiquement l'avancement d'un élève sur le serveur (status: 'in_progress')
+ * pendant qu'il compose, sans verrouiller sa copie et sans jamais rétrograder une copie déjà remise.
+ */
+export async function autoSaveStudentProgress(
+  draft: Omit<StudentSubmission, 'id' | 'submittedAt' | 'status'> & { id?: string; submittedAt?: string }
+): Promise<{ ok: boolean; alreadySubmitted?: boolean; submission?: StudentSubmission }> {
+  const payload = {
+    ...draft,
+    lastAutoSavedAt: new Date().toISOString(),
+    status: 'in_progress' as const,
+    isLocked: false,
+  };
+
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  try {
+    const res = await fetch(`${API_BASE}?action=autosave`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.success) {
+      return {
+        ok: true,
+        alreadySubmitted: Boolean(data.alreadySubmitted),
+        submission: data.submission as StudentSubmission | undefined,
+      };
+    }
+    return { ok: false };
+  } catch {
+    clearTimeout(timeoutId);
+    return { ok: false };
+  }
+}
+
+/**
+ * Envoi résistant à la fermeture de page/onglet (sendBeacon ou fetch keepalive)
+ * pour sauvegarder automatiquement le travail en cours ou la soumission finale.
+ */
+export function sendBeaconAutoSave(
+  draft: Omit<StudentSubmission, 'id' | 'submittedAt' | 'status'> & { id?: string; submittedAt?: string },
+  mode: 'autosave' | 'submit' = 'autosave'
+): void {
+  try {
+    const now = new Date().toISOString();
+    const payload = {
+      ...draft,
+      id: draft.id || generateCollisionProofId('sub'),
+      submittedAt: draft.submittedAt || now,
+      lastAutoSavedAt: now,
+      status: mode === 'submit' ? 'submitted' : 'in_progress',
+      isLocked: mode === 'submit',
+    };
+    const url = `${API_BASE}?action=${mode}`;
+    const bodyStr = JSON.stringify(payload);
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+      const blob = new Blob([bodyStr], { type: 'application/json' });
+      const sent = navigator.sendBeacon(url, blob);
+      if (sent) return;
+    }
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: bodyStr,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {}
+}
+
+/**
  * Soumet la copie d'un élève avec garantie de livraison :
  * - Identifiant unique anti-collision (UUID) même si 50 élèves envoient à la même milliseconde
  * - Jusqu'à 5 tentatives automatiques avec backoff exponentiel + jitter aléatoire
@@ -740,6 +840,7 @@ export async function submitStudentEvaluationGuaranteed(
     ...submission,
     id: submission.id || generateCollisionProofId('sub'),
     submittedAt: submission.submittedAt || new Date().toISOString(),
+    lastAutoSavedAt: new Date().toISOString(),
     status: 'submitted',
   };
 
@@ -838,14 +939,25 @@ export async function submitStudentEvaluation(
 }
 
 export async function getSubmissionsForEvaluation(evaluationId: string): Promise<StudentSubmission[]> {
-  // Tenter de synchroniser d'abord toute copie en attente locale
-  flushPendingSubmissions().catch(() => {});
+  // Tenter de synchroniser d'abord toute copie en attente locale avant de lire le serveur
+  await flushPendingSubmissions().catch(() => {});
   try {
     const res = await fetch(`${API_BASE}?action=submissions&evalId=${encodeURIComponent(evaluationId)}`);
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data)) {
-        return data.filter((s): s is StudentSubmission => Boolean(s && typeof s === 'object'));
+        const serverSubs = data.filter((s): s is StudentSubmission => Boolean(s && typeof s === 'object'));
+        // Compléter avec toute copie encore en file d'attente locale non synchronisée pour cette évaluation
+        const pendingForEval = getPendingSubmissionsQueue().filter(p => p && p.evaluationId === evaluationId);
+        if (pendingForEval.length > 0) {
+          const existingMats = new Set(serverSubs.map(s => normalizeMatStrictLocal(s.studentNumber)));
+          for (const p of pendingForEval) {
+            if (!existingMats.has(normalizeMatStrictLocal(p.studentNumber))) {
+              serverSubs.unshift(p);
+            }
+          }
+        }
+        return serverSubs;
       }
     }
   } catch (err) {
@@ -874,6 +986,18 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
   const code = accessCode.trim().toUpperCase();
   const num = studentNumber.trim();
   const normNum = num.toLowerCase();
+  const normStrict = normalizeMatStrictLocal(num);
+
+  // Tenter d'abord d'envoyer toute copie en file d'attente hors-ligne avant d'interroger le serveur
+  await flushPendingSubmissions().catch(() => {});
+
+  // Vérifier si une copie de cet élève attend encore dans la file hors-ligne
+  const pendingMatch = getPendingSubmissionsQueue().find(
+    s =>
+      s &&
+      (s.accessCode?.trim().toUpperCase() === code || (evaluationId && s.evaluationId === evaluationId)) &&
+      normalizeMatStrictLocal(s.studentNumber) === normStrict
+  );
 
   try {
     const params = new URLSearchParams({
@@ -887,6 +1011,9 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
     if (res.ok) {
       const data = await res.json();
       if (data && data.submission) return data.submission as StudentSubmission;
+      // Si une copie est encore en file d'attente locale (hors-ligne), NE PAS l'effacer !
+      if (pendingMatch) return pendingMatch;
+
       // Le serveur répond 200 OK avec submission: null -> aucune copie (ou copie supprimée par l'enseignant)
       const locals = getLocalSubmissions().filter(
         s => s && !(
@@ -904,6 +1031,8 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
   } catch (err) {
     console.warn('[EvaluationService] API offline pour student submission');
   }
+
+  if (pendingMatch) return pendingMatch;
 
   const locals = getLocalSubmissions();
   const found = locals.find(

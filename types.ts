@@ -645,9 +645,12 @@ export interface StudentSubmission {
   studentNumber: string; // Numéro d'inscription / Matricule (unique et permanent)
   studentName: string; // Nom et prénom de l'élève
   submittedAt: string;
+  lastAutoSavedAt?: string; // Horodatage de la dernière sauvegarde automatique sur le serveur
   timeSpentMinutes?: number;
-  status: 'submitted' | 'graded';
+  status: 'in_progress' | 'submitted' | 'graded';
   isLocked?: boolean; // Copie verrouillée après soumission
+  autoClosed?: boolean; // Indique si la copie a été clôturée automatiquement (temps écoulé, Échap, fermeture enseignant)
+  submissionReason?: string; // Motif de remise ou de clôture automatique
   answers: StudentAnswer[];
   
   // Note globale et retour

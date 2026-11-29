@@ -27,6 +27,14 @@ import AdminPanel from './AdminPanel';
 import CalendarView from './CalendarView';
 import type { AppUser } from '../services/authService';
 import { downloadCompleteExcelBackup, importAllDataFromExcel } from '../services/excelBackupService';
+import {
+  loadInterdisciplinaryUnits,
+  saveInterdisciplinaryUnits,
+  deleteInterdisciplinaryUnit,
+  loadSEAPlans,
+  saveSEAPlans,
+  deleteSEAPlan,
+} from '../services/interdisciplinarySeaService';
 
 // ─── Props ────────────────────────────────────────────────────────────────────
 interface HomeScreenProps {
@@ -202,13 +210,18 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     setSubjectCounts(counts);
     setSubjectCountsLoading(false);
 
-    // Load saved inter & SEA for this grade
-    const rawInter = localStorage.getItem('interdisciplinary_units');
-    const rawSEA = localStorage.getItem('sea_plans');
-    const allInter: InterdisciplinaryUnit[] = rawInter ? JSON.parse(rawInter) : [];
-    const allSEA: ServiceActionPlan[] = rawSEA ? JSON.parse(rawSEA) : [];
-    setSavedInter(allInter.filter(u => u.grade === grade));
-    setSavedSEA(allSEA.filter(s => s.grade === grade));
+    // Load saved inter & SEA for this grade from MongoDB (with localStorage backup & migration)
+    try {
+      const [interForGrade, seaForGrade] = await Promise.all([
+        loadInterdisciplinaryUnits(grade),
+        loadSEAPlans(grade),
+      ]);
+      setSavedInter(interForGrade);
+      setSavedSEA(seaForGrade);
+    } catch {
+      setSavedInter([]);
+      setSavedSEA([]);
+    }
   }, []);
 
   // ── Load grade stats ──────────────────────────────────────────────────────
@@ -217,10 +230,10 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     const counts: Record<string, number> = {};
     const specials: Record<string, { inter: number; sea: number }> = {};
 
-    const rawInter = localStorage.getItem('interdisciplinary_units');
-    const rawSEA = localStorage.getItem('sea_plans');
-    const allInter: InterdisciplinaryUnit[] = rawInter ? JSON.parse(rawInter) : [];
-    const allSEA: ServiceActionPlan[] = rawSEA ? JSON.parse(rawSEA) : [];
+    const [allInter, allSEA] = await Promise.all([
+      loadInterdisciplinaryUnits().catch(() => [] as InterdisciplinaryUnit[]),
+      loadSEAPlans().catch(() => [] as ServiceActionPlan[]),
+    ]);
 
     await Promise.all(PEI_GRADES.map(async (grade) => {
       try {
@@ -251,10 +264,12 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     };
 
     window.addEventListener('planifications_updated', handleDataUpdate);
+    window.addEventListener('inter_sea_updated', handleDataUpdate);
     window.addEventListener('storage', handleDataUpdate);
 
     return () => {
       window.removeEventListener('planifications_updated', handleDataUpdate);
+      window.removeEventListener('inter_sea_updated', handleDataUpdate);
       window.removeEventListener('storage', handleDataUpdate);
     };
   }, [loadStats, selectedGrade, loadSubjectData]);
@@ -327,15 +342,13 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
       const result = await generateAutoInterdisciplinaryForGrade(
         selectedGrade, plans, (msg) => setInterMsg(msg)
       );
-      // Persist
-      const existing: InterdisciplinaryUnit[] = JSON.parse(localStorage.getItem('interdisciplinary_units') || '[]');
-      const merged = [...existing.filter(u => !result.some(r => r.id === u.id)), ...result];
-      localStorage.setItem('interdisciplinary_units', JSON.stringify(merged));
-      const forGrade = merged.filter(u => u.grade === selectedGrade);
+      // Persist durably in MongoDB + localStorage
+      const { allUnits } = await saveInterdisciplinaryUnits(result);
+      const forGrade = allUnits.filter(u => u.grade === selectedGrade);
       setSavedInter(forGrade);
       setSpecialCounts(prev => ({ ...prev, [selectedGrade]: { ...prev[selectedGrade], inter: forGrade.length } }));
       setInterState('done');
-      setInterMsg(`✅ ${result.length} unité(s) interdisciplinaire(s) générée(s) et sauvegardée(s).`);
+      setInterMsg(`✅ ${result.length} unité(s) interdisciplinaire(s) générée(s) et sauvegardée(s) en base de données.`);
       setShowInterList(true);
     } catch (e: unknown) {
       setInterState('error');
@@ -364,15 +377,13 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
           setSeaMsg(`Projet ${current}/${total} — ${unitTitle}`);
         }
       );
-      // Persist
-      const existing: ServiceActionPlan[] = JSON.parse(localStorage.getItem('sea_plans') || '[]');
-      const merged = [...existing.filter(s => !result.some(r => r.id === s.id)), ...result];
-      localStorage.setItem('sea_plans', JSON.stringify(merged));
-      const forGrade = merged.filter(s => s.grade === selectedGrade);
+      // Persist durably in MongoDB + localStorage
+      const { allPlans } = await saveSEAPlans(result);
+      const forGrade = allPlans.filter(s => s.grade === selectedGrade);
       setSavedSEA(forGrade);
       setSpecialCounts(prev => ({ ...prev, [selectedGrade]: { ...prev[selectedGrade], sea: forGrade.length } }));
       setSeaState('done');
-      setSeaMsg(`✅ ${result.length} projet(s) SEA générés et sauvegardés.`);
+      setSeaMsg(`✅ ${result.length} projet(s) SEA générés et sauvegardés en base de données.`);
       setSeaProgress(null);
       setShowSeaList(true);
     } catch (e: unknown) {
@@ -383,11 +394,9 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
   };
 
   // ── Delete handlers ───────────────────────────────────────────────────────
-  const handleDeleteInter = (id: string) => {
+  const handleDeleteInter = async (id: string) => {
     if (!window.confirm('Supprimer cette unité interdisciplinaire ?')) return;
-    const all: InterdisciplinaryUnit[] = JSON.parse(localStorage.getItem('interdisciplinary_units') || '[]');
-    const filtered = all.filter(u => u.id !== id);
-    localStorage.setItem('interdisciplinary_units', JSON.stringify(filtered));
+    const filtered = await deleteInterdisciplinaryUnit(id);
     const forGrade = filtered.filter(u => u.grade === selectedGrade);
     setSavedInter(forGrade);
     if (selectedGrade) {
@@ -395,11 +404,9 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   };
 
-  const handleDeleteSEA = (id: string) => {
+  const handleDeleteSEA = async (id: string) => {
     if (!window.confirm('Supprimer ce projet SEA ?')) return;
-    const all: ServiceActionPlan[] = JSON.parse(localStorage.getItem('sea_plans') || '[]');
-    const filtered = all.filter(s => s.id !== id);
-    localStorage.setItem('sea_plans', JSON.stringify(filtered));
+    const filtered = await deleteSEAPlan(id);
     const forGrade = filtered.filter(s => s.grade === selectedGrade);
     setSavedSEA(forGrade);
     if (selectedGrade) {
