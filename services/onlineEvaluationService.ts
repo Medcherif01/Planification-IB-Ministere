@@ -19,6 +19,60 @@ export function isDesignSubject(subject?: string): boolean {
   return /\bdesign\b/.test(normalized);
 }
 
+/**
+ * Formate le nom officiel d'un Dossier de conception par unité (matière Design).
+ */
+export function formatDesignDossierTitle(unitTitle?: string, unitNumber?: string | number): string {
+  const cleanTitle = (unitTitle || '').trim();
+  if (/^dossier\s+de\s+conception/i.test(cleanTitle)) {
+    return cleanTitle;
+  }
+  const unitPart = unitNumber ? `Unité ${unitNumber}` : 'Unité';
+  if (cleanTitle) {
+    return `Dossier de conception — ${unitPart} : ${cleanTitle}`;
+  }
+  return `Dossier de conception — ${unitPart}`;
+}
+
+export function getEvaluationDisplayTypeLabel(subject?: string): string {
+  return isDesignSubject(subject) ? 'Dossier de conception' : 'Évaluation électronique';
+}
+
+/**
+ * Transmet automatiquement un fichier importé par l'élève Design vers la route serveur
+ * de synchronisation Google Drive Admin (classé sous Nom de l'élève / Nom du Dossier de conception).
+ */
+export async function syncDesignFileToAdminDrive(payload: {
+  studentName: string;
+  dossierName: string;
+  folderPath: string;
+  fileName: string;
+  mimeType?: string;
+  dataUrl?: string;
+  url?: string;
+}): Promise<{ synced: boolean; savedServer: boolean; driveFileUrl?: string; folderPath?: string; message?: string }> {
+  try {
+    const res = await fetch(`${API_BASE}?action=sync-design-drive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      return { synced: false, savedServer: true, folderPath: payload.folderPath };
+    }
+    const data = await res.json();
+    return {
+      synced: Boolean(data?.synced),
+      savedServer: true,
+      driveFileUrl: data?.driveFileUrl,
+      folderPath: data?.folderPath || payload.folderPath,
+      message: data?.message,
+    };
+  } catch {
+    return { synced: false, savedServer: true, folderPath: payload.folderPath };
+  }
+}
+
 const API_BASE = '/api/online-evaluations';
 const LOCAL_STORAGE_EVALS_KEY = 'ib_online_evaluations_cache';
 const LOCAL_STORAGE_SUBS_KEY = 'ib_online_submissions_cache';
@@ -287,6 +341,9 @@ export function normalizeEvaluationForCleanDisplay(
         legendPrompts: Array.isArray(ex.legendPrompts)
           ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
           : undefined,
+        wordBank: Array.isArray(ex.wordBank)
+          ? ex.wordBank.map(w => stripHtmlTags(w)).filter(Boolean)
+          : undefined,
         subQuestions: ex.subQuestions?.map(sq => ({
           ...sq,
           label: stripHtmlTags(sq.label || ''),
@@ -300,6 +357,9 @@ export function normalizeEvaluationForCleanDisplay(
               : undefined,
           legendPrompts: Array.isArray(sq.legendPrompts)
             ? sq.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+            : undefined,
+          wordBank: Array.isArray(sq.wordBank)
+            ? sq.wordBank.map(w => stripHtmlTags(w)).filter(Boolean)
             : undefined,
         })),
       };

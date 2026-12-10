@@ -355,6 +355,61 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     MONGO_URL && (MONGO_URL.startsWith('mongodb://') || MONGO_URL.startsWith('mongodb+srv://'))
   );
 
+  // Synchronisation automatique des travaux Design vers le Google Drive de l'admin
+  // via webhook Google Apps Script (DESIGN_DRIVE_WEBHOOK_URL) classés sous Nom de l'élève / Dossier de conception
+  if (req.method === 'POST' && action === 'sync-design-drive') {
+    try {
+      const { studentName, dossierName, folderPath, fileName, mimeType, dataUrl, url } = req.body || {};
+      const webhookUrl = (process.env.DESIGN_DRIVE_WEBHOOK_URL || '').trim();
+      const targetFolderId = '1aIxnSF2DgegT8Ltxl6wQF_YuO4aQJTsp';
+      const safeStudent = String(studentName || 'Eleve').trim();
+      const safeDossier = String(dossierName || 'Dossier de conception').trim();
+      const safeFolderPath = String(folderPath || `${safeStudent} / ${safeDossier}`).trim();
+
+      if (webhookUrl && /^https?:\/\//i.test(webhookUrl) && (dataUrl || url)) {
+        const base64Match = typeof dataUrl === 'string' ? dataUrl.match(/^data:([^;]+);base64,(.+)$/) : null;
+        const syncRes = await fetch(webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            rootFolderId: targetFolderId,
+            studentName: safeStudent,
+            dossierName: safeDossier,
+            folderPath: safeFolderPath,
+            fileName: String(fileName || 'travail_design'),
+            mimeType: base64Match?.[1] || mimeType || 'application/octet-stream',
+            base64Data: base64Match?.[2] || undefined,
+            externalUrl: url || undefined,
+          }),
+        });
+
+        if (syncRes.ok) {
+          const resultData = await syncRes.json().catch(() => ({}));
+          return res.status(200).json({
+            synced: true,
+            savedServer: true,
+            driveFileUrl: resultData?.fileUrl || resultData?.url,
+            folderPath: safeFolderPath,
+            message: `Enregistré automatiquement sur le Drive Admin (${safeFolderPath}).`,
+          });
+        }
+      }
+
+      return res.status(200).json({
+        synced: false,
+        savedServer: true,
+        folderPath: safeFolderPath,
+        message: `Enregistré dans la copie Design sous « ${safeFolderPath} » (prêt pour export Drive Admin).`,
+      });
+    } catch (syncErr: any) {
+      return res.status(200).json({
+        synced: false,
+        savedServer: true,
+        message: syncErr?.message || 'Sauvegardé dans la copie serveur.',
+      });
+    }
+  }
+
   try {
     const client = await connectToDatabase();
 

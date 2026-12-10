@@ -15,6 +15,8 @@ import {
   resolveMainExerciseResponseText,
   resolveSubQuestionResponse,
   isDesignSubject,
+  formatDesignDossierTitle,
+  getEvaluationDisplayTypeLabel,
 } from '../services/onlineEvaluationService';
 import {
   generateCleanStudentCodesForEvaluation,
@@ -36,7 +38,9 @@ import {
   ensureFourQcmOptions,
   isLabelingExercise,
   getNormalizedLegendPrompts,
+  getNormalizedWordBank,
   adaptExerciseFormatAndDifficultyWithAI,
+  generateProgressiveDesignDossierAssessments,
   EXERCISE_DIFFICULTY_META,
   ExerciseQuestionNature,
   ExerciseDifficultyLevel,
@@ -168,6 +172,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [aiInitialType, setAiInitialType] = useState<GenerateQuestionOptions['questionType']>('multiple_choice');
   const [classRosterCountForCreate, setClassRosterCountForCreate] = useState<number>(0);
   const [optimizeWithAiOnCreate, setOptimizeWithAiOnCreate] = useState(true);
+  const [useProgressiveDesignDossier, setUseProgressiveDesignDossier] = useState(true);
   const [insertVisualDiagramsOnCreate, setInsertVisualDiagramsOnCreate] = useState(true);
   const [allowCalculatorOnCreate, setAllowCalculatorOnCreate] = useState(true);
   const [isOptimizingEvalWithAi, setIsOptimizingEvalWithAi] = useState(false);
@@ -264,18 +269,30 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     loadEvaluationsList();
   }, [currentSubject, currentGrade]);
 
-  // Lancer l'évaluation pour une unité spécifique (garantie d'indépendance + anglais si Acquisition de langues)
+  // Lancer l'évaluation pour une unité spécifique (garantie d'indépendance + anglais si Acquisition de langues + Dossier de conception si Design)
   const handleLaunchForUnit = (unit: UnitPlan) => {
-    const isEnUnit = isEnglishSubject(unit.subject || currentSubject || '');
+    const subj = unit.subject || currentSubject || '';
+    const isEnUnit = isEnglishSubject(subj);
+    const isDesUnit = isDesignSubject(subj);
     setSelectedPlanForCreate(unit);
-    setCustomTitle(isEnUnit ? `Summative Assessment: ${unit.title}` : `Évaluation : ${unit.title}`);
+    setCustomTitle(
+      isDesUnit
+        ? formatDesignDossierTitle(unit.title, (unit as any).unitNumber)
+        : isEnUnit
+        ? `Summative Assessment: ${unit.title}`
+        : `Évaluation : ${unit.title}`
+    );
     setCustomInstructions(
-      isEnUnit
+      isDesUnit
+        ? 'Suivez la démarche progressive du Dossier de conception à travers les critères A, B, C et D. Vous pouvez reprendre votre travail à tout moment et importer vos fichiers depuis votre ordinateur.'
+        : isEnUnit
         ? 'Read each task carefully and answer in complete, well-structured sentences.'
         : 'Répondez de manière structurée et détaillée à chaque question.'
     );
     setCustomSemester(((unit.semester as any) === 'Semestre 2') ? 'Semestre 2' : 'Semestre 1');
-    if (unit.assessments && unit.assessments.length > 0) {
+    if (isDesUnit) {
+      setSelectedCriteriaForCreate(['A', 'B', 'C', 'D']);
+    } else if (unit.assessments && unit.assessments.length > 0) {
       setSelectedCriteriaForCreate(unit.assessments.map(a => a.criterion));
     } else {
       setSelectedCriteriaForCreate(['A', 'B', 'C', 'D']);
@@ -287,13 +304,26 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   useEffect(() => {
     if (currentUnitPlan) {
       setSelectedPlanForCreate(currentUnitPlan);
-      const isEnUnit = isEnglishSubject(currentUnitPlan.subject || currentSubject || '');
-      setCustomTitle(isEnUnit ? `Summative Assessment: ${currentUnitPlan.title}` : `Évaluation : ${currentUnitPlan.title}`);
+      const subj = currentUnitPlan.subject || currentSubject || '';
+      const isEnUnit = isEnglishSubject(subj);
+      const isDesUnit = isDesignSubject(subj);
+      setCustomTitle(
+        isDesUnit
+          ? formatDesignDossierTitle(currentUnitPlan.title, (currentUnitPlan as any).unitNumber)
+          : isEnUnit
+          ? `Summative Assessment: ${currentUnitPlan.title}`
+          : `Évaluation : ${currentUnitPlan.title}`
+      );
       setCustomInstructions(
-        isEnUnit
+        isDesUnit
+          ? 'Suivez la démarche progressive du Dossier de conception à travers les critères A, B, C et D. Vous pouvez reprendre votre travail à tout moment et importer vos fichiers depuis votre ordinateur.'
+          : isEnUnit
           ? 'Read each task carefully and answer in complete, well-structured sentences.'
           : 'Répondez de manière structurée et détaillée à chaque question.'
       );
+      if (isDesUnit) {
+        setSelectedCriteriaForCreate(['A', 'B', 'C', 'D']);
+      }
     }
   }, [currentUnitPlan]);
 
@@ -531,7 +561,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   // Ajouter une nouvelle question selon la manière choisie par l'enseignant
   const handleAddQuestionWithType = (
     critIndex: number,
-    questionKind: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' | 'geometry' | 'art'
+    questionKind: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' | 'fill_blanks' | 'drawing' | 'geometry' | 'art'
   ) => {
     if (!editingEvaluation) return;
     const newEval = JSON.parse(JSON.stringify(editingEvaluation)) as OnlineEvaluation;
@@ -559,10 +589,10 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       newExercise = {
         title: isEn
           ? `Task ${count}: Multiple Choice Question (MCQ)`
-          : `Tâche ${count} : Question QCM (Choix multiples)`,
+          : `Tâche ${count} : Question QCM (4 choix multiples)`,
         content: isEn
-          ? 'Read the prompt carefully and select the best answer from the options below:'
-          : 'Lisez attentivement l\'énoncé et cochez la bonne réponse parmi les propositions ci-dessous :',
+          ? 'Read the prompt carefully and select the best answer from the 4 options below:'
+          : "Lisez attentivement l'énoncé et cochez la bonne réponse parmi les 4 propositions ci-dessous :",
         criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
         strandIndex: roman,
         strandText: defaultStrandText,
@@ -586,7 +616,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       newExercise = {
         title: isEn
           ? `Task ${count}: Multi-part Structured Task`
-          : `Tâche ${count} : Problème à sous-questions multiples`,
+          : `Tâche ${count} : Exercice à sous-questions multiples`,
         content: isEn
           ? 'Read the context / text carefully and answer the following sub-questions:'
           : 'Mise en situation globale / Énoncé principal du problème...',
@@ -614,16 +644,46 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           {
             id: 'sub_3',
             label: '3)',
-            content: isEn ? 'Third sub-question: select the best conclusion (MCQ)...' : 'Troisième sous-question : vérifier la réponse (QCM de validation)...',
+            content: isEn ? 'Third sub-question: select the best conclusion (4-choice MCQ)...' : 'Troisième sous-question : vérifier la réponse (QCM à 4 choix)...',
             strandIndex: 'iii',
             strandText: sub3Strand,
             type: 'multiple_choice',
             options: isEn
-              ? ['Option A (accurate)', 'Option B (inaccurate)', 'Option C (incomplete)']
-              : ['Solution A (conforme)', 'Solution B (incorrecte)', 'Solution C (partielle)'],
+              ? ['Option A (accurate)', 'Option B (inaccurate)', 'Option C (incomplete)', 'Option D (off-topic)']
+              : ['Solution A (conforme)', 'Solution B (incorrecte)', 'Solution C (partielle)', 'Solution D (hors sujet)'],
             correctAnswer: isEn ? 'Option A (accurate)' : 'Solution A (conforme)',
           },
         ],
+      };
+    } else if (questionKind === 'fill_blanks') {
+      newExercise = {
+        title: isEn
+          ? `Task ${count}: Fill in the Blanks (Word Bank)`
+          : `Tâche ${count} : Compléter les vides par des mots donnés`,
+        content: isEn
+          ? '<p>Complete the statement using the given words: A successful design starts with the <strong>___</strong>, defines clear <strong>___</strong>, develops a <strong>___</strong>, and checks the final <strong>___</strong>.</p>'
+          : '<p>Complétez le texte à l’aide des mots donnés : Une démarche réussie commence par l’analyse du <strong>___</strong>, définit les <strong>___</strong>, réalise un <strong>___</strong> et évalue la <strong>___</strong> finale.</p>',
+        criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
+        strandIndex: roman,
+        strandText: defaultStrandText,
+        type: 'fill_blanks',
+        wordBank: isEn
+          ? ['need', 'specifications', 'prototype', 'solution']
+          : ['besoin', 'critères', 'prototype', 'solution'],
+      };
+    } else if (questionKind === 'drawing') {
+      newExercise = {
+        title: isEn
+          ? `Task ${count}: Design Sketch / Drawing`
+          : `Tâche ${count} : Dessin / Croquis de conception annoté`,
+        content: isEn
+          ? '<p><strong>Design Sketch:</strong> Use the drawing studio below to draw your concept with clear labels, dimensions, and chosen materials.</p>'
+          : '<p><strong>Croquis de conception :</strong> Utilisez l’atelier de dessin ci-dessous pour dessiner votre idée de conception en indiquant les dimensions, les matériaux et le fonctionnement.</p>',
+        criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
+        strandIndex: roman,
+        strandText: defaultStrandText,
+        type: 'drawing',
+        workspaceNeeded: true,
       };
     } else if (questionKind === 'geometry') {
       newExercise = {
@@ -632,7 +692,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           : `Tâche ${count} : Construction Géométrique (Équerre, Compas)`,
         content: isEn
           ? 'Using the drawing tools, complete the requested construction and explain your steps:'
-          : 'À l\'aide des outils de géométrie (équerre, compas, rapporteur, règle graduée), réalisez la construction demandée et justifiez votre démarche :',
+          : "À l'aide des outils de géométrie (équerre, compas, rapporteur, règle graduée), réalisez la construction demandée et justifiez votre démarche :",
         criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
         strandIndex: roman,
         strandText: defaultStrandText,
@@ -663,7 +723,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           : `Tâche ${count} : Affirmation Vrai ou Faux`,
         content: isEn
           ? 'Indicate whether the following statement is True or False and justify briefly with evidence:'
-          : 'Indiquez si l\'affirmation suivante est Vraie ou Fausse et justifiez brièvement :',
+          : "Indiquez si l'affirmation suivante est Vraie ou Fausse et justifiez brièvement :",
         criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
         strandIndex: roman,
         strandText: defaultStrandText,
@@ -724,6 +784,12 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
         ? 'multiple_choice'
         : ex.type === 'true_false'
         ? 'true_false'
+        : ex.type === 'fill_blanks'
+        ? 'fill_in_blanks'
+        : ex.type === 'drawing'
+        ? 'drawing'
+        : ex.type === 'labeling'
+        ? 'labeling'
         : 'open';
       setAiTargetQuestionIdx(exIdx);
       setAiInitialStrand(ex.strandIndex || 'i');
@@ -1061,23 +1127,32 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       return;
     }
 
-    if (!selectedPlanForCreate.assessments || selectedPlanForCreate.assessments.length === 0) {
+    const effectiveSubjectForCreate = selectedPlanForCreate.subject || currentSubject || 'Matière';
+    const isDesignCreate = isDesignSubject(effectiveSubjectForCreate);
+
+    if (!isDesignCreate && (!selectedPlanForCreate.assessments || selectedPlanForCreate.assessments.length === 0)) {
       alert('Cette unité n\'a pas encore d\'évaluations critériées générées. Ouvrez d\'abord l\'unité et cliquez sur "Mise à jour Évals".');
       return;
     }
 
-    // Filtrer les critères selon le choix de l'enseignant (Exigence: un seul ou plusieurs critères selon l'unité)
-    const chosenAssessments = selectedPlanForCreate.assessments.filter(a =>
+    // Filtrer les critères selon le choix de l'enseignant (pour Design en mode Dossier de conception, tous les critères A, B, C, D sont générés)
+    const chosenAssessments = (selectedPlanForCreate.assessments || []).filter(a =>
       selectedCriteriaForCreate.includes(a.criterion)
     );
 
-    if (chosenAssessments.length === 0) {
+    if (!isDesignCreate && chosenAssessments.length === 0) {
       alert('Veuillez sélectionner au moins un critère (ex: Critère A seul, ou A et B) pour composer cette évaluation.');
       return;
     }
 
-    const title = customTitle.trim() || `Évaluation : ${selectedPlanForCreate.title}`;
-    const code = `EVAL-${Math.floor(1000 + Math.random() * 9000)}`;
+    const title =
+      customTitle.trim() ||
+      (isDesignCreate
+        ? formatDesignDossierTitle(selectedPlanForCreate.title, (selectedPlanForCreate as any).unitNumber)
+        : `Évaluation : ${selectedPlanForCreate.title}`);
+    const code = isDesignCreate
+      ? `DESIGN-${Math.floor(1000 + Math.random() * 9000)}`
+      : `EVAL-${Math.floor(1000 + Math.random() * 9000)}`;
     const targetGrade = selectedPlanForCreate.gradeLevel || currentGrade || 'PEI 1';
 
     setIsOptimizingEvalWithAi(true);
@@ -1090,14 +1165,26 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
         count
       );
 
-      // Si l'option IA est cochée, restructurer et purifier les questions (zéro doublon, texte clair sans balise HTML)
+      // Pour Design avec Dossier de conception progressif : générer toute la démarche A → B → C → D multi-formats
       let finalAssessments = chosenAssessments;
-      if (optimizeWithAiOnCreate) {
-        finalAssessments = await optimizeEvaluationWithAI({
-          subject: selectedPlanForCreate.subject || currentSubject || 'Matière',
+      if (isDesignCreate && useProgressiveDesignDossier) {
+        finalAssessments = await generateProgressiveDesignDossierAssessments({
+          subject: effectiveSubjectForCreate,
           gradeLevel: targetGrade,
           unitTitle: selectedPlanForCreate.title,
-        semester: customSemester || (selectedPlanForCreate as any).semester || 'Semestre 1',
+          unitNumber: (selectedPlanForCreate as any).unitNumber,
+          statementOfInquiry: selectedPlanForCreate.statementOfInquiry,
+          keyConcept: selectedPlanForCreate.keyConcept,
+          relatedConcepts: selectedPlanForCreate.relatedConcepts,
+          globalContext: selectedPlanForCreate.globalContext,
+          chapters: selectedPlanForCreate.chapters,
+        });
+      } else if (optimizeWithAiOnCreate) {
+        finalAssessments = await optimizeEvaluationWithAI({
+          subject: effectiveSubjectForCreate,
+          gradeLevel: targetGrade,
+          unitTitle: selectedPlanForCreate.title,
+          semester: customSemester || (selectedPlanForCreate as any).semester || 'Semestre 1',
           statementOfInquiry: selectedPlanForCreate.statementOfInquiry,
           keyConcept: selectedPlanForCreate.keyConcept,
           relatedConcepts: selectedPlanForCreate.relatedConcepts,
@@ -2867,11 +2954,18 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                       const found = allUnitPlans.find(p => p.id === e.target.value) || null;
                       setSelectedPlanForCreate(found);
                       if (found) {
-                        setCustomTitle(`Évaluation : ${found.title}`);
+                        const isDes = isDesignSubject(found.subject || currentSubject || '');
+                        setCustomTitle(
+                          isDes
+                            ? formatDesignDossierTitle(found.title, (found as any).unitNumber)
+                            : `Évaluation : ${found.title}`
+                        );
                         if (found.semester) {
                           setCustomSemester(((found.semester as any) === 'Semestre 2') ? 'Semestre 2' : 'Semestre 1');
                         }
-                        if (found.assessments && found.assessments.length > 0) {
+                        if (isDes) {
+                          setSelectedCriteriaForCreate(['A', 'B', 'C', 'D']);
+                        } else if (found.assessments && found.assessments.length > 0) {
                           setSelectedCriteriaForCreate(found.assessments.map(a => a.criterion));
                         }
                       }
@@ -3114,6 +3208,29 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     </div>
                   </div>
                 </div>
+
+                {/* 📐 Option Dossier de conception progressif A → B → C → D (Matière Design uniquement) */}
+                {isDesignSubject(selectedPlanForCreate?.subject || currentSubject) && (
+                  <div className="bg-gradient-to-r from-teal-50 via-cyan-50 to-indigo-50 border-2 border-teal-300 rounded-2xl p-3.5 space-y-1.5 shadow-2xs">
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={useProgressiveDesignDossier}
+                        onChange={e => setUseProgressiveDesignDossier(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 accent-teal-600 rounded"
+                      />
+                      <div>
+                        <span className="text-xs font-black text-teal-950 flex items-center gap-1.5">
+                          <span>📐</span>
+                          <span>Dossier de conception progressif complet par unité (Critères A, B, C et D)</span>
+                        </span>
+                        <p className="text-[11px] text-teal-900/85 leading-relaxed mt-0.5">
+                          Structure automatiquement le projet de conception de l’idée jusqu’à l’évaluation sur les <strong>4 critères A, B, C et D</strong> avec formats variés (QCM 4 choix, Vrai/Faux, Compléter les vides par mots donnés, Dessin/Croquis, Tableaux à remplir et Rédaction), sans clôture automatique et avec classement Drive Admin par élève.
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                )}
 
                 {/* ✨ Option de Restructuration & Optimisation IA */}
                 <div className="bg-indigo-50/90 border-2 border-indigo-200 rounded-2xl p-3.5 space-y-1.5 shadow-2xs">
@@ -3494,13 +3611,14 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                   })}
                 </div>
 
-                {/* 📁 TRAVAUX DESIGN IMPORTÉS PAR L'ÉLÈVE (Images, Vidéos & Liens Drive) */}
+                {/* 📁 TRAVAUX DESIGN IMPORTÉS PAR L'ÉLÈVE (Fichiers ordinateur & Drive Admin) */}
                 {(isDesignSubject(selectedEvaluation?.subject) || (activeSubmission.designAttachments && activeSubmission.designAttachments.length > 0)) && (
                   <DesignWorkUploader
                     attachments={activeSubmission.designAttachments || []}
                     studentName={activeSubmission.studentName}
                     unitNumber={selectedEvaluation?.unitNumber || 1}
                     unitTitle={selectedEvaluation?.unitTitle || selectedEvaluation?.title}
+                    dossierTitle={selectedEvaluation?.title}
                     readOnly={true}
                   />
                 )}
@@ -3921,6 +4039,24 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                           >
                             <span>⚖️</span> <span>Vrai / Faux</span>
                           </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'fill_blanks')}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-bold text-xs shadow-xs transition"
+                            title="Ajouter un exercice à trous avec banque de mots donnés"
+                          >
+                            <span>🔤</span> <span>Mots à compléter</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'drawing')}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-700 text-white rounded-xl font-bold text-xs shadow-xs transition"
+                            title="Ajouter un exercice de dessin ou croquis de conception"
+                          >
+                            <span>✏️</span> <span>Dessin / Croquis</span>
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -4011,6 +4147,10 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                           updates.correctAnswer = ex.correctAnswer || (isEnSub ? 'True' : 'Vrai');
                                         } else if (val === 'labeling') {
                                           updates.legendPrompts = getNormalizedLegendPrompts(ex, isEnSub);
+                                        } else if (val === 'fill_blanks') {
+                                          updates.wordBank = getNormalizedWordBank(ex.wordBank, ex.content);
+                                        } else if (val === 'drawing') {
+                                          updates.workspaceNeeded = true;
                                         }
                                         handleUpdateEditingExercise(editingCriterionIdx, exIdx, updates);
                                       }
@@ -4020,6 +4160,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                     <option value="open">📝 Rédaction libre (avec outils maths/géométrie)</option>
                                     <option value="multiple_choice">☑️ QCM — 4 choix multiples à cocher</option>
                                     <option value="true_false">⚖️ Vrai ou Faux</option>
+                                    <option value="fill_blanks">🔤 Compléter les vides par des mots donnés</option>
+                                    <option value="drawing">✏️ Dessin / Croquis de conception</option>
                                     <option value="labeling">🏷️ Légender un schéma (emplacements pour écrire les légendes)</option>
                                     <option value="subquestions">🔢 Question à sous-questions multiples 1), 2), 3)...</option>
                                   </select>
@@ -4053,11 +4195,11 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                   </div>
                                 </div>
 
-                                {/* ✨ ADAPTATION IA EN CONSERVANT LE MÊME EXERCICE + ASPECTS */}
+                                {/* ✨ ADAPTATION IA EN CONSERVANT LE MÊME EXERCICE, LES ASPECTS ET LE NOMBRE DE SOUS-QUESTIONS */}
                                 <div>
                                   <button
                                     type="button"
-                                    disabled={adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}` || qType === 'subquestions'}
+                                    disabled={adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}`}
                                     onClick={async () => {
                                       const key = `${editingCriterionIdx}_${exIdx}`;
                                       setAdaptingExerciseKey(key);
@@ -4073,6 +4215,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                           criterion: activeCrit.criterion,
                                           criterionName: activeCrit.criterionName,
                                           strands: activeCrit.strands || [],
+                                          preserveSubQuestions: Boolean(ex.subQuestions && ex.subQuestions.length > 0),
                                         });
                                         handleUpdateEditingExercise(editingCriterionIdx, exIdx, adapted);
                                       } finally {
@@ -4080,7 +4223,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                       }
                                     }}
                                     className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition"
-                                    title="Adapte l'énoncé au format et à la difficulté sélectionnés tout en conservant le même exercice et les aspects IB"
+                                    title="Adapte l'énoncé au format et à la difficulté sélectionnés en conservant le même exercice, les aspects IB et le nombre exact de sous-questions"
                                   >
                                     {adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}` ? (
                                       <Loader2 size={13} className="animate-spin" />
@@ -4090,7 +4233,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                     <span>
                                       {adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}`
                                         ? 'Adaptation IA...'
-                                        : 'Adapter par IA (aspects conservés)'}
+                                        : 'Adapter par IA (aspects & sous-questions conservés)'}
                                     </span>
                                   </button>
                                 </div>
@@ -4107,6 +4250,16 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                     🏷️ L'élève disposera de champs numérotés dédiés pour écrire chaque légende.
                                   </span>
                                 )}
+                                {qType === 'fill_blanks' && (
+                                  <span className="text-cyan-800 font-semibold bg-cyan-50 px-2.5 py-1 rounded-lg border border-cyan-200">
+                                    🔤 L'élève complétera les vides « ___ » à l'aide de la banque de mots donnés.
+                                  </span>
+                                )}
+                                {qType === 'drawing' && (
+                                  <span className="text-teal-800 font-semibold bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200">
+                                    ✏️ L'élève disposera de l'atelier de dessin / croquis de conception avec annotations.
+                                  </span>
+                                )}
                                 {qType === 'true_false' && (
                                   <span className="text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
                                     ⚖️ L'élève choisit Vrai ou Faux (avec espace de justification si souhaité).
@@ -4114,12 +4267,12 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                 )}
                                 {qType === 'subquestions' && (
                                   <span className="text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
-                                    💡 Chaque sous-question dispose de sa propre nature (Rédaction, QCM 4 choix, Vrai/Faux, Légendes) et de son sous-aspect en rouge.
+                                    💡 Chaque sous-question dispose de sa propre nature (Rédaction, QCM 4 choix, Vrai/Faux, Mots à compléter, Dessin, Légendes) et de son sous-aspect en rouge.
                                   </span>
                                 )}
                                 {qType === 'open' && (
                                   <span className="text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
-                                    💡 Outils Maths (Équerre, Compas, Rapporteur) ou Art mis à disposition de l'élève.
+                                    💡 Outils Maths (Équerre, Compas, Rapporteur) ou Art/Design mis à disposition de l'élève.
                                   </span>
                                 )}
                                 {ex.difficulty && EXERCISE_DIFFICULTY_META[ex.difficulty] && (
@@ -4204,6 +4357,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                                   subUpdates.correctAnswer = sub.correctAnswer || (isEnSub ? 'True' : 'Vrai');
                                                 } else if (val === 'labeling') {
                                                   subUpdates.legendPrompts = getNormalizedLegendPrompts(sub, isEnSub);
+                                                } else if (val === 'fill_blanks') {
+                                                  subUpdates.wordBank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
                                                 }
                                                 handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, subUpdates);
                                               }}
@@ -4212,6 +4367,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                               <option value="open">📝 Rédaction</option>
                                               <option value="multiple_choice">☑️ QCM (4 choix)</option>
                                               <option value="true_false">⚖️ Vrai/Faux</option>
+                                              <option value="fill_blanks">🔤 Mots à compléter</option>
+                                              <option value="drawing">✏️ Dessin / Croquis</option>
                                               <option value="labeling">🏷️ Légendes</option>
                                             </select>
 
@@ -4391,6 +4548,60 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                                           });
                                                         }}
                                                         className="text-slate-400 hover:text-rose-600 text-xs px-1"
+                                                      >
+                                                        ✕
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
+
+                                        {/* Banque de mots donnés si sous-question fill_blanks */}
+                                        {sub.type === 'fill_blanks' && (() => {
+                                          const bank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
+                                          return (
+                                            <div className="p-2.5 bg-cyan-50/70 border border-cyan-200 rounded-xl space-y-1.5">
+                                              <div className="flex items-center justify-between gap-2">
+                                                <span className="text-[10px] font-black text-cyan-950 uppercase">
+                                                  🔤 Mots donnés ({bank.length}) :
+                                                </span>
+                                                <button
+                                                  type="button"
+                                                  onClick={() =>
+                                                    handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
+                                                      wordBank: [...bank, `mot ${bank.length + 1}`],
+                                                    })
+                                                  }
+                                                  className="text-[10px] font-black text-cyan-800 bg-white px-2 py-0.5 rounded border border-cyan-200"
+                                                >
+                                                  + Mot
+                                                </button>
+                                              </div>
+                                              <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                                {bank.map((w, wIdx) => (
+                                                  <div key={wIdx} className="flex items-center gap-1 bg-white border border-cyan-200 rounded-lg px-2 py-1">
+                                                    <input
+                                                      type="text"
+                                                      value={w}
+                                                      onChange={e => {
+                                                        const next = [...bank];
+                                                        next[wIdx] = e.target.value;
+                                                        handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { wordBank: next });
+                                                      }}
+                                                      className="flex-1 bg-transparent text-xs font-bold outline-none min-w-0"
+                                                    />
+                                                    {bank.length > 2 && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                          handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
+                                                            wordBank: bank.filter((_, idx) => idx !== wIdx),
+                                                          })
+                                                        }
+                                                        className="text-slate-400 hover:text-rose-600 text-xs"
                                                       >
                                                         ✕
                                                       </button>
@@ -4600,6 +4811,65 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                             }}
                                             className="text-slate-400 hover:text-rose-600 p-1"
                                             title="Supprimer cette légende"
+                                          >
+                                            ✕
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* CAS C-TER : BANQUE DE MOTS DONNÉS POUR COMPLÉTER LES VIDES */}
+                            {!hasSubQuestions && qType === 'fill_blanks' && (() => {
+                              const bank = getNormalizedWordBank(ex.wordBank, ex.content);
+                              return (
+                                <div className="p-4 bg-cyan-50/70 border-2 border-cyan-200 rounded-2xl space-y-3">
+                                  <div className="flex items-center justify-between flex-wrap gap-2">
+                                    <div>
+                                      <label className="text-[11px] font-black text-cyan-950 uppercase block">
+                                        🔤 Banque de mots donnés à replacer par l’élève ({bank.length}) :
+                                      </label>
+                                      <span className="text-[11px] text-cyan-800">
+                                        Indiquez les emplacements vides par « ___ » dans la consigne ci-dessus.
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                          wordBank: [...bank, `mot ${bank.length + 1}`],
+                                        })
+                                      }
+                                      className="px-3 py-1 bg-cyan-700 hover:bg-cyan-800 text-white rounded-lg font-bold text-xs shadow-xs"
+                                    >
+                                      + Ajouter un mot
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                                    {bank.map((w, wIdx) => (
+                                      <div key={wIdx} className="flex items-center gap-1.5 bg-white p-2 rounded-xl border border-cyan-200">
+                                        <input
+                                          type="text"
+                                          value={w}
+                                          onChange={e => {
+                                            const next = [...bank];
+                                            next[wIdx] = e.target.value;
+                                            handleUpdateEditingExercise(editingCriterionIdx, exIdx, { wordBank: next });
+                                          }}
+                                          className="flex-1 bg-transparent text-xs font-bold text-slate-900 outline-none min-w-0"
+                                        />
+                                        {bank.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() =>
+                                              handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                                wordBank: bank.filter((_, idx) => idx !== wIdx),
+                                              })
+                                            }
+                                            className="text-slate-400 hover:text-rose-600 text-xs"
                                           >
                                             ✕
                                           </button>
@@ -5560,6 +5830,11 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
             onAddQuestion={handleAddAiGeneratedQuestion}
             onReplaceQuestion={handleReplaceAiGeneratedQuestion}
             targetQuestionIndex={aiTargetQuestionIdx}
+            existingExercise={
+              aiTargetQuestionIdx !== null
+                ? editingEvaluation.assessments[editingCriterionIdx]?.exercises?.[aiTargetQuestionIdx]
+                : undefined
+            }
             initialQuestionType={aiInitialType}
             initialStrandIndex={aiInitialStrand}
             subject={editingEvaluation.subject}

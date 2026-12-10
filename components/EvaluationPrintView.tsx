@@ -9,6 +9,8 @@ import {
   ensureFourQcmOptions,
   isLabelingExercise,
   getNormalizedLegendPrompts,
+  getNormalizedWordBank,
+  countFillBlanksSlots,
   EXERCISE_DIFFICULTY_META,
 } from '../services/evaluationAiOptimizerService';
 import { resolveArtworkOrImage, generateDynamicMuseumArtCard, isMuseumPlaceholderSvg } from '../services/artworkService';
@@ -17,6 +19,7 @@ import {
   resolveStudentAnswerForExercise,
   resolveMainExerciseResponseText,
   resolveSubQuestionResponse,
+  isDesignSubject,
 } from '../services/onlineEvaluationService';
 import RichExerciseContent from './RichExerciseContent';
 
@@ -245,11 +248,13 @@ function parseExerciseContent(
     };
   }
 
-  // Ne jamais découper un QCM, Vrai/Faux ou exercice à légender en sous-questions automatiques
+  // Ne jamais découper un QCM, Vrai/Faux, Légendes, Texte à trous ou Dessin en sous-questions automatiques
   if (
     exercise.type === 'multiple_choice' ||
     exercise.type === 'true_false' ||
-    exercise.type === 'labeling'
+    exercise.type === 'labeling' ||
+    exercise.type === 'fill_blanks' ||
+    exercise.type === 'drawing'
   ) {
     return { stimulusText: '', subQuestions: [] };
   }
@@ -786,11 +791,17 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                 </p>
                 <div className="flex items-center gap-3 mt-0.5">
                   <span className="text-[11px] text-slate-700 font-bold uppercase tracking-wider">
-                    {isEn ? 'Summative Criterion-Referenced Assessment' : 'Épreuve Sommative Critériée'}
+                    {isDesignSubject(evaluation.subject)
+                      ? 'Dossier de Conception — Cycle Progressif A · B · C · D'
+                      : isEn
+                      ? 'Summative Criterion-Referenced Assessment'
+                      : 'Épreuve Sommative Critériée'}
                   </span>
-                  <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1">
-                    <Clock size={11} /> {isEn ? `Duration: ${duration} minutes` : `Durée : ${duration} minutes`}
-                  </span>
+                  {!isDesignSubject(evaluation.subject) && (
+                    <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 px-2 py-0.5 rounded border border-slate-200 flex items-center gap-1">
+                      <Clock size={11} /> {isEn ? `Duration: ${duration} minutes` : `Durée : ${duration} minutes`}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>
@@ -1194,8 +1205,41 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                                   </div>
                                 )}
 
+                                {/* Mots donnés à compléter (feuille vierge) */}
+                                {sub.type === 'fill_blanks' && !isCorrectedCopy && (() => {
+                                  const bank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
+                                  const slots = countFillBlanksSlots(sub.content, bank.length);
+                                  return (
+                                    <div className="mt-1.5 p-2.5 border border-cyan-300 rounded bg-cyan-50/30 space-y-1.5 avoid-break">
+                                      <div className="text-[9.5px] font-bold text-cyan-950 uppercase">
+                                        🔤 {isEn ? 'Word Bank:' : 'Mots donnés :'} {bank.join(' · ')}
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-2">
+                                        {Array.from({ length: slots }, (_, bIdx) => (
+                                          <div key={bIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                            <span className="font-bold whitespace-nowrap">Vide {bIdx + 1} :</span>
+                                            <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+
+                                {/* Cadre de dessin / croquis (feuille vierge) */}
+                                {sub.type === 'drawing' && !isCorrectedCopy && (
+                                  <div className="mt-1.5 p-3 border-2 border-dashed border-teal-400 rounded bg-white h-40 flex items-start justify-between avoid-break">
+                                    <span className="text-[9.5px] font-bold text-teal-900 uppercase">
+                                      ✏️ {isEn ? 'Design Sketch / Drawing Box' : 'Cadre de dessin / croquis de conception annoté'}
+                                    </span>
+                                  </div>
+                                )}
+
                                 {/* Réponse libre */}
-                                {sub.type !== 'multiple_choice' && !(sub.type === 'labeling' && !isCorrectedCopy) && (
+                                {sub.type !== 'multiple_choice' &&
+                                  !(sub.type === 'labeling' && !isCorrectedCopy) &&
+                                  !(sub.type === 'fill_blanks' && !isCorrectedCopy) &&
+                                  !(sub.type === 'drawing' && !isCorrectedCopy) && (
                                   isCorrectedCopy ? (
                                     subResponseText || subDrawing ? (
                                       <div className="mt-1 bg-slate-50 border border-slate-200 rounded p-2 text-xs">
@@ -1328,8 +1372,41 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                             </div>
                           )}
 
+                          {/* Mots donnés à compléter (feuille vierge) */}
+                          {ex.type === 'fill_blanks' && !isCorrectedCopy && (() => {
+                            const bank = getNormalizedWordBank(ex.wordBank, ex.content);
+                            const slots = countFillBlanksSlots(ex.content, bank.length);
+                            return (
+                              <div className="mt-1.5 p-2.5 border border-cyan-300 rounded bg-cyan-50/30 space-y-1.5 avoid-break">
+                                <div className="text-[9.5px] font-bold text-cyan-950 uppercase">
+                                  🔤 {isEn ? 'Word Bank:' : 'Banque de mots donnés :'} {bank.join(' · ')}
+                                </div>
+                                <div className="grid grid-cols-2 gap-2">
+                                  {Array.from({ length: slots }, (_, bIdx) => (
+                                    <div key={bIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                      <span className="font-bold whitespace-nowrap">Vide {bIdx + 1} :</span>
+                                      <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            );
+                          })()}
+
+                          {/* Cadre de dessin / croquis de conception (feuille vierge) */}
+                          {ex.type === 'drawing' && !isCorrectedCopy && (
+                            <div className="mt-1.5 p-3 border-2 border-dashed border-teal-400 rounded bg-white h-48 flex items-start justify-between avoid-break">
+                              <span className="text-[9.5px] font-bold text-teal-900 uppercase">
+                                ✏️ {isEn ? 'Design Sketch / Drawing Area' : 'Cadre réservé au dessin / croquis de conception annoté'}
+                              </span>
+                            </div>
+                          )}
+
                           {/* Réponse libre */}
-                          {ex.type !== 'multiple_choice' && !((ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy) && (
+                          {ex.type !== 'multiple_choice' &&
+                            !((ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy) &&
+                            !(ex.type === 'fill_blanks' && !isCorrectedCopy) &&
+                            !(ex.type === 'drawing' && !isCorrectedCopy) && (
                             isCorrectedCopy ? (
                               fullMainResponse || studentAns?.drawingDataUrl ? (
                                 <div className="mt-1.5 bg-slate-50 border border-slate-200 rounded p-2 text-xs">

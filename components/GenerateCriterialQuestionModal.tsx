@@ -1,5 +1,15 @@
 import React, { useState, useEffect } from 'react';
-import { X, Sparkles, Loader2, Check, ArrowRight, BookOpen, AlertCircle, RefreshCw, Edit3, Image as ImageIcon } from 'lucide-react';
+import {
+  X,
+  Sparkles,
+  Loader2,
+  Check,
+  AlertCircle,
+  RefreshCw,
+  Edit3,
+  Image as ImageIcon,
+  Lock,
+} from 'lucide-react';
 import { AssessmentExercise } from '../types';
 import {
   GenerateQuestionOptions,
@@ -19,6 +29,7 @@ interface GenerateCriterialQuestionModalProps {
   onAddQuestion: (question: AssessmentExercise) => void;
   onReplaceQuestion?: (index: number, question: AssessmentExercise) => void;
   targetQuestionIndex?: number | null;
+  existingExercise?: AssessmentExercise | null;
   initialQuestionType?: GenerateQuestionOptions['questionType'];
   subject: string;
   gradeLevel: string;
@@ -40,6 +51,7 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
   onAddQuestion,
   onReplaceQuestion,
   targetQuestionIndex = null,
+  existingExercise = null,
   initialQuestionType,
   subject,
   gradeLevel,
@@ -57,10 +69,23 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
   const isEn = isEnglishSubject(subject);
   const isReplaceMode = targetQuestionIndex !== null && targetQuestionIndex !== undefined;
 
+  const existingSubs =
+    isReplaceMode &&
+    existingExercise?.subQuestions &&
+    existingExercise.subQuestions.length > 0
+      ? existingExercise.subQuestions
+      : [];
+  const preservedSubCount = existingSubs.length;
+
   // Form states
-  const [selectedType, setSelectedType] = useState<GenerateQuestionOptions['questionType']>(initialQuestionType || 'multiple_choice');
+  const [selectedType, setSelectedType] = useState<GenerateQuestionOptions['questionType']>(
+    preservedSubCount > 0 ? 'subquestions' : initialQuestionType || 'multiple_choice'
+  );
+  const [subQuestionsCount, setSubQuestionsCount] = useState<number>(preservedSubCount || 3);
   const [selectedStrandIndex, setSelectedStrandIndex] = useState<string>(initialStrandIndex || 'i');
-  const [difficulty, setDifficulty] = useState<'facile' | 'moyen' | 'difficile' | 'approfondi'>('moyen');
+  const [difficulty, setDifficulty] = useState<'facile' | 'moyen' | 'difficile' | 'approfondi'>(
+    'moyen'
+  );
   const [customGuidance, setCustomGuidance] = useState('');
   const [generateNanoBananaPhoto, setGenerateNanoBananaPhoto] = useState<boolean>(true);
   const [visualStyle, setVisualStyle] = useState<NanoBananaVisualStyle>('auto');
@@ -77,7 +102,13 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
   useEffect(() => {
     if (isOpen) {
       setSelectedStrandIndex(initialStrandIndex || 'i');
-      if (initialQuestionType) setSelectedType(initialQuestionType);
+      if (preservedSubCount > 0) {
+        setSelectedType('subquestions');
+        setSubQuestionsCount(preservedSubCount);
+      } else {
+        setSelectedType(initialQuestionType || 'multiple_choice');
+        setSubQuestionsCount(3);
+      }
       setGeneratedQuestion(null);
       setErrorMessage(null);
       setIsEditingPreview(false);
@@ -85,15 +116,18 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
       setGenerateNanoBananaPhoto(true);
       setVisualStyle('auto');
     }
-  }, [isOpen, initialStrandIndex, initialQuestionType, targetQuestionIndex]);
+  }, [isOpen, initialStrandIndex, initialQuestionType, targetQuestionIndex, preservedSubCount]);
 
   if (!isOpen) return null;
 
   // Extraire le texte du sous-aspect sélectionné
-  const currentStrandText = availableStrands.find(s => {
-    const clean = s.trim().toLowerCase();
-    return clean.startsWith(`${selectedStrandIndex}.`) || clean.startsWith(`${selectedStrandIndex})`);
-  })?.replace(/^[ivx]+[\.\)]\s*/i, '') || '';
+  const currentStrandText =
+    availableStrands
+      .find(s => {
+        const clean = s.trim().toLowerCase();
+        return clean.startsWith(`${selectedStrandIndex}.`) || clean.startsWith(`${selectedStrandIndex})`);
+      })
+      ?.replace(/^[ivx]+[\.\)]\s*/i, '') || '';
 
   const handleGenerate = async () => {
     setIsGenerating(true);
@@ -114,17 +148,27 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
         criterionName,
         strandIndex: selectedStrandIndex,
         strandText: currentStrandText,
-        questionType: selectedType,
+        availableStrands,
+        questionType: preservedSubCount > 0 ? 'subquestions' : selectedType,
+        subQuestionsCount:
+          preservedSubCount > 0
+            ? preservedSubCount
+            : selectedType === 'subquestions'
+            ? subQuestionsCount
+            : undefined,
+        existingSubQuestions: preservedSubCount > 0 ? existingSubs : undefined,
         difficulty,
         customGuidance: customGuidance.trim() || undefined,
-        taskNumber: isReplaceMode ? (targetQuestionIndex! + 1) : (existingQuestionsCount + 1),
+        taskNumber: isReplaceMode ? targetQuestionIndex! + 1 : existingQuestionsCount + 1,
         generateNanoBananaPhoto,
         visualStyle,
       });
 
       setGeneratedQuestion(q);
     } catch (err: any) {
-      setErrorMessage(err.message || (isEn ? 'Failed to generate question.' : 'Erreur lors de la génération.'));
+      setErrorMessage(
+        err.message || (isEn ? 'Failed to generate question.' : 'Erreur lors de la génération.')
+      );
     } finally {
       setIsGenerating(false);
     }
@@ -159,7 +203,12 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
 
   const handleConfirmAdd = () => {
     if (!generatedQuestion) return;
-    if (isReplaceMode && onReplaceQuestion && targetQuestionIndex !== null && targetQuestionIndex !== undefined) {
+    if (
+      isReplaceMode &&
+      onReplaceQuestion &&
+      targetQuestionIndex !== null &&
+      targetQuestionIndex !== undefined
+    ) {
       onReplaceQuestion(targetQuestionIndex, generatedQuestion);
     } else {
       onAddQuestion(generatedQuestion);
@@ -170,7 +219,6 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 backdrop-blur-sm p-3 sm:p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden animate-fadeIn my-auto border border-slate-200">
-        
         {/* Header */}
         <div className="bg-gradient-to-r from-purple-700 via-indigo-700 to-purple-800 p-5 text-white flex items-center justify-between gap-3 flex-shrink-0">
           <div className="flex items-center gap-3">
@@ -181,12 +229,12 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
               <div className="flex items-center gap-2">
                 <h3 className="text-base font-extrabold tracking-wide">
                   {isReplaceMode
-                    ? (isEn
-                        ? `Generate / Replace Question ${targetQuestionIndex! + 1} with AI`
-                        : `Générer / Remplacer la Question ${targetQuestionIndex! + 1} par IA`)
-                    : (isEn
-                        ? 'Generate New Assessment Question (AI)'
-                        : 'Générer une nouvelle question avec l\'IA')}
+                    ? isEn
+                      ? `Generate / Replace Question ${targetQuestionIndex! + 1} with AI`
+                      : `Générer / Remplacer la Question ${targetQuestionIndex! + 1} par IA`
+                    : isEn
+                    ? 'Generate New Assessment Question (AI)'
+                    : "Générer une nouvelle question avec l'IA"}
                 </h3>
                 {isEn && (
                   <span className="text-[10px] bg-emerald-500/90 text-white font-bold px-2 py-0.5 rounded-full uppercase tracking-wider">
@@ -211,23 +259,50 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
 
         {/* Form Body */}
         <div className="p-6 overflow-y-auto flex-1 space-y-6">
+          {/* Bandeau de conservation exacte du nombre de sous-questions en mode Remplacement */}
+          {preservedSubCount > 0 && (
+            <div className="p-3.5 bg-indigo-50 border-2 border-indigo-300 rounded-2xl flex items-start gap-3 text-xs text-indigo-950">
+              <Lock size={16} className="text-indigo-700 flex-shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <p className="font-black">
+                  {isEn
+                    ? `Exact sub-questions count preserved: ${preservedSubCount} sub-questions`
+                    : `Conservation exacte des sous-questions : cet exercice comporte ${preservedSubCount} sous-questions`}
+                </p>
+                <p className="text-[11px] text-indigo-800 leading-relaxed">
+                  {isEn
+                    ? `Regenerating or replacing this task will strictly keep all ${preservedSubCount} sub-questions (${existingSubs
+                        .map(s => s.label)
+                        .join(', ')}) and their official IB strands.`
+                    : `La régénération ou le remplacement par IA conservera exactement ${preservedSubCount} sous-questions (${existingSubs
+                        .map(s => `${s.label} aspect ${s.strandIndex || 'i'}`)
+                        .join(' · ')}) ainsi que leurs aspects IB.`}
+                </p>
+              </div>
+            </div>
+          )}
 
           {/* Étape 1 : Choisir la nature / type de question */}
           <div>
             <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-2">
-              1. {isEn ? 'Question Type / Nature' : 'Nature de la question à générer'} <span className="text-red-500">*</span>
+              1. {isEn ? 'Question Type / Nature' : 'Nature de la question à générer'}{' '}
+              <span className="text-red-500">*</span>
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
               {QUESTION_TYPES.map(type => {
                 const isSelected = selectedType === type.id;
+                const isLockedOut = preservedSubCount > 0 && type.id !== 'subquestions';
                 return (
                   <button
                     key={type.id}
                     type="button"
+                    disabled={isLockedOut}
                     onClick={() => setSelectedType(type.id)}
                     className={`p-3 rounded-2xl border-2 text-left transition flex items-start gap-2.5 ${
                       isSelected
                         ? 'border-purple-600 bg-purple-50/80 shadow-sm text-purple-950 ring-2 ring-purple-400/30'
+                        : isLockedOut
+                        ? 'border-slate-100 bg-slate-50 text-slate-400 opacity-50 cursor-not-allowed'
                         : 'border-slate-200 hover:border-slate-300 bg-white text-slate-700'
                     }`}
                   >
@@ -244,12 +319,48 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 );
               })}
             </div>
+
+            {/* Sélecteur du nombre exact de sous-questions quand on crée un exercice à sous-questions */}
+            {selectedType === 'subquestions' && preservedSubCount === 0 && (
+              <div className="mt-3 p-3.5 bg-purple-50 border border-purple-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div>
+                  <span className="text-xs font-black text-purple-950 block">
+                    🔢 {isEn ? 'Number of sub-questions to generate' : 'Nombre de sous-questions à créer'}
+                  </span>
+                  <span className="text-[11px] text-purple-800/80">
+                    {isEn
+                      ? 'Each sub-question will be linked to a progressive IB strand (i, ii, iii, iv).'
+                      : 'Chaque sous-question sera liée automatiquement à un sous-aspect du critère (i, ii, iii, iv).'}
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {[2, 3, 4, 5, 6].map(count => (
+                    <button
+                      key={count}
+                      type="button"
+                      onClick={() => setSubQuestionsCount(count)}
+                      className={`w-9 h-9 rounded-xl text-xs font-black border-2 transition ${
+                        subQuestionsCount === count
+                          ? 'bg-purple-600 text-white border-purple-700 shadow-sm'
+                          : 'bg-white text-purple-900 border-purple-200 hover:border-purple-400'
+                      }`}
+                    >
+                      {count}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Étape 2 : Sous-aspect ciblé (Strand) */}
           <div>
             <label className="block text-xs font-black uppercase tracking-wider text-slate-700 mb-2">
-              2. {isEn ? `Targeted Strand (Criterion ${criterion})` : `Sous-aspect ciblé (Critère ${criterion})`} <span className="text-red-500">*</span>
+              2.{' '}
+              {isEn
+                ? `Targeted Strand (Criterion ${criterion})`
+                : `Sous-aspect ciblé (Critère ${criterion})`}{' '}
+              <span className="text-red-500">*</span>
             </label>
             <div className="space-y-2">
               {availableStrands.length > 0 ? (
@@ -332,7 +443,11 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 type="text"
                 value={customGuidance}
                 onChange={e => setCustomGuidance(e.target.value)}
-                placeholder={isEn ? 'e.g. Focus on paragraph structure, environmental theme...' : 'ex: Insister sur les fractions, inclure un piège classique...'}
+                placeholder={
+                  isEn
+                    ? 'e.g. Focus on paragraph structure, environmental theme...'
+                    : 'ex: Insister sur les fractions, inclure un piège classique...'
+                }
                 className="w-full p-2.5 bg-white border border-slate-300 rounded-xl text-xs font-medium focus:outline-none focus:ring-2 focus:ring-purple-400"
               />
             </div>
@@ -348,7 +463,12 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 />
                 <div>
                   <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                    <span>🍌 {isEn ? 'Generate Contextual AI Photo (Nano Banana)' : 'Générer une photo IA contextuelle (Nano Banana) liée à l’exercice'}</span>
+                    <span>
+                      🍌{' '}
+                      {isEn
+                        ? 'Generate Contextual AI Photo (Nano Banana)'
+                        : 'Générer une photo IA contextuelle (Nano Banana) liée à l’exercice'}
+                    </span>
                   </span>
                   <p className="text-[10px] text-slate-500">
                     {isEn
@@ -394,12 +514,28 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 {isGenerating ? (
                   <>
                     <Loader2 size={18} className="animate-spin text-white" />
-                    <span>{isEn ? 'Generating question & Nano Banana photo...' : 'Génération de la question et de la photo Nano Banana…'}</span>
+                    <span>
+                      {isEn
+                        ? 'Generating question & Nano Banana photo...'
+                        : 'Génération de la question et de la photo Nano Banana…'}
+                    </span>
                   </>
                 ) : (
                   <>
                     <Sparkles size={18} className="text-yellow-300" />
-                    <span>{isEn ? 'Generate Question Now' : 'Générer la question maintenant'}</span>
+                    <span>
+                      {preservedSubCount > 0
+                        ? isEn
+                          ? `Regenerate (${preservedSubCount} sub-questions preserved)`
+                          : `Régénérer en conservant exactement ${preservedSubCount} sous-questions`
+                        : selectedType === 'subquestions'
+                        ? isEn
+                          ? `Generate Exercise with ${subQuestionsCount} Sub-questions`
+                          : `Générer un exercice à ${subQuestionsCount} sous-questions`
+                        : isEn
+                        ? 'Generate Question Now'
+                        : 'Générer la question maintenant'}
+                    </span>
                   </>
                 )}
               </button>
@@ -432,7 +568,15 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                     className="flex items-center gap-1 text-xs text-emerald-800 hover:text-emerald-950 font-semibold px-2 py-1 bg-white border border-emerald-200 rounded-lg"
                   >
                     <Edit3 size={12} />
-                    <span>{isEditingPreview ? (isEn ? 'Done Editing' : 'Terminer édition') : (isEn ? 'Edit Text' : 'Modifier')}</span>
+                    <span>
+                      {isEditingPreview
+                        ? isEn
+                          ? 'Done Editing'
+                          : 'Terminer édition'
+                        : isEn
+                        ? 'Edit Text'
+                        : 'Modifier'}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -451,11 +595,20 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 <div className="bg-white p-3 rounded-2xl border border-amber-200 shadow-2xs space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                      🍌 {isEn ? 'Contextual Exercise Photo (Nano Banana)' : 'Photo / Illustration en relation avec l’exercice (Nano Banana)'}
+                      🍌{' '}
+                      {isEn
+                        ? 'Contextual Exercise Photo (Nano Banana)'
+                        : 'Photo / Illustration en relation avec l’exercice (Nano Banana)'}
                     </span>
                     <button
                       type="button"
-                      onClick={() => setGeneratedQuestion({ ...generatedQuestion, imageUrl: undefined, imageCaption: undefined })}
+                      onClick={() =>
+                        setGeneratedQuestion({
+                          ...generatedQuestion,
+                          imageUrl: undefined,
+                          imageCaption: undefined,
+                        })
+                      }
                       className="text-[11px] text-rose-600 hover:text-rose-800 font-bold"
                     >
                       {isEn ? 'Remove image' : 'Retirer l’image'}
@@ -485,7 +638,9 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                   <input
                     type="text"
                     value={generatedQuestion.title}
-                    onChange={e => setGeneratedQuestion({ ...generatedQuestion, title: e.target.value })}
+                    onChange={e =>
+                      setGeneratedQuestion({ ...generatedQuestion, title: e.target.value })
+                    }
                     className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs font-bold"
                   />
                 ) : (
@@ -504,13 +659,16 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                   <textarea
                     rows={4}
                     value={generatedQuestion.content}
-                    onChange={e => setGeneratedQuestion({ ...generatedQuestion, content: e.target.value })}
+                    onChange={e =>
+                      setGeneratedQuestion({ ...generatedQuestion, content: e.target.value })
+                    }
                     className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"
                   />
                 ) : (
-                  <div className="text-xs text-slate-800 bg-white p-3 rounded-xl border border-slate-200 whitespace-pre-wrap leading-relaxed">
-                    {generatedQuestion.content}
-                  </div>
+                  <div
+                    className="text-xs text-slate-800 bg-white p-3 rounded-xl border border-slate-200 leading-relaxed prose prose-xs max-w-none"
+                    dangerouslySetInnerHTML={{ __html: generatedQuestion.content }}
+                  />
                 )}
               </div>
 
@@ -518,7 +676,7 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
               {generatedQuestion.type === 'multiple_choice' && generatedQuestion.options && (
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    {isEn ? 'Multiple Choice Options' : 'Propositions du QCM'}
+                    {isEn ? 'Multiple Choice Options (4 choices)' : 'Propositions du QCM (4 choix)'}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {generatedQuestion.options.map((opt, i) => (
@@ -535,7 +693,9 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                         </span>
                         <span>{opt}</span>
                         {generatedQuestion.correctAnswer === opt && (
-                          <span className="ml-auto text-[10px] text-emerald-700 font-bold">✔ {isEn ? 'Correct' : 'Bonne réponse'}</span>
+                          <span className="ml-auto text-[10px] text-emerald-700 font-bold">
+                            ✔ {isEn ? 'Correct' : 'Bonne réponse'}
+                          </span>
                         )}
                       </div>
                     ))}
@@ -543,10 +703,64 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 </div>
               )}
 
+              {/* Banque de mots (fill_blanks) */}
+              {generatedQuestion.type === 'fill_blanks' &&
+                generatedQuestion.wordBank &&
+                generatedQuestion.wordBank.length > 0 && (
+                  <div className="p-3 bg-white rounded-xl border border-indigo-200 space-y-1.5">
+                    <span className="text-[11px] font-bold text-indigo-800 uppercase block">
+                      🔤 {isEn ? 'Word Bank (Given Words)' : 'Banque de mots donnés à replacer'}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      {generatedQuestion.wordBank.map((w, idx) => (
+                        <span
+                          key={idx}
+                          className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-lg text-xs font-bold"
+                        >
+                          {w}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {/* Dessin / Croquis de conception */}
+              {generatedQuestion.type === 'drawing' && (
+                <div className="p-3 bg-teal-50 rounded-xl border border-teal-200 text-xs text-teal-900 font-semibold">
+                  ✏️{' '}
+                  {isEn
+                    ? 'Interactive drawing / design sketch studio will be displayed directly to the student.'
+                    : "L'atelier interactif de dessin / croquis de conception sera affiché directement pour l'élève."}
+                </div>
+              )}
+
+              {/* Légendes (labeling) */}
+              {generatedQuestion.type === 'labeling' &&
+                generatedQuestion.legendPrompts &&
+                generatedQuestion.legendPrompts.length > 0 && (
+                  <div className="p-3 bg-white rounded-xl border border-amber-200 space-y-1.5">
+                    <span className="text-[11px] font-bold text-amber-800 uppercase block">
+                      🏷️ {isEn ? 'Labeling Slots' : 'Emplacements de légendes'}
+                    </span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {generatedQuestion.legendPrompts.map((lp, idx) => (
+                        <div
+                          key={idx}
+                          className="px-2.5 py-1.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 font-semibold"
+                        >
+                          {idx + 1}. {lp}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {/* Vrai ou Faux */}
               {generatedQuestion.type === 'true_false' && (
                 <div className="p-3 bg-white rounded-xl border border-slate-200 text-xs flex items-center justify-between">
-                  <span className="font-semibold text-slate-700">{isEn ? 'Expected Answer:' : 'Réponse attendue :'}</span>
+                  <span className="font-semibold text-slate-700">
+                    {isEn ? 'Expected Answer:' : 'Réponse attendue :'}
+                  </span>
                   <span className="font-bold px-3 py-1 bg-emerald-100 text-emerald-800 rounded-lg">
                     {generatedQuestion.correctAnswer || (isEn ? 'True' : 'Vrai')}
                   </span>
@@ -557,18 +771,28 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
               {generatedQuestion.subQuestions && generatedQuestion.subQuestions.length > 0 && (
                 <div>
                   <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                    {isEn ? 'Structured Sub-questions' : 'Sous-questions structurées'}
+                    {isEn
+                      ? `Structured Sub-questions (${generatedQuestion.subQuestions.length})`
+                      : `Sous-questions structurées (${generatedQuestion.subQuestions.length})`}
                   </label>
                   <div className="space-y-2">
                     {generatedQuestion.subQuestions.map((sq, i) => (
                       <div key={i} className="p-2.5 bg-white rounded-xl border border-slate-200 text-xs">
-                        <div className="flex items-center gap-2 mb-1">
+                        <div className="flex items-center gap-2 mb-1 flex-wrap">
                           <span className="font-bold text-purple-700">{sq.label}</span>
                           <span className="text-[10px] bg-purple-100 text-purple-800 px-1.5 py-0.5 rounded font-bold">
                             aspect {sq.strandIndex}
                           </span>
+                          {sq.type && sq.type !== 'open' && (
+                            <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-bold">
+                              {sq.type}
+                            </span>
+                          )}
                         </div>
-                        <p className="text-slate-800">{sq.content}</p>
+                        <div
+                          className="text-slate-800"
+                          dangerouslySetInnerHTML={{ __html: sq.content }}
+                        />
                       </div>
                     ))}
                   </div>
@@ -581,9 +805,10 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                   <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
                     {isEn ? 'Model Answer & Marking Guide' : 'Corrigé type & Critères attendus'}
                   </label>
-                  <div className="text-xs text-slate-700 bg-white/80 p-3 rounded-xl border border-slate-200 whitespace-pre-wrap leading-relaxed">
-                    {generatedQuestion.answer}
-                  </div>
+                  <div
+                    className="text-xs text-slate-700 bg-white/80 p-3 rounded-xl border border-slate-200 leading-relaxed"
+                    dangerouslySetInnerHTML={{ __html: generatedQuestion.answer }}
+                  />
                 </div>
               )}
 
@@ -597,18 +822,17 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                   <Check size={18} />
                   <span>
                     {isReplaceMode
-                      ? (isEn
-                          ? `Replace Question ${targetQuestionIndex! + 1} in Criterion ${criterion}`
-                          : `Valider et remplacer la Question ${targetQuestionIndex! + 1} (Critère ${criterion})`)
-                      : (isEn
-                          ? `Add this Question to Criterion ${criterion}`
-                          : `Valider et ajouter au Critère ${criterion}`)}
+                      ? isEn
+                        ? `Replace Question ${targetQuestionIndex! + 1} in Criterion ${criterion}`
+                        : `Valider et remplacer la Question ${targetQuestionIndex! + 1} (Critère ${criterion})`
+                      : isEn
+                      ? `Add this Question to Criterion ${criterion}`
+                      : `Valider et ajouter au Critère ${criterion}`}
                   </span>
                 </button>
               </div>
             </div>
           )}
-
         </div>
 
         {/* Footer */}
@@ -621,7 +845,6 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
             {isEn ? 'Cancel' : 'Annuler'}
           </button>
         </div>
-
       </div>
     </div>
   );

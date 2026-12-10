@@ -33,6 +33,7 @@ import {
   flushPendingSubmissions,
   resolveMainExerciseResponseText,
   isDesignSubject,
+  getEvaluationDisplayTypeLabel,
 } from '../services/onlineEvaluationService';
 import {
   ensureFourQcmOptions,
@@ -40,6 +41,10 @@ import {
   getNormalizedLegendPrompts,
   parseLegendAnswerMap,
   serializeLegendAnswerMap,
+  getNormalizedWordBank,
+  countFillBlanksSlots,
+  parseFillBlanksAnswerMap,
+  serializeFillBlanksAnswerMap,
   EXERCISE_DIFFICULTY_META,
 } from '../services/evaluationAiOptimizerService';
 
@@ -517,11 +522,13 @@ function getExerciseSubQuestions(
     return exercise.subQuestions;
   }
 
-  // Ne jamais découper automatiquement un QCM, un Vrai/Faux ou un exercice à légender en sous-questions
+  // Ne jamais découper automatiquement un QCM, Vrai/Faux, Légendes, Texte à trous ou Dessin en sous-questions
   if (
     exercise.type === 'multiple_choice' ||
     exercise.type === 'true_false' ||
-    exercise.type === 'labeling'
+    exercise.type === 'labeling' ||
+    exercise.type === 'fill_blanks' ||
+    exercise.type === 'drawing'
   ) {
     return [];
   }
@@ -1509,7 +1516,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
   // ── Calcul de l'avancement global ──────────────────────────────────────────
   const isMathSubject = /math/i.test(evaluation?.subject || '');
-  const isArtSubject = /art|plastique|visuel|dessin/i.test(evaluation?.subject || '');
+  const isArtSubject = /art|plastique|visuel|dessin|design/i.test(evaluation?.subject || '');
 
   let totalQuestionsCount = 0;
   let answeredQuestionsCount = 0;
@@ -2571,13 +2578,14 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             </div>
           )}
 
-          {/* 📁 TRAVAUX DESIGN IMPORTÉS (Images, Vidéos & Liens Drive) */}
+          {/* 📁 TRAVAUX DESIGN IMPORTÉS (Images, Vidéos, Documents & Liens Drive) */}
           {isDesignEval && existingSubmission?.designAttachments && existingSubmission.designAttachments.length > 0 && (
             <DesignWorkUploader
               attachments={existingSubmission.designAttachments}
               studentName={existingSubmission.studentName || studentName}
               unitNumber={getEvaluationUnitNumber(evaluation)}
               unitTitle={evaluation.unitTitle || evaluation.title}
+              dossierTitle={evaluation.title}
               readOnly={true}
             />
           )}
@@ -2705,7 +2713,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             <div className="flex items-center gap-2">
               <ShieldCheck size={15} className="text-teal-200 flex-shrink-0" />
               <span>
-                <strong>🎨 Mode Design (Aucune clôture automatique) :</strong> Vos réponses, images et vidéos sont enregistrées automatiquement. Vous pouvez quitter et reprendre votre évaluation à tout moment. Elle ne sera clôturée que lorsque vous cliquerez sur <strong>« Soumettre ma copie »</strong>.
+                <strong>📐 Dossier de conception (Design — Aucune clôture automatique) :</strong> Avancez progressivement de l’idée jusqu’à l’évaluation (Critères A, B, C, D). Vos réponses, croquis et travaux importés sont sauvegardés automatiquement et classés sous votre nom. Ce dossier ne sera clôturé que lorsque vous cliquerez sur <strong>« Soumettre ma copie »</strong>.
               </span>
             </div>
             <button
@@ -2898,11 +2906,22 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         {/* 1. EN-TÊTE OFFICIEL DE L'ÉPREUVE & CONSIGNES GÉNÉRALES */}
         {headerStyle === 'official_ib' ? (
           <div className="bg-white rounded-3xl border-2 border-slate-300 shadow-xs overflow-hidden">
-            <div className="bg-gradient-to-r from-slate-900 via-purple-950 to-indigo-950 text-white px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className={`text-white px-6 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+              isDesignEval
+                ? 'bg-gradient-to-r from-teal-900 via-cyan-900 to-indigo-950'
+                : 'bg-gradient-to-r from-slate-900 via-purple-950 to-indigo-950'
+            }`}>
               <div>
-                <span className="text-[10px] font-black uppercase tracking-widest text-purple-300 bg-white/10 px-2.5 py-0.5 rounded-md">
-                  Les Écoles Internationales Al-Kawthar · Baccalauréat International (PEI)
-                </span>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-[10px] font-black uppercase tracking-widest text-purple-200 bg-white/10 px-2.5 py-0.5 rounded-md">
+                    Les Écoles Internationales Al-Kawthar · Baccalauréat International (PEI)
+                  </span>
+                  {isDesignEval && (
+                    <span className="text-[10px] font-black uppercase tracking-widest text-teal-950 bg-teal-300 px-2.5 py-0.5 rounded-md">
+                      📐 {getEvaluationDisplayTypeLabel(evaluation.subject)}
+                    </span>
+                  )}
+                </div>
                 <h1 className="text-lg sm:text-xl font-black mt-1 text-white">{evaluation.title}</h1>
               </div>
               <div className="flex items-center gap-2 flex-wrap text-xs">
@@ -2912,9 +2931,15 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                 <span className="bg-white/15 px-3 py-1 rounded-xl font-bold text-purple-100">
                   🎓 {evaluation.grade}
                 </span>
-                <span className="bg-amber-400/20 border border-amber-300/40 px-3 py-1 rounded-xl font-black text-amber-200">
-                  ⏱️ {evaluation.durationMinutes || 45} min
-                </span>
+                {isDesignEval ? (
+                  <span className="bg-teal-400/20 border border-teal-300/40 px-3 py-1 rounded-xl font-black text-teal-100">
+                    🔄 Démarche progressive A → B → C → D
+                  </span>
+                ) : (
+                  <span className="bg-amber-400/20 border border-amber-300/40 px-3 py-1 rounded-xl font-black text-amber-200">
+                    ⏱️ {evaluation.durationMinutes || 45} min
+                  </span>
+                )}
                 <span className="bg-white/15 px-3 py-1 rounded-xl font-bold text-emerald-200">
                   👨‍🏫 {evaluation.teacherName || 'Enseignant'}
                 </span>
@@ -2925,6 +2950,47 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                 )}
               </div>
             </div>
+
+            {/* Parcours progressif du Dossier de conception (Critères A, B, C, D) */}
+            {isDesignEval && evaluation.assessments.length > 0 && (
+              <div className="px-4 sm:px-5 py-3 bg-teal-50/80 border-b border-teal-200">
+                <div className="text-[10px] font-black uppercase tracking-wider text-teal-900 mb-2">
+                  📐 Cycle progressif du Dossier de conception (de la recherche d’idée jusqu’à l’évaluation finale) :
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {evaluation.assessments.map((crit, cIdx) => {
+                    const phaseNames: Record<string, string> = {
+                      A: 'A · Recherche & Analyse',
+                      B: 'B · Idées & Croquis',
+                      C: 'C · Création & Prototype',
+                      D: 'D · Tests & Évaluation',
+                    };
+                    const isCurrent = activeCriterionIdx === cIdx;
+                    return (
+                      <button
+                        key={crit.criterion}
+                        type="button"
+                        onClick={() => {
+                          setActiveCriterionIdx(cIdx);
+                          const el = document.getElementById(`criterion-section-${crit.criterion}`);
+                          if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-left transition text-xs font-black ${
+                          isCurrent
+                            ? 'bg-teal-700 text-white border-teal-800 shadow-xs'
+                            : 'bg-white text-teal-950 border-teal-200 hover:border-teal-400'
+                        }`}
+                      >
+                        <div className="truncate">{phaseNames[crit.criterion] || `Critère ${crit.criterion}`}</div>
+                        <div className={`text-[10px] font-semibold mt-0.5 ${isCurrent ? 'text-teal-100' : 'text-teal-700'}`}>
+                          {(crit.exercises || []).length} tâche(s)
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="p-4 sm:p-5 bg-slate-50/70 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs border-b border-slate-200">
               <div className="bg-white p-3 rounded-xl border border-slate-200">
@@ -3208,7 +3274,17 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                             <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg">
                               {hasSubQuestions
                                 ? `${subQuestions.length} sous-questions`
-                                : ex.type === 'multiple_choice' ? '☑️ QCM' : ex.type === 'true_false' ? '⚖️ Vrai / Faux' : '📝 Rédaction & Calculs'}
+                                : ex.type === 'multiple_choice'
+                                ? '☑️ QCM (4 choix)'
+                                : ex.type === 'true_false'
+                                ? '⚖️ Vrai / Faux'
+                                : ex.type === 'fill_blanks'
+                                ? '🔤 Compléter les vides'
+                                : ex.type === 'drawing'
+                                ? '✏️ Dessin / Croquis'
+                                : ex.type === 'labeling'
+                                ? '🏷️ Légendes'
+                                : '📝 Rédaction & Calculs'}
                             </span>
                           </div>
                         </div>
@@ -3370,6 +3446,10 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                         ? '⚖️ Vrai/Faux'
                                         : subQType === 'labeling'
                                         ? '🏷️ Légendes'
+                                        : subQType === 'fill_blanks'
+                                        ? '🔤 Mots à compléter'
+                                        : subQType === 'drawing'
+                                        ? '✏️ Dessin / Croquis'
                                         : '📝 Rédaction'}
                                     </span>
                                   </div>
@@ -3456,6 +3536,155 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                       </div>
                                     );
                                   })()}
+
+                                  {/* A-TER. COMPLÉTER LES VIDES PAR DES MOTS DONNÉS (SOUS-QUESTION) */}
+                                  {subQType === 'fill_blanks' && (() => {
+                                    const wordBank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content || ex.content);
+                                    const slotCount = countFillBlanksSlots(sub.content || ex.content, wordBank.length);
+                                    const blankMap = parseFillBlanksAnswerMap(subAnswer, slotCount);
+                                    const usedWords = new Set(Object.values(blankMap).map(v => v.trim().toLowerCase()).filter(Boolean));
+                                    return (
+                                      <div className="space-y-3 pt-1 bg-cyan-50/60 border-2 border-cyan-200 rounded-xl p-3.5">
+                                        <div className="space-y-1.5">
+                                          <label className="text-xs font-black text-cyan-950 uppercase tracking-wide flex items-center gap-1.5">
+                                            <span>🔤</span>
+                                            <span>{isEn ? 'Word Bank — Click a word to place it in the next blank:' : 'Mots donnés — Cliquez sur un mot pour le placer dans le prochain vide :'}</span>
+                                          </label>
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {wordBank.map((word, wIdx) => {
+                                              const isUsed = usedWords.has(word.trim().toLowerCase());
+                                              return (
+                                                <button
+                                                  key={wIdx}
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const firstEmpty = Array.from({ length: slotCount }, (_, i) => i).find(
+                                                      i => !(blankMap[i] || '').trim()
+                                                    );
+                                                    const targetIdx = firstEmpty !== undefined ? firstEmpty : slotCount - 1;
+                                                    const nextMap = { ...blankMap, [targetIdx]: word };
+                                                    handleResponseChange(subKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
+                                                  }}
+                                                  className={`px-2.5 py-1 rounded-lg text-xs font-black border transition ${
+                                                    isUsed
+                                                      ? 'bg-emerald-100 border-emerald-300 text-emerald-900 line-through opacity-75'
+                                                      : 'bg-white border-cyan-300 text-cyan-950 hover:bg-cyan-100 shadow-2xs'
+                                                  }`}
+                                                >
+                                                  {word}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                          {Array.from({ length: slotCount }, (_, bIdx) => (
+                                            <div key={bIdx} className="bg-white border border-cyan-200 rounded-xl p-2 flex items-center gap-2">
+                                              <span className="w-6 h-6 rounded-md bg-cyan-700 text-white text-[11px] font-black flex items-center justify-center flex-shrink-0">
+                                                {bIdx + 1}
+                                              </span>
+                                              <input
+                                                type="text"
+                                                value={blankMap[bIdx] || ''}
+                                                onChange={e => {
+                                                  const nextMap = { ...blankMap, [bIdx]: e.target.value };
+                                                  handleResponseChange(subKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
+                                                }}
+                                                placeholder={isEn ? `Blank ${bIdx + 1}...` : `Mot pour le vide ${bIdx + 1}...`}
+                                                className="flex-1 px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-cyan-500 rounded-lg text-xs font-bold text-slate-900 outline-none"
+                                              />
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+
+                                  {/* A-QUATER. DESSIN / CROQUIS DE CONCEPTION (SOUS-QUESTION) */}
+                                  {subQType === 'drawing' && (
+                                    <div className="space-y-3 pt-1 bg-teal-50/70 border-2 border-teal-300 rounded-xl p-4">
+                                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                        <div>
+                                          <div className="text-xs font-black text-teal-950 flex items-center gap-1.5">
+                                            <span>✏️</span>
+                                            <span>{isEn ? 'Design Sketch / Drawing Area' : 'Espace Dessin / Croquis de conception'}</span>
+                                          </div>
+                                          <p className="text-[11px] text-teal-800/80">
+                                            {isEn
+                                              ? 'Draw your concept sketch, dimensions and labels in the interactive studio.'
+                                              : 'Réalisez votre croquis de conception, schéma technique ou maquette annotée directement dans l’atelier de dessin.'}
+                                          </p>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDrawingModalTarget(subKey);
+                                            setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
+                                          }}
+                                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-xs transition flex-shrink-0"
+                                        >
+                                          <Palette size={14} />
+                                          <span>{subDrawing ? 'Modifier mon dessin' : 'Ouvrir l’atelier de dessin'}</span>
+                                        </button>
+                                      </div>
+
+                                      {subDrawing ? (
+                                        <div className="bg-white border-2 border-teal-200 rounded-xl p-3 text-center space-y-2">
+                                          <img
+                                            src={subDrawing}
+                                            alt="Croquis de conception élève"
+                                            className="max-h-72 max-w-full mx-auto rounded-lg border border-slate-200 bg-white"
+                                          />
+                                          <div className="flex items-center justify-center gap-4">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setDrawingModalTarget(subKey);
+                                                setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
+                                              }}
+                                              className="text-xs text-teal-700 hover:text-teal-900 font-black"
+                                            >
+                                              ✏️ Retoucher le dessin
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const next = { ...drawingsRef.current };
+                                                delete next[subKey];
+                                                drawingsRef.current = next;
+                                                setDrawings(next);
+                                                autoSaveDraftAnswers(answersRef.current, next, true);
+                                              }}
+                                              className="text-xs text-rose-600 hover:text-rose-800 font-bold"
+                                            >
+                                              Supprimer le dessin
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDrawingModalTarget(subKey);
+                                            setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
+                                          }}
+                                          className="w-full py-8 border-2 border-dashed border-teal-300 bg-white/80 hover:bg-white rounded-xl text-teal-800 text-xs font-bold flex flex-col items-center justify-center gap-2 transition"
+                                        >
+                                          <Palette size={26} className="text-teal-600" />
+                                          <span>Cliquez ici pour dessiner votre croquis de conception</span>
+                                        </button>
+                                      )}
+
+                                      <textarea
+                                        id={`textarea_${subKey}`}
+                                        value={subAnswer}
+                                        onChange={e => handleResponseChange(subKey, e.target.value)}
+                                        rows={2}
+                                        placeholder={isEn ? 'Optional annotations, materials or dimensions explaining your sketch...' : 'Annotations, matériaux, dimensions ou explications de votre dessin (optionnel)...'}
+                                        className="w-full p-2.5 bg-white border border-teal-200 focus:border-teal-500 rounded-xl text-xs outline-none"
+                                      />
+                                    </div>
+                                  )}
 
                                   {/* B. VRAI OU FAUX */}
                                   {subQType === 'true_false' && (
@@ -3742,6 +3971,165 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               </div>
                             )}
 
+                            {/* TYPE COMPLÉTER LES VIDES PAR DES MOTS DONNÉS */}
+                            {ex.type === 'fill_blanks' && (() => {
+                              const answerKey = `${activeAssessment.criterion}_${exIdx}`;
+                              const wordBank = getNormalizedWordBank(ex.wordBank, ex.content);
+                              const slotCount = countFillBlanksSlots(ex.content, wordBank.length);
+                              const blankMap = parseFillBlanksAnswerMap(answers[answerKey] || '', slotCount);
+                              const usedWords = new Set(Object.values(blankMap).map(v => v.trim().toLowerCase()).filter(Boolean));
+                              return (
+                                <div className="space-y-3 pt-1 bg-cyan-50/60 border-2 border-cyan-200 rounded-2xl p-4">
+                                  <div className="space-y-2">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <label className="text-xs font-black text-cyan-950 uppercase tracking-wide flex items-center gap-1.5">
+                                        <span>🔤</span>
+                                        <span>{isEn ? 'Word Bank — Click a word to fill the next blank:' : 'Banque de mots donnés — Cliquez sur un mot pour compléter les vides :'}</span>
+                                      </label>
+                                      <span className="text-[11px] font-bold text-cyan-800 bg-white px-2.5 py-0.5 rounded-full border border-cyan-200">
+                                        {slotCount} {isEn ? 'blanks' : 'vides à compléter'}
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap gap-2">
+                                      {wordBank.map((word, wIdx) => {
+                                        const isUsed = usedWords.has(word.trim().toLowerCase());
+                                        return (
+                                          <button
+                                            key={wIdx}
+                                            type="button"
+                                            onClick={() => {
+                                              const firstEmpty = Array.from({ length: slotCount }, (_, i) => i).find(
+                                                i => !(blankMap[i] || '').trim()
+                                              );
+                                              const targetIdx = firstEmpty !== undefined ? firstEmpty : slotCount - 1;
+                                              const nextMap = { ...blankMap, [targetIdx]: word };
+                                              handleResponseChange(answerKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
+                                            }}
+                                            className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 transition ${
+                                              isUsed
+                                                ? 'bg-emerald-100 border-emerald-300 text-emerald-900 line-through opacity-75'
+                                                : 'bg-white border-cyan-300 text-cyan-950 hover:bg-cyan-100 shadow-2xs'
+                                            }`}
+                                          >
+                                            {word}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {Array.from({ length: slotCount }, (_, bIdx) => (
+                                      <div key={bIdx} className="bg-white border border-cyan-200 rounded-xl p-2.5 flex items-center gap-2.5 shadow-2xs">
+                                        <span className="w-7 h-7 rounded-lg bg-cyan-700 text-white text-xs font-black flex items-center justify-center flex-shrink-0">
+                                          {bIdx + 1}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={blankMap[bIdx] || ''}
+                                          onChange={e => {
+                                            const nextMap = { ...blankMap, [bIdx]: e.target.value };
+                                            handleResponseChange(answerKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
+                                          }}
+                                          placeholder={isEn ? `Word for blank ${bIdx + 1}...` : `Mot pour le vide ${bIdx + 1}...`}
+                                          className="flex-1 px-3 py-2 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-cyan-500 rounded-xl text-sm font-bold text-slate-900 outline-none transition"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* TYPE DESSIN / CROQUIS DE CONCEPTION */}
+                            {ex.type === 'drawing' && (() => {
+                              const answerKey = `${activeAssessment.criterion}_${exIdx}`;
+                              const mainDrawing = drawings[answerKey];
+                              return (
+                                <div className="space-y-3 pt-1 bg-teal-50/70 border-2 border-teal-300 rounded-2xl p-4 sm:p-5">
+                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                                    <div>
+                                      <div className="text-xs font-black text-teal-950 uppercase tracking-wide flex items-center gap-1.5">
+                                        <span>✏️</span>
+                                        <span>{isEn ? 'Design Sketch & Drawing Studio' : 'Atelier de Dessin / Croquis de conception'}</span>
+                                      </div>
+                                      <p className="text-xs text-teal-800/80 mt-0.5">
+                                        {isEn
+                                          ? 'Sketch your concept, add labels, dimensions and colors using the interactive drawing board.'
+                                          : 'Dessinez vos idées de conception, croquis annotés ou vues techniques directement sur la toile interactive.'}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDrawingModalTarget(answerKey);
+                                        setDrawingModalLabel(`Exercice ${exerciseNum}`);
+                                      }}
+                                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-sm transition flex-shrink-0"
+                                    >
+                                      <Palette size={15} />
+                                      <span>{mainDrawing ? 'Modifier mon dessin' : 'Ouvrir l’atelier de dessin'}</span>
+                                    </button>
+                                  </div>
+
+                                  {mainDrawing ? (
+                                    <div className="bg-white border-2 border-teal-200 rounded-2xl p-3 text-center space-y-2 shadow-2xs">
+                                      <img
+                                        src={mainDrawing}
+                                        alt="Dessin de conception élève"
+                                        className="max-h-80 max-w-full mx-auto rounded-xl border border-slate-200 bg-white"
+                                      />
+                                      <div className="flex items-center justify-center gap-4">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setDrawingModalTarget(answerKey);
+                                            setDrawingModalLabel(`Exercice ${exerciseNum}`);
+                                          }}
+                                          className="text-xs text-teal-700 hover:text-teal-900 font-black"
+                                        >
+                                          ✏️ Retoucher le dessin
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            const next = { ...drawingsRef.current };
+                                            delete next[answerKey];
+                                            drawingsRef.current = next;
+                                            setDrawings(next);
+                                            autoSaveDraftAnswers(answersRef.current, next, true);
+                                          }}
+                                          className="text-xs text-rose-600 hover:text-rose-800 font-bold"
+                                        >
+                                          Supprimer le dessin
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setDrawingModalTarget(answerKey);
+                                        setDrawingModalLabel(`Exercice ${exerciseNum}`);
+                                      }}
+                                      className="w-full py-10 border-2 border-dashed border-teal-300 bg-white/85 hover:bg-white rounded-2xl text-teal-900 text-xs font-black flex flex-col items-center justify-center gap-2 transition"
+                                    >
+                                      <Palette size={30} className="text-teal-600" />
+                                      <span>Cliquez ici pour ouvrir la feuille de dessin / croquis</span>
+                                    </button>
+                                  )}
+
+                                  <textarea
+                                    id={`textarea_${answerKey}`}
+                                    value={answers[answerKey] || ''}
+                                    onChange={e => handleResponseChange(answerKey, e.target.value)}
+                                    rows={3}
+                                    placeholder={isEn ? 'Explain your sketch choices, materials, dimensions or design rationale (optional)...' : 'Annotations, légendes, matériaux, dimensions ou justification de votre croquis (optionnel)...'}
+                                    className="w-full p-3 bg-white border-2 border-teal-200 focus:border-teal-500 rounded-xl text-sm outline-none transition"
+                                  />
+                                </div>
+                              );
+                            })()}
+
                             {/* TYPE RÉDACTION LIBRE AVEC PARENTHÈSES (), ACCOLADES {}, CROCHETS [], CALCULATRICE & GÉOMÉTRIE */}
                             {(!ex.type || ex.type === 'open') && !(isLabelingExercise(ex) && !ex.interactiveModule) && (
                               <div className="space-y-2.5">
@@ -3836,13 +4224,14 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           })}
         </div>
 
-        {/* 📁 ESPACE D'IMPORT DES TRAVAUX DESIGN (Images, Vidéos & Dossier Google Drive) — MATIÈRE DESIGN UNIQUEMENT */}
+        {/* 📁 ESPACE D'IMPORT DES TRAVAUX DESIGN (Fichiers ordinateur & Drive Admin) — MATIÈRE DESIGN UNIQUEMENT */}
         {isDesignEval && (
           <DesignWorkUploader
             attachments={designAttachments}
             studentName={studentName}
             unitNumber={getEvaluationUnitNumber(evaluation)}
             unitTitle={evaluation.unitTitle || evaluation.title}
+            dossierTitle={evaluation.title}
             onChange={nextList => {
               designAttachmentsRef.current = nextList;
               setDesignAttachments(nextList);

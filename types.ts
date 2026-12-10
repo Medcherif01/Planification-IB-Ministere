@@ -4,9 +4,10 @@ export interface AssessmentSubQuestion {
   content: string; // Consigne de la sous-question
   strandIndex?: string; // "i", "ii", "iii", "iv", etc.
   strandText?: string; // Description de l'aspect spécifique
-  type?: 'open' | 'true_false' | 'multiple_choice' | 'labeling';
+  type?: 'open' | 'true_false' | 'multiple_choice' | 'labeling' | 'fill_blanks' | 'drawing';
   options?: string[]; // Pour QCM: ["Option A", "Option B", "Option C", "Option D"]
   legendPrompts?: string[]; // Pour les exercices à légender : emplacements numérotés à remplir par l'élève
+  wordBank?: string[]; // Pour "Compléter les vides par des mots donnés"
   correctAnswer?: string;
   answer?: string; // Corrigé indicatif pour la sous-question
   points?: number;
@@ -41,10 +42,11 @@ export interface AssessmentExercise {
   criterionReference: string; // e.g. "Critère A : i. ..."
   strandIndex?: string; // "i", "ii", "iii", "iv"
   strandText?: string; // Description de l'aspect spécifique
-  type?: 'open' | 'true_false' | 'multiple_choice' | 'labeling';
+  type?: 'open' | 'true_false' | 'multiple_choice' | 'labeling' | 'fill_blanks' | 'drawing';
   difficulty?: 'facile' | 'moyen' | 'difficile'; // Degré de difficulté choisi par l'enseignant (conserve les aspects/sous-aspects)
   options?: string[]; // Pour QCM: ["Option A", "Option B", "Option C", "Option D"]
   legendPrompts?: string[]; // Pour les exercices de légendes : emplacements numérotés pour écrire les légendes
+  wordBank?: string[]; // Pour "Compléter les vides par des mots donnés"
   correctAnswer?: string; // Pour QCM ou Vrai/Faux
   answer?: string; // Corrigé type / Grille de correction attendue
   workspaceNeeded?: boolean;
@@ -629,7 +631,7 @@ export interface StudentAnswer {
   criterionReference?: string;
   strandIndex?: string; // "i", "ii", "iii", "iv"
   strandText?: string;
-  questionType?: 'open' | 'true_false' | 'multiple_choice' | 'labeling';
+  questionType?: 'open' | 'true_false' | 'multiple_choice' | 'labeling' | 'fill_blanks' | 'drawing';
   questionContent: string;
   studentResponse: string;
   drawingDataUrl?: string; // Tracé géométrique ou schéma dessiné par l'élève
@@ -644,12 +646,14 @@ export interface StudentAnswer {
 export interface DesignStudentAttachment {
   id: string;
   name: string;
-  fileType: 'image' | 'video' | 'drive_link';
+  fileType: 'image' | 'video' | 'document' | 'drive_link';
   mimeType?: string;
   url?: string;
   dataUrl?: string;
   sizeBytes?: number;
   driveFolderLabel?: string;
+  driveSyncStatus?: 'synced' | 'saved_server' | 'error';
+  driveFileUrl?: string;
   uploadedAt: string;
 }
 

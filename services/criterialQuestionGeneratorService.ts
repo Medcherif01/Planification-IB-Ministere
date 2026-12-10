@@ -6,8 +6,12 @@ import {
   shouldExerciseHaveVisual,
   NanoBananaVisualStyle,
 } from './educationalDiagramService';
-import { formatProfessionalHtml } from './evaluationAiOptimizerService';
-import { resolveArtworkOrImage, findMatchingArtwork } from './artworkService';
+import {
+  formatProfessionalHtml,
+  ensureFourQcmOptions,
+  getNormalizedWordBank,
+} from './evaluationAiOptimizerService';
+import { resolveArtworkOrImage } from './artworkService';
 
 export interface GenerateQuestionOptions {
   subject: string;
@@ -22,7 +26,19 @@ export interface GenerateQuestionOptions {
   criterionName?: string; // e.g. "Connaissances et compréhension"
   strandIndex: string; // "i", "ii", "iii", "iv", "v" or "all"
   strandText?: string; // e.g. "Sélectionner les mathématiques appropriées..."
-  questionType: 'multiple_choice' | 'true_false' | 'open' | 'subquestions' | 'fill_in_blanks' | 'geometry' | 'art';
+  availableStrands?: string[]; // Tous les sous-aspects officiels du critère
+  questionType:
+    | 'multiple_choice'
+    | 'true_false'
+    | 'open'
+    | 'subquestions'
+    | 'fill_in_blanks'
+    | 'drawing'
+    | 'labeling'
+    | 'geometry'
+    | 'art';
+  subQuestionsCount?: number; // Nombre exact de sous-questions souhaité (ajout ou remplacement)
+  existingSubQuestions?: AssessmentSubQuestion[]; // Sous-questions existantes à préserver en nombre et aspects lors d'un remplacement/régénération
   difficulty?: 'facile' | 'moyen' | 'difficile' | 'approfondi';
   customGuidance?: string; // Consigne libre optionnelle de l'enseignant
   taskNumber?: number; // e.g. 1, 2, 3...
@@ -42,8 +58,8 @@ export interface QuestionTypeOption {
 export const QUESTION_TYPES: QuestionTypeOption[] = [
   {
     id: 'multiple_choice',
-    labelFr: 'QCM (Choix multiples)',
-    labelEn: 'Multiple Choice (MCQ)',
+    labelFr: 'QCM (4 choix)',
+    labelEn: 'Multiple Choice (4 options)',
     icon: '☑️',
     descFr: '4 propositions (A, B, C, D) avec une seule bonne réponse et justification',
     descEn: '4 options (A, B, C, D) with one correct answer and explanation',
@@ -58,11 +74,11 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
   },
   {
     id: 'subquestions',
-    labelFr: 'Problème à sous-questions 1), 2), 3)...',
+    labelFr: 'Exercice à sous-questions 1), 2), 3)...',
     labelEn: 'Multi-part Problem 1), 2), 3)...',
     icon: '🔢',
-    descFr: 'Mise en situation découpée en étapes progressives (idéal pour les strands i, ii, iii)',
-    descEn: 'Scenario broken down into progressive sub-questions addressing specific strands',
+    descFr: 'Mise en situation découpée en N sous-questions ciblant les aspects i, ii, iii, iv',
+    descEn: 'Scenario broken down into N progressive sub-questions addressing specific strands',
   },
   {
     id: 'open',
@@ -74,11 +90,27 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
   },
   {
     id: 'fill_in_blanks',
-    labelFr: 'Texte à trous / Compléter',
-    labelEn: 'Fill in the Blanks',
+    labelFr: 'Compléter les vides (mots donnés)',
+    labelEn: 'Fill in the Blanks (Word Bank)',
     icon: '🔤',
-    descFr: 'Texte ou formule avec des termes clés manquants à compléter',
-    descEn: 'Text or formula with key terms to be filled in by the student',
+    descFr: 'Texte à trous avec banque de mots donnés à replacer par l’élève',
+    descEn: 'Fill-in-the-blank passage with a provided word bank for the student',
+  },
+  {
+    id: 'drawing',
+    labelFr: 'Dessin / Croquis de conception',
+    labelEn: 'Design Sketch / Drawing',
+    icon: '✏️',
+    descFr: 'Atelier de dessin ou croquis annoté (idéal pour les conceptions en Design)',
+    descEn: 'Drawing / annotated concept sketch workspace (ideal for Design)',
+  },
+  {
+    id: 'labeling',
+    labelFr: 'Schéma à légender',
+    labelEn: 'Diagram Labeling',
+    icon: '🏷️',
+    descFr: 'Schéma illustré avec emplacements numérotés pour écrire les légendes',
+    descEn: 'Illustrated diagram with numbered slots for student labels',
   },
   {
     id: 'geometry',
@@ -93,7 +125,7 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
     labelFr: 'Analyse Visuelle & Artistique',
     labelEn: 'Visual Arts & Image Analysis',
     icon: '🎨',
-    descFr: 'Étude d\'une oeuvre d\'art ou d\'un support visuel avec consigne créative/critique',
+    descFr: "Étude d'une œuvre d'art ou d'un support visuel avec consigne créative/critique",
     descEn: 'Visual analysis of an artwork or document with creative and critical prompts',
   },
 ];
@@ -113,7 +145,7 @@ export const isEnglishSubject = (subject?: string): boolean => {
 // Nettoyer le JSON retourné par le LLM
 const cleanJson = (text: string): string => {
   if (!text) return '{}';
-  let clean = text.replace(/```json/gi, '').replace(/```/gi, '').trim();
+  const clean = text.replace(/```json/gi, '').replace(/```/gi, '').trim();
   const start = clean.indexOf('{');
   const end = clean.lastIndexOf('}');
   if (start !== -1 && end !== -1 && end > start) {
@@ -122,19 +154,132 @@ const cleanJson = (text: string): string => {
   return clean;
 };
 
+const ROMAN_STRANDS = ['i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii'];
+
+function normalizeSubQuestionType(
+  rawType?: string
+): 'open' | 'true_false' | 'multiple_choice' | 'labeling' | 'fill_blanks' | 'drawing' {
+  if (
+    rawType === 'multiple_choice' ||
+    rawType === 'true_false' ||
+    rawType === 'labeling' ||
+    rawType === 'fill_blanks' ||
+    rawType === 'drawing'
+  ) {
+    return rawType;
+  }
+  if (rawType === 'fill_in_blanks') return 'fill_blanks';
+  return 'open';
+}
+
+function getStrandInfoForIndex(
+  index: number,
+  options: GenerateQuestionOptions
+): { strandIndex: string; strandText: string } {
+  const existing = options.existingSubQuestions?.[index];
+  if (existing) {
+    return {
+      strandIndex: existing.strandIndex || ROMAN_STRANDS[index % 4] || 'i',
+      strandText: existing.strandText || options.strandText || '',
+    };
+  }
+  const available = options.availableStrands || [];
+  if (available.length > 0) {
+    const raw = available[index % available.length] || '';
+    const match = raw.trim().match(/^([ivx]+)[\.\)]\s*(.*)$/i);
+    if (match) {
+      return {
+        strandIndex: match[1].toLowerCase(),
+        strandText: match[2].trim() || options.strandText || '',
+      };
+    }
+    return {
+      strandIndex: ROMAN_STRANDS[index % available.length] || 'i',
+      strandText: raw.trim() || options.strandText || '',
+    };
+  }
+  return {
+    strandIndex: ROMAN_STRANDS[index % 4] || 'i',
+    strandText: options.strandText || '',
+  };
+}
+
 /**
- * Génère une question ciblée avec l'IA selon le type et le sous-aspect choisis
+ * Génère une question ciblée avec l'IA selon le type et le sous-aspect choisis.
+ * Prend en charge la création d'exercices à N sous-questions ET conserve exactement
+ * le nombre de sous-questions (et leurs aspects IB) lors d'un remplacement/régénération.
  */
-export async function generateCriterialQuestion(options: GenerateQuestionOptions): Promise<AssessmentExercise> {
+export async function generateCriterialQuestion(
+  options: GenerateQuestionOptions
+): Promise<AssessmentExercise> {
   const isEn = isEnglishSubject(options.subject);
   const taskNum = options.taskNumber || 1;
-  const strandLabel = options.strandIndex === 'all'
-    ? (isEn ? 'All strands / Synthesis' : 'Synthèse de tous les sous-aspects')
-    : `strand ${options.strandIndex}`;
+  const strandLabel =
+    options.strandIndex === 'all'
+      ? isEn
+        ? 'All strands / Synthesis'
+        : 'Synthèse de tous les sous-aspects'
+      : `strand ${options.strandIndex}`;
 
   const defaultTitle = isEn
     ? `Task ${taskNum}: Criterion ${options.criterion} (${strandLabel})`
     : `Tâche ${taskNum} : Critère ${options.criterion} (${strandLabel})`;
+
+  const existingSubs =
+    Array.isArray(options.existingSubQuestions) && options.existingSubQuestions.length > 0
+      ? options.existingSubQuestions
+      : [];
+
+  const targetSubCount =
+    existingSubs.length > 0
+      ? existingSubs.length
+      : options.questionType === 'subquestions'
+      ? Math.max(2, Math.min(8, Math.round(options.subQuestionsCount || 3)))
+      : 0;
+
+  const expectedExerciseType: AssessmentExercise['type'] =
+    options.questionType === 'multiple_choice'
+      ? 'multiple_choice'
+      : options.questionType === 'true_false'
+      ? 'true_false'
+      : options.questionType === 'fill_in_blanks'
+      ? 'fill_blanks'
+      : options.questionType === 'drawing'
+      ? 'drawing'
+      : options.questionType === 'labeling'
+      ? 'labeling'
+      : 'open';
+
+  const subQuestionsSpecLines =
+    targetSubCount > 0
+      ? Array.from({ length: targetSubCount }, (_, idx) => {
+          const info = getStrandInfoForIndex(idx, options);
+          const existing = existingSubs[idx];
+          const label = existing?.label || `${idx + 1})`;
+          const sqType = existing?.type || 'open';
+          return isEn
+            ? `  - Sub-question ${idx + 1}: label "${label}", strandIndex "${info.strandIndex}", strandText "${info.strandText || 'Criterion skill'}", preferred type "${sqType}"`
+            : `  - Sous-question ${idx + 1} : label "${label}", strandIndex "${info.strandIndex}", strandText "${info.strandText || 'Compétence du critère'}", format souhaité "${sqType}"`;
+        }).join('\n')
+      : '';
+
+  const subQuestionsSchemaSample =
+    targetSubCount > 0
+      ? Array.from({ length: targetSubCount }, (_, idx) => {
+          const info = getStrandInfoForIndex(idx, options);
+          const existing = existingSubs[idx];
+          const label = existing?.label || `${idx + 1})`;
+          const sqType = existing?.type || 'open';
+          return `    {
+      "id": "sub_${idx + 1}",
+      "label": "${label}",
+      "content": "${isEn ? `[Sub-question ${idx + 1} targeting strand ${info.strandIndex}]` : `<p><strong>Consigne ${idx + 1}</strong> ciblant le sous-aspect ${info.strandIndex}...</p>`}",
+      "strandIndex": "${info.strandIndex}",
+      "strandText": "${(info.strandText || options.strandText || '').replace(/"/g, "'")}",
+      "type": "${sqType}"${sqType === 'multiple_choice' ? ',\n      "options": ["Option A", "Option B", "Option C", "Option D"]' : ''}${sqType === 'fill_blanks' ? ',\n      "wordBank": ["mot1", "mot2", "mot3"]' : ''}
+    }`;
+        }).join(',\n')
+      : '';
 
   // Construction du prompt
   let systemInstruction = '';
@@ -144,9 +289,14 @@ export async function generateCriterialQuestion(options: GenerateQuestionOptions
     systemInstruction = `
 You are an expert International Baccalaureate (IB) Middle Years Programme (MYP) English and Language Acquisition educator.
 CRITICAL MANDATORY RULES:
-1. EVERYTHING MUST BE 100% IN ENGLISH. ABSOLUTELY NO FRENCH WORDS. All titles, stimulus texts, prompts, questions, options, True/False labels, explanations, and rubric connections must be purely in English.
+1. EVERYTHING MUST BE 100% IN ENGLISH. ABSOLUTELY NO FRENCH WORDS. All titles, stimulus texts, prompts, questions, options, word banks, True/False labels, explanations, and rubric connections must be purely in English.
 2. The question must strictly align with IB MYP Criterion ${options.criterion} (${options.criterionName || ''}), specifically targeting ${strandLabel} (${options.strandText || ''}).
-3. Return ONLY a valid JSON object matching the requested schema. Do NOT include markdown code fences if possible.
+3. ${
+      targetSubCount > 0
+        ? `SUB-QUESTION COUNT MANDATE: You MUST generate EXACTLY ${targetSubCount} sub-questions in the "subQuestions" array — no more, no fewer — preserving every listed strandIndex and strandText.`
+        : 'Format the question strictly according to the requested type.'
+    }
+4. Return ONLY a valid JSON object matching the requested schema. Do NOT include markdown code fences if possible.
     `.trim();
 
     userPrompt = `
@@ -163,34 +313,39 @@ Generate a single high-quality criterion-referenced assessment question for:
 - Question Type / Nature: ${options.questionType}
 - Desired Difficulty: ${options.difficulty || 'medium'}
 ${options.customGuidance ? `- Teacher's Specific Guidance: "${options.customGuidance}"` : ''}
+${
+  targetSubCount > 0
+    ? `\nMANDATORY SUB-QUESTIONS STRUCTURE (EXACTLY ${targetSubCount} ITEMS):\n${subQuestionsSpecLines}\n`
+    : ''
+}
+${
+  options.questionType === 'fill_in_blanks'
+    ? '\nFILL-IN-THE-BLANKS REQUIREMENT: Include 3 to 5 clear blanks written as "___" inside "content", and provide the corresponding given terms in "wordBank" (shuffled).\n'
+    : ''
+}
+${
+  options.questionType === 'drawing'
+    ? '\nDRAWING / SKETCH REQUIREMENT: Ask the student to create a clear annotated design sketch or diagram using the built-in drawing studio, specifying visual criteria to include.\n'
+    : ''
+}
+${
+  options.questionType === 'labeling'
+    ? '\nLABELING REQUIREMENT: Provide 4 clear "legendPrompts" (e.g. ["Label 1", "Label 2", "Label 3", "Label 4"]) that the student must fill in.\n'
+    : ''
+}
 
 Output JSON schema:
 {
   "title": "Task ${taskNum}: [Concise English Title]",
   "content": "[Clear English question stimulus and instructions]",
-  "type": "${options.questionType === 'multiple_choice' ? 'multiple_choice' : options.questionType === 'true_false' ? 'true_false' : 'open'}",
-  "options": [${options.questionType === 'multiple_choice' ? '"Option A", "Option B", "Option C", "Option D"' : ''}],
-  "correctAnswer": "${options.questionType === 'true_false' ? 'True (or False)' : options.questionType === 'multiple_choice' ? 'Option A' : ''}",
+  "type": "${expectedExerciseType}",
+  "options": [${expectedExerciseType === 'multiple_choice' ? '"Option A", "Option B", "Option C", "Option D"' : ''}],
+  "wordBank": [${expectedExerciseType === 'fill_blanks' ? '"term1", "term2", "term3", "term4"' : ''}],
+  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Label 1", "Label 2", "Label 3", "Label 4"' : ''}],
+  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'True (or False)' : expectedExerciseType === 'multiple_choice' ? 'Option A' : ''}",
   "answer": "[Detailed model answer, correction points, and marking criteria in English]",
   "subQuestions": [
-    ${options.questionType === 'subquestions' ? `
-    {
-      "id": "sub_1",
-      "label": "1)",
-      "content": "[First sub-question targeting aspect i]",
-      "strandIndex": "i",
-      "strandText": "${options.strandText || 'Identify and comprehend'}",
-      "type": "open"
-    },
-    {
-      "id": "sub_2",
-      "label": "2)",
-      "content": "[Second sub-question targeting aspect ii]",
-      "strandIndex": "ii",
-      "strandText": "Analyse and interpret",
-      "type": "open"
-    }
-    ` : ''}
+${subQuestionsSchemaSample}
   ]
 }
     `.trim();
@@ -204,17 +359,22 @@ RÈGLES IMPÉRATIVES :
 3. La question doit être concrète, stimulante et adaptée au niveau scolaire (${options.gradeLevel}).
 4. Si pertinent (expériences, mesures, comparaisons), formate l'énoncé en HTML propre avec des tableaux <table>, listes <ul>.
 4b. ÉCRITURE MATHÉMATIQUE & SCIENTIFIQUE : N'utilise JAMAIS de délimiteurs LaTeX bruts ($...$, \\(...\\), \\frac, \\times, ^, _). Écris TOUJOURS en notation mathématique et scientifique propre avec <sup>, <sub> et symboles Unicode (ex: x<sup>2</sup>, 10<sup>−3</sup>, H<sub>2</sub>O, CO<sub>2</sub>, m·s<sup>−2</sup>, ×, ÷, ≤, ≥, ≠, ≈, √, π, Δ, →).
-5. FIGURES, COURBES & OEUVRES D'ART :
-   - Pour les tâches d'arts visuels, d'histoire des arts ou d'analyse d'image, base l'étude sur une oeuvre d'art authentique et reconnaissable (ex: "Autoportrait" de Vincent van Gogh, "La Jeune Fille à la perle" de Vermeer, "Dora Maar au chat" de Pablo Picasso, "Guernica", "La Nuit étoilée" de Vincent van Gogh, "La Grande Vague de Kanagawa" d'Hokusai, "La Joconde" de Léonard de Vinci, "Le Cri" d'Edvard Munch, "Composition" de Mondrian, ou "Mosaïque et zellige de l'Alhambra"). Nomme explicitement l'oeuvre et l'artiste dans le titre et l'énoncé.
+5. FIGURES, COURBES & ŒUVRES D'ART :
+   - Pour les tâches d'arts visuels, d'histoire des arts ou d'analyse d'image, base l'étude sur une œuvre d'art authentique et reconnaissable (ex: "Autoportrait" de Vincent van Gogh, "La Jeune Fille à la perle" de Vermeer, "Dora Maar au chat" de Pablo Picasso, "Guernica", "La Nuit étoilée" de Vincent van Gogh, "La Grande Vague de Kanagawa" d'Hokusai, "La Joconde" de Léonard de Vinci, "Le Cri" d'Edvard Munch, "Composition" de Mondrian, ou "Mosaïque et zellige de l'Alhambra"). Nomme explicitement l'œuvre et l'artiste dans le titre et l'énoncé.
    - Pour les sciences et mathématiques : si la question nécessite un schéma ou une courbe, assure-toi d'une cohérence absolue entre l'énoncé et la figure (mêmes sommets, mêmes valeurs, mêmes équations). Si aucune figure n'est requise, n'en invente pas.
-6. Retourne UNIQUEMENT un objet JSON valide conforme au schéma demandé.
+6. ${
+      targetSubCount > 0
+        ? `CONSERVATION STRICTE DES SOUS-QUESTIONS : Tu DOIS générer EXACTEMENT ${targetSubCount} sous-questions dans le tableau "subQuestions" (ni plus, ni moins), en conservant chaque sous-aspect (strandIndex et strandText) demandé.`
+        : 'Respecte strictement la nature de question demandée.'
+    }
+7. Retourne UNIQUEMENT un objet JSON valide conforme au schéma demandé.
     `.trim();
 
     userPrompt = `
 Génère une question d'évaluation critériée pour :
 - Matière : ${options.subject}
 - Niveau / Classe : ${options.gradeLevel}
-- Titre de l'unité : "${options.unitTitle || 'Unité d\'apprentissage'}"
+- Titre de l'unité : "${options.unitTitle || "Unité d'apprentissage"}"
 - Énoncé de recherche : "${options.statementOfInquiry || ''}"
 - Chapitres / Notions couvertes : "${options.chapters || ''}"
 - Concept clé : "${options.keyConcept || ''}"
@@ -224,34 +384,44 @@ Génère une question d'évaluation critériée pour :
 - Nature / Type de question : ${options.questionType}
 - Niveau de difficulté souhaité : ${options.difficulty || 'moyen'}
 ${options.customGuidance ? `- Consigne spécifique de l'enseignant : "${options.customGuidance}"` : ''}
+${
+  targetSubCount > 0
+    ? `\nSTRUCTURE OBLIGATOIRE DES SOUS-QUESTIONS (EXACTEMENT ${targetSubCount} SOUS-QUESTIONS À CONSERVER) :\n${subQuestionsSpecLines}\n`
+    : ''
+}
+${
+  options.questionType === 'fill_in_blanks'
+    ? '\nEXIGENCE TEXTE À TROUS (MOTS DONNÉS) : Rédige un paragraphe clair contenant 3 à 5 blancs marqués par "___" dans "content", et renseigne "wordBank" avec les mots donnés (dans le désordre) à replacer par l’élève.\n'
+    : ''
+}
+${
+  options.questionType === 'drawing'
+    ? '\nEXIGENCE DESSIN / CROQUIS DE CONCEPTION : Demande à l’élève de réaliser un croquis ou dessin technique/créatif annoté dans l’atelier de dessin intégré, en précisant clairement les éléments visuels attendus.\n'
+    : ''
+}
+${
+  options.questionType === 'labeling'
+    ? '\nEXIGENCE SCHÉMA À LÉGENDER : Fournis 4 emplacements dans "legendPrompts" (ex: ["Légende 1", "Légende 2", "Légende 3", "Légende 4"]) que l’élève devra compléter.\n'
+    : ''
+}
+${
+  options.questionType === 'multiple_choice'
+    ? '\nEXIGENCE QCM : Fournis IMPÉRATIVEMENT 4 propositions distinctes (A, B, C, D) dans "options" et précise la bonne réponse exacte dans "correctAnswer".\n'
+    : ''
+}
 
 Schéma JSON attendu :
 {
   "title": "Tâche ${taskNum} : [Titre concis et explicite]",
-  "content": "<p><strong>Mise en situation :</strong> [Énoncé détaillé, tableau de données ou schéma à légender en HTML propre]</p><p><strong>Consigne :</strong> [Consigne claire avec verbes directifs de l'IB]</p>",
-  "type": "${options.questionType === 'multiple_choice' ? 'multiple_choice' : options.questionType === 'true_false' ? 'true_false' : 'open'}",
-  "options": [${options.questionType === 'multiple_choice' ? '"Proposition A", "Proposition B", "Proposition C", "Proposition D"' : ''}],
-  "correctAnswer": "${options.questionType === 'true_false' ? 'Vrai (ou Faux)' : options.questionType === 'multiple_choice' ? 'Proposition A' : ''}",
+  "content": "<p><strong>Mise en situation :</strong> [Énoncé détaillé, tableau de données ou texte à trous en HTML propre]</p><p><strong>Consigne :</strong> [Consigne claire avec verbes directifs de l'IB]</p>",
+  "type": "${expectedExerciseType}",
+  "options": [${expectedExerciseType === 'multiple_choice' ? '"Proposition A", "Proposition B", "Proposition C", "Proposition D"' : ''}],
+  "wordBank": [${expectedExerciseType === 'fill_blanks' ? '"mot 1", "mot 2", "mot 3", "mot 4"' : ''}],
+  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Légende 1", "Légende 2", "Légende 3", "Légende 4"' : ''}],
+  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'Vrai (ou Faux)' : expectedExerciseType === 'multiple_choice' ? 'Proposition A' : ''}",
   "answer": "<p>[Corrigé type détaillé avec éléments de réponse et barème de notation]</p>",
   "subQuestions": [
-    ${options.questionType === 'subquestions' ? `
-    {
-      "id": "sub_1",
-      "label": "1)",
-      "content": "<p><strong>Identifier</strong> et nommer...</p>",
-      "strandIndex": "i",
-      "strandText": "${options.strandText || 'Identifier et appliquer'}",
-      "type": "open"
-    },
-    {
-      "id": "sub_2",
-      "label": "2)",
-      "content": "<p><strong>Calculer</strong> ou expliquer...</p>",
-      "strandIndex": "ii",
-      "strandText": "Calculer ou approfondir",
-      "type": "open"
-    }
-    ` : ''}
+${subQuestionsSchemaSample}
   ]
 }
     `.trim();
@@ -287,9 +457,13 @@ Schéma JSON attendu :
     const parsed = JSON.parse(cleaned);
 
     const cleanTitle = stripHtmlTags(parsed.title) || defaultTitle;
-    const cleanContent = formatProfessionalHtml(parsed.content) || (isEn ? '<p>Complete the task described above.</p>' : '<p>Répondez à la consigne ci-dessus.</p>');
+    let cleanContent =
+      formatProfessionalHtml(parsed.content) ||
+      (isEn
+        ? '<p>Complete the task described above.</p>'
+        : '<p>Répondez à la consigne ci-dessus.</p>');
 
-    // Détection et génération de photo IA contextuelle (Nano Banana), oeuvre d'art ou figure géométrique
+    // Détection et génération de photo IA contextuelle (Nano Banana), œuvre d'art ou figure géométrique
     let imageUrl = parsed.imageUrl || '';
     let imageCaption = parsed.imageCaption || '';
 
@@ -298,6 +472,7 @@ Schéma JSON attendu :
       (Boolean(options.generateNanoBananaPhoto) ||
         options.questionType === 'geometry' ||
         options.questionType === 'art' ||
+        options.questionType === 'labeling' ||
         shouldExerciseHaveVisual(options.subject, cleanTitle, cleanContent, imageCaption));
 
     if (shouldUseNanoBanana) {
@@ -321,19 +496,66 @@ Schéma JSON attendu :
     }
 
     if (!imageUrl) {
-      // 1. Résolution d'oeuvres d'art citées dans le titre, l'énoncé ou le champ image
-      const resolvedArt = resolveArtworkOrImage(imageUrl, `${cleanTitle} ${stripHtmlTags(cleanContent)}`);
+      const resolvedArt = resolveArtworkOrImage(
+        imageUrl,
+        `${cleanTitle} ${stripHtmlTags(cleanContent)}`
+      );
       if (resolvedArt) {
         imageUrl = resolvedArt.imageUrl;
         imageCaption = resolvedArt.imageCaption;
       } else {
-        // 2. Détection de figures géométriques cotées, courbes mathématiques ou schémas SVT/Physique
-        const detected = detectAndAttachEducationalDiagram(options.subject, options.unitTitle || '', cleanTitle, stripHtmlTags(cleanContent));
+        const detected = detectAndAttachEducationalDiagram(
+          options.subject,
+          options.unitTitle || '',
+          cleanTitle,
+          stripHtmlTags(cleanContent)
+        );
         if (detected) {
           imageUrl = detected.imageUrl;
           imageCaption = detected.imageCaption;
         }
       }
+    }
+
+    const resolvedType: AssessmentExercise['type'] =
+      targetSubCount > 0
+        ? 'open'
+        : expectedExerciseType !== 'open'
+        ? expectedExerciseType
+        : normalizeSubQuestionType(parsed.type);
+
+    let normalizedOptions: string[] | undefined =
+      Array.isArray(parsed.options) && parsed.options.length > 0
+        ? parsed.options.map((o: any) => stripHtmlTags(String(o)))
+        : undefined;
+
+    if (resolvedType === 'multiple_choice') {
+      normalizedOptions = ensureFourQcmOptions(normalizedOptions, undefined, isEn);
+    }
+
+    let normalizedWordBank: string[] | undefined;
+    if (resolvedType === 'fill_blanks') {
+      normalizedWordBank = getNormalizedWordBank(parsed.wordBank, cleanContent);
+      if (!/_{3,}|\[___\]/.test(stripHtmlTags(cleanContent))) {
+        cleanContent = `${cleanContent}<p>${
+          isEn
+            ? 'Complete the missing terms: 1) ___ · 2) ___ · 3) ___.'
+            : 'Complétez les espaces vides à l’aide des mots donnés : 1) ___ · 2) ___ · 3) ___.'
+        }</p>`;
+      }
+    }
+
+    let normalizedLegends: string[] | undefined;
+    if (resolvedType === 'labeling') {
+      const rawLegends = Array.isArray(parsed.legendPrompts)
+        ? parsed.legendPrompts.map((l: any) => stripHtmlTags(String(l))).filter(Boolean)
+        : [];
+      normalizedLegends =
+        rawLegends.length >= 2
+          ? rawLegends
+          : isEn
+          ? ['Label 1', 'Label 2', 'Label 3', 'Label 4']
+          : ['Légende 1', 'Légende 2', 'Légende 3', 'Légende 4'];
     }
 
     const exercise: AssessmentExercise = {
@@ -345,31 +567,86 @@ Schéma JSON attendu :
         ? `Criterion ${options.criterion} : strand ${options.strandIndex}`
         : `Critère ${options.criterion} : ${options.strandIndex}.`,
       strandIndex: options.strandIndex === 'all' ? 'i' : options.strandIndex,
-      strandText: options.strandText || (isEn ? `Criterion ${options.criterion} skill` : `Compétence ${options.criterion}`),
-      type: parsed.type === 'multiple_choice' || parsed.type === 'true_false' ? parsed.type : 'open',
-      options: Array.isArray(parsed.options) && parsed.options.length > 0 ? parsed.options.map((o: any) => stripHtmlTags(String(o))) : undefined,
+      strandText:
+        options.strandText ||
+        (isEn ? `Criterion ${options.criterion} skill` : `Compétence ${options.criterion}`),
+      type: resolvedType,
+      options: normalizedOptions,
+      wordBank: normalizedWordBank,
+      legendPrompts: normalizedLegends,
       correctAnswer: parsed.correctAnswer ? stripHtmlTags(String(parsed.correctAnswer)) : undefined,
       answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : undefined,
-      workspaceNeeded: options.questionType === 'geometry' || options.questionType === 'art',
+      difficulty:
+        options.difficulty === 'approfondi' ? 'difficile' : options.difficulty,
+      workspaceNeeded:
+        options.questionType === 'geometry' ||
+        options.questionType === 'art' ||
+        options.questionType === 'drawing' ||
+        resolvedType === 'drawing',
     };
 
-    if (options.questionType === 'subquestions' && Array.isArray(parsed.subQuestions) && parsed.subQuestions.length > 0) {
-      exercise.subQuestions = parsed.subQuestions.map((sq: any, i: number) => ({
-        id: sq.id || `sub_${i + 1}`,
-        label: sq.label || `${i + 1})`,
-        content: formatProfessionalHtml(sq.content) || '',
-        strandIndex: sq.strandIndex || ['i', 'ii', 'iii', 'iv'][i % 4],
-        strandText: sq.strandText || options.strandText || '',
-        type: sq.type || 'open',
-        options: Array.isArray(sq.options) ? sq.options.map((o: any) => stripHtmlTags(String(o))) : undefined,
-        correctAnswer: sq.correctAnswer ? stripHtmlTags(String(sq.correctAnswer)) : undefined,
-      }));
+    // GARANTIE ABSOLUE DU NOMBRE EXACT DE SOUS-QUESTIONS (création ou remplacement/régénération)
+    if (targetSubCount > 0) {
+      const rawSubs = Array.isArray(parsed.subQuestions) ? parsed.subQuestions : [];
+      exercise.subQuestions = Array.from({ length: targetSubCount }, (_, idx) => {
+        const existing = existingSubs[idx];
+        const aiSq = rawSubs[idx];
+        const info = getStrandInfoForIndex(idx, options);
+        const sqType = normalizeSubQuestionType(aiSq?.type || existing?.type || 'open');
+
+        let sqOptions: string[] | undefined = Array.isArray(aiSq?.options)
+          ? aiSq.options.map((o: any) => stripHtmlTags(String(o))).filter(Boolean)
+          : undefined;
+        if (sqType === 'multiple_choice') {
+          sqOptions = ensureFourQcmOptions(sqOptions, undefined, isEn);
+        }
+
+        const sqContent =
+          (aiSq?.content ? formatProfessionalHtml(String(aiSq.content)) : '') ||
+          (isEn
+            ? `<p><strong>Task ${idx + 1}:</strong> Address strand ${info.strandIndex} (${info.strandText || 'criterion objective'}) in relation to this scenario.</p>`
+            : `<p><strong>Question ${idx + 1} :</strong> Répondez en mobilisant le sous-aspect ${info.strandIndex} (${info.strandText || 'compétence du critère'}) dans le cadre de cette mise en situation.</p>`);
+
+        const sqWordBank =
+          sqType === 'fill_blanks'
+            ? getNormalizedWordBank(aiSq?.wordBank || existing?.wordBank, sqContent)
+            : undefined;
+
+        const sqLegends =
+          sqType === 'labeling'
+            ? Array.isArray(aiSq?.legendPrompts) && aiSq.legendPrompts.length > 0
+              ? aiSq.legendPrompts.map((l: any) => stripHtmlTags(String(l))).filter(Boolean)
+              : existing?.legendPrompts ||
+                (isEn
+                  ? ['Label 1', 'Label 2', 'Label 3']
+                  : ['Légende 1', 'Légende 2', 'Légende 3'])
+            : undefined;
+
+        return {
+          id: existing?.id || aiSq?.id || `sub_${idx + 1}`,
+          label: existing?.label || aiSq?.label || `${idx + 1})`,
+          content: sqContent,
+          strandIndex: existing?.strandIndex || aiSq?.strandIndex || info.strandIndex,
+          strandText: existing?.strandText || aiSq?.strandText || info.strandText,
+          type: sqType,
+          options: sqOptions,
+          wordBank: sqWordBank,
+          legendPrompts: sqLegends,
+          correctAnswer: aiSq?.correctAnswer
+            ? stripHtmlTags(String(aiSq.correctAnswer))
+            : undefined,
+        };
+      });
     }
 
     return exercise;
   } catch (err: any) {
     if (err.name === 'AbortError') {
-      throw new Error(isEn ? 'Generation timed out. Please try again.' : 'Délai d\'attente dépassé. Veuillez réessayer.');
+      throw new Error(
+        isEn
+          ? 'Generation timed out. Please try again.'
+          : "Délai d'attente dépassé. Veuillez réessayer."
+      );
     }
     throw err;
   } finally {

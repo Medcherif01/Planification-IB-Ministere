@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import JSZip from 'jszip';
+import { saveAs } from 'file-saver';
 import {
   FolderOpen,
   Upload,
@@ -9,11 +11,20 @@ import {
   Check,
   Image as ImageIcon,
   Film,
+  FileText,
+  Download,
+  CloudCheck,
+  HardDrive,
   AlertCircle,
   Loader2,
+  FolderArchive,
 } from 'lucide-react';
 import { DesignStudentAttachment } from '../types';
-import { DESIGN_DRIVE_FOLDER_URL } from '../services/onlineEvaluationService';
+import {
+  DESIGN_DRIVE_FOLDER_URL,
+  formatDesignDossierTitle,
+  syncDesignFileToAdminDrive,
+} from '../services/onlineEvaluationService';
 import { convertGoogleDriveUrl, extractGoogleDriveId } from '../services/studentRosterService';
 
 interface DesignWorkUploaderProps {
@@ -21,11 +32,51 @@ interface DesignWorkUploaderProps {
   studentName: string;
   unitNumber?: string | number;
   unitTitle?: string;
+  dossierTitle?: string;
   readOnly?: boolean;
   onChange?: (next: DesignStudentAttachment[]) => void;
 }
 
-const MAX_INLINE_VIDEO_BYTES = 8 * 1024 * 1024; // 8 Mo max en pièce jointe directe
+const MAX_INLINE_FILE_BYTES = 8 * 1024 * 1024; // 8 Mo max en pièce jointe directe
+
+const ALLOWED_DOCUMENT_EXTENSIONS = [
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.ppt',
+  '.pptx',
+  '.xls',
+  '.xlsx',
+  '.odt',
+  '.odp',
+  '.ods',
+  '.txt',
+  '.csv',
+  '.zip',
+  '.svg',
+  '.stl',
+  '.obj',
+  '.dxf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.mp4',
+  '.webm',
+  '.mov',
+];
+
+function sanitizePathSegment(value: string, fallback: string): string {
+  const cleaned = String(value || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\\/:*?"<>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 72);
+  return cleaned || fallback;
+}
 
 function compressImageToDataUrl(file: File, maxDimension = 1400, quality = 0.82): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -73,7 +124,7 @@ function compressImageToDataUrl(file: File, maxDimension = 1400, quality = 0.82)
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Impossible de lire le fichier vidéo.'));
+    reader.onerror = () => reject(new Error('Impossible de lire le fichier sélectionné.'));
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
     reader.readAsDataURL(file);
   });
@@ -86,11 +137,36 @@ function formatFileSize(bytes?: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
+function isAllowedDesignFile(file: File): boolean {
+  if (file.type.startsWith('image/') || file.type.startsWith('video/')) return true;
+  if (
+    file.type === 'application/pdf' ||
+    file.type.includes('word') ||
+    file.type.includes('presentation') ||
+    file.type.includes('powerpoint') ||
+    file.type.includes('spreadsheet') ||
+    file.type.includes('excel') ||
+    file.type.includes('zip') ||
+    file.type === 'text/plain' ||
+    file.type === 'text/csv'
+  ) {
+    return true;
+  }
+  const lowerName = file.name.toLowerCase();
+  return ALLOWED_DOCUMENT_EXTENSIONS.some(ext => lowerName.endsWith(ext));
+}
+
+function dataUrlToBase64(dataUrl: string): string {
+  const idx = dataUrl.indexOf(',');
+  return idx >= 0 ? dataUrl.slice(idx + 1) : dataUrl;
+}
+
 export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
   attachments,
   studentName,
   unitNumber,
   unitTitle,
+  dossierTitle,
   readOnly = false,
   onChange,
 }) => {
@@ -98,12 +174,13 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
   const [linkTitle, setLinkTitle] = useState('');
   const [copiedFolder, setCopiedFolder] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
+  const [isExportingZip, setIsExportingZip] = useState(false);
   const [notice, setNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
 
-  const safeUnitLabel = unitTitle
-    ? `Unité ${unitNumber || '1'} - ${unitTitle}`
-    : `Unité ${unitNumber || '1'}`;
-  const recommendedFolderName = `${(studentName || 'Eleve').trim()} — ${safeUnitLabel}`;
+  const effectiveDossierName =
+    dossierTitle?.trim() || formatDesignDossierTitle(unitTitle || '', unitNumber);
+  const cleanStudent = (studentName || 'Eleve').trim();
+  const recommendedFolderName = `${cleanStudent} / ${effectiveDossierName}`;
 
   const handleCopyFolderLabel = async () => {
     try {
@@ -111,7 +188,10 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
       setCopiedFolder(true);
       setTimeout(() => setCopiedFolder(false), 2200);
     } catch {
-      setNotice({ type: 'info', text: `Nom du dossier à créer sur Drive : ${recommendedFolderName}` });
+      setNotice({
+        type: 'info',
+        text: `Nom du dossier sur le Drive Admin : ${recommendedFolderName}`,
+      });
     }
   };
 
@@ -124,20 +204,23 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
     setNotice(null);
     const added: DesignStudentAttachment[] = [];
     const warnings: string[] = [];
+    let driveSyncedCount = 0;
 
     try {
       for (const file of files) {
         const isImg = file.type.startsWith('image/');
         const isVid = file.type.startsWith('video/');
 
-        if (!isImg && !isVid) {
-          warnings.push(`« ${file.name} » ignoré (formats acceptés : images et vidéos).`);
+        if (!isAllowedDesignFile(file)) {
+          warnings.push(
+            `« ${file.name} » ignoré (formats acceptés : images, vidéos, PDF, Word, PowerPoint, Excel, ZIP, SVG, 3D).`
+          );
           continue;
         }
 
-        if (isVid && file.size > MAX_INLINE_VIDEO_BYTES) {
+        if (!isImg && file.size > MAX_INLINE_FILE_BYTES) {
           warnings.push(
-            `« ${file.name} » (${formatFileSize(file.size)}) dépasse 8 Mo : déposez cette vidéo directement dans le dossier Google Drive ci-dessus puis collez son lien ici.`
+            `« ${file.name} » (${formatFileSize(file.size)}) dépasse 8 Mo : déposez ce fichier directement dans le dossier Google Drive ci-dessus puis collez son lien ici.`
           );
           continue;
         }
@@ -146,63 +229,168 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
           ? await compressImageToDataUrl(file)
           : await readFileAsDataUrl(file);
 
+        const syncResult = await syncDesignFileToAdminDrive({
+          studentName: cleanStudent,
+          dossierName: effectiveDossierName,
+          folderPath: recommendedFolderName,
+          fileName: file.name,
+          mimeType: file.type || 'application/octet-stream',
+          dataUrl,
+        });
+
+        if (syncResult.synced) {
+          driveSyncedCount += 1;
+        }
+
         added.push({
           id: `des_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           name: file.name,
-          fileType: isImg ? 'image' : 'video',
-          mimeType: file.type,
+          fileType: isImg ? 'image' : isVid ? 'video' : 'document',
+          mimeType: file.type || 'application/octet-stream',
           dataUrl,
           sizeBytes: file.size,
-          driveFolderLabel: recommendedFolderName,
+          driveFolderLabel: syncResult.folderPath || recommendedFolderName,
+          driveSyncStatus: syncResult.synced ? 'synced' : 'saved_server',
+          driveFileUrl: syncResult.driveFileUrl,
           uploadedAt: new Date().toISOString(),
         });
       }
 
       if (added.length > 0) {
         onChange([...attachments, ...added]);
+        const syncMsg =
+          driveSyncedCount > 0
+            ? `${driveSyncedCount} fichier(s) transféré(s) automatiquement dans le Drive de l'administrateur sous « ${recommendedFolderName} ».`
+            : `${added.length} travail(aux) importé(s) et classé(s) sous « ${recommendedFolderName} » (synchronisés dans votre dossier de conception).`;
         setNotice({
           type: warnings.length > 0 ? 'error' : 'info',
-          text:
-            warnings.length > 0
-              ? `${added.length} fichier(s) importé(s). ${warnings.join(' ')}`
-              : `${added.length} travail(aux) importé(s) et enregistré(s) dans votre copie Design.`,
+          text: warnings.length > 0 ? `${syncMsg} ${warnings.join(' ')}` : syncMsg,
         });
       } else if (warnings.length > 0) {
         setNotice({ type: 'error', text: warnings.join(' ') });
       }
     } catch (err: any) {
-      setNotice({ type: 'error', text: err?.message || "Erreur lors de l'importation du fichier." });
+      setNotice({
+        type: 'error',
+        text: err?.message || "Erreur lors de l'importation du fichier.",
+      });
     } finally {
       setIsImporting(false);
     }
   };
 
-  const handleAddDriveLink = () => {
+  const handleAddDriveLink = async () => {
     const cleanUrl = linkUrl.trim();
     if (!cleanUrl || !onChange) return;
     if (!/^https?:\/\//i.test(cleanUrl)) {
-      setNotice({ type: 'error', text: 'Veuillez coller un lien valide commençant par https://...' });
+      setNotice({
+        type: 'error',
+        text: 'Veuillez coller un lien valide commençant par https://...',
+      });
       return;
     }
 
+    const fileName =
+      linkTitle.trim() ||
+      (cleanUrl.includes('drive.google.com')
+        ? 'Travail Google Drive (Document / Média)'
+        : 'Lien vers mon travail Design');
+
+    const syncResult = await syncDesignFileToAdminDrive({
+      studentName: cleanStudent,
+      dossierName: effectiveDossierName,
+      folderPath: recommendedFolderName,
+      fileName,
+      url: cleanUrl,
+    });
+
     const newItem: DesignStudentAttachment = {
       id: `des_link_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      name: linkTitle.trim() || (cleanUrl.includes('drive.google.com') ? 'Travail Google Drive (Image / Vidéo)' : 'Lien vers mon travail Design'),
+      name: fileName,
       fileType: 'drive_link',
       url: cleanUrl,
-      driveFolderLabel: recommendedFolderName,
+      driveFolderLabel: syncResult.folderPath || recommendedFolderName,
+      driveSyncStatus: syncResult.synced ? 'synced' : 'saved_server',
+      driveFileUrl: syncResult.driveFileUrl || cleanUrl,
       uploadedAt: new Date().toISOString(),
     };
 
     onChange([...attachments, newItem]);
     setLinkUrl('');
     setLinkTitle('');
-    setNotice({ type: 'info', text: 'Lien ajouté et sauvegardé dans votre copie Design.' });
+    setNotice({
+      type: 'info',
+      text: syncResult.synced
+        ? `Lien enregistré et indexé sur le Drive de l'administrateur sous « ${recommendedFolderName} ».`
+        : `Lien ajouté et classé sous « ${recommendedFolderName} ».`,
+    });
   };
 
   const handleRemove = (id: string) => {
     if (!onChange) return;
     onChange(attachments.filter(item => item.id !== id));
+  };
+
+  const handleDownloadStructuredZip = async () => {
+    if (attachments.length === 0) return;
+    setIsExportingZip(true);
+    setNotice(null);
+    try {
+      const zip = new JSZip();
+      const studentFolder = sanitizePathSegment(cleanStudent, 'Eleve');
+      const dossierFolder = sanitizePathSegment(effectiveDossierName, 'Dossier_de_conception');
+      const rootDir = zip.folder(`${studentFolder}/${dossierFolder}`);
+
+      if (!rootDir) {
+        throw new Error("Impossible d'initialiser l'archive ZIP.");
+      }
+
+      const externalLinks: string[] = [];
+      const usedNames = new Set<string>();
+
+      for (const item of attachments) {
+        if (item.dataUrl) {
+          let safeName = sanitizePathSegment(item.name, `fichier_${item.id}`);
+          if (usedNames.has(safeName)) {
+            const dotIdx = safeName.lastIndexOf('.');
+            const base = dotIdx > 0 ? safeName.slice(0, dotIdx) : safeName;
+            const ext = dotIdx > 0 ? safeName.slice(dotIdx) : '';
+            safeName = `${base}_${item.id.slice(-4)}${ext}`;
+          }
+          usedNames.add(safeName);
+          rootDir.file(safeName, dataUrlToBase64(item.dataUrl), { base64: true });
+        } else if (item.url) {
+          externalLinks.push(`- ${item.name} : ${item.url}`);
+        }
+      }
+
+      const summaryLines = [
+        `Dossier de conception : ${effectiveDossierName}`,
+        `Élève : ${cleanStudent}`,
+        `Classement Google Drive Admin : ${recommendedFolderName}`,
+        `Dossier Drive cible : ${DESIGN_DRIVE_FOLDER_URL}`,
+        `Nombre total de pièces : ${attachments.length}`,
+        '',
+        ...(externalLinks.length > 0
+          ? ['Liens externes / Google Drive joints :', ...externalLinks]
+          : ['Tous les fichiers importés sont inclus dans ce dossier.']),
+      ];
+      rootDir.file('RESUME_DOSSIER_CONCEPTION.txt', summaryLines.join('\n'));
+
+      const blob = await zip.generateAsync({ type: 'blob' });
+      saveAs(blob, `${studentFolder}__${dossierFolder}.zip`);
+      setNotice({
+        type: 'info',
+        text: `Archive ZIP téléchargée avec l'arborescence « ${studentFolder}/${dossierFolder}/ » prête à déposer dans le Drive Admin.`,
+      });
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text: err?.message || "Erreur lors de la création de l'archive ZIP.",
+      });
+    } finally {
+      setIsExportingZip(false);
+    }
   };
 
   return (
@@ -213,33 +401,46 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
             <FolderOpen size={18} className="text-teal-700 flex-shrink-0" />
             <span>
               {readOnly
-                ? `📁 Travaux Design importés par ${studentName || "l'élève"} (${attachments.length})`
-                : '📁 Importer mes travaux Design (Images, Vidéos & Dossier Google Drive)'}
+                ? `📁 Travaux importés dans le Dossier de conception — ${cleanStudent} (${attachments.length})`
+                : '📁 Importer mes travaux enregistrés sur mon ordinateur (Images, Vidéos, PDF, Word, PPT...)'}
             </span>
           </h3>
           <p className="text-xs text-teal-900/80 mt-0.5">
             {readOnly
-              ? `Dossier de classement recommandé sur Google Drive : ${recommendedFolderName}`
-              : 'Importez vos photos, prototypes, maquettes ou vidéos dans votre copie, ou déposez-les dans le dossier Google Drive de la classe sous votre nom et votre unité.'}
+              ? `Classement automatique sur le Drive Admin : ${recommendedFolderName}`
+              : 'Importez tout travail déjà réalisé sur votre ordinateur : vos fichiers sont sauvegardés automatiquement et classés sur le Drive de l’administrateur sous votre nom et le nom du dossier de conception.'}
           </p>
         </div>
 
-        <a
-          href={DESIGN_DRIVE_FOLDER_URL}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-xs transition whitespace-nowrap"
-        >
-          <ExternalLink size={14} />
-          <span>Ouvrir le Dossier Drive Design</span>
-        </a>
+        <div className="flex flex-wrap items-center gap-2">
+          {readOnly && attachments.length > 0 && (
+            <button
+              type="button"
+              onClick={handleDownloadStructuredZip}
+              disabled={isExportingZip}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-indigo-700 hover:bg-indigo-800 text-white rounded-xl text-xs font-black shadow-xs transition whitespace-nowrap disabled:opacity-50"
+            >
+              {isExportingZip ? <Loader2 size={14} className="animate-spin" /> : <FolderArchive size={14} />}
+              <span>{isExportingZip ? 'Création ZIP...' : 'Télécharger Dossier ZIP (Drive)'}</span>
+            </button>
+          )}
+          <a
+            href={DESIGN_DRIVE_FOLDER_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-xs transition whitespace-nowrap"
+          >
+            <ExternalLink size={14} />
+            <span>Ouvrir le Drive Admin Design</span>
+          </a>
+        </div>
       </div>
 
-      {/* Bandeau de nommage exact (Nom de l'élève + Unité) */}
+      {/* Bandeau de nommage exact (Nom de l'élève / Nom du Dossier de conception) */}
       <div className="bg-white/90 border border-teal-200 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
         <div className="min-w-0">
           <span className="text-[10px] font-black uppercase tracking-wide text-teal-700 block">
-            Classement Google Drive (sous votre nom et votre unité) :
+            Classement automatique sur le Drive Admin (Nom de l’élève / Dossier de conception) :
           </span>
           <span className="font-mono font-bold text-slate-900 break-all">{recommendedFolderName}</span>
         </div>
@@ -250,7 +451,7 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 hover:bg-teal-100 border border-teal-300 text-teal-900 rounded-xl font-bold text-[11px] transition flex-shrink-0"
           >
             {copiedFolder ? <Check size={13} className="text-emerald-600" /> : <Copy size={13} />}
-            <span>{copiedFolder ? 'Nom copié !' : 'Copier le nom du dossier'}</span>
+            <span>{copiedFolder ? 'Chemin copié !' : 'Copier le chemin Drive'}</span>
           </button>
         )}
       </div>
@@ -258,21 +459,21 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
       {/* Contrôles d'import (uniquement en mode élève actif) */}
       {!readOnly && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Option 1 : Importer des images ou vidéos depuis l'appareil */}
+          {/* Option 1 : Importer des travaux depuis l'ordinateur */}
           <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-2.5">
             <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
               <Upload size={14} className="text-teal-700" />
-              <span>1. Importer des images ou vidéos depuis cet appareil</span>
+              <span>1. Importer un travail depuis mon ordinateur</span>
             </div>
             <p className="text-[11px] text-slate-600 leading-relaxed">
-              Sélectionnez une ou plusieurs photos (croquis, maquettes, captures) ou courtes vidéos (≤ 8 Mo). Vos fichiers sont sauvegardés automatiquement pour reprise ultérieure.
+              Images, croquis scannés, vidéos, PDF, documents Word, présentations PowerPoint, tableurs, fichiers 3D/SVG ou archives ZIP (≤ 8 Mo). Sauvegarde et classement automatiques sous votre nom et le dossier de conception.
             </p>
             <label className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-teal-600 to-cyan-600 hover:from-teal-700 hover:to-cyan-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs transition">
               {isImporting ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              <span>{isImporting ? 'Importation en cours...' : 'Choisir des images / vidéos'}</span>
+              <span>{isImporting ? 'Importation & classement...' : 'Importer depuis mon ordinateur'}</span>
               <input
                 type="file"
-                accept="image/*,video/*"
+                accept="image/*,video/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.txt,.csv,.zip,.svg,.stl,.obj,.dxf"
                 multiple
                 disabled={isImporting}
                 onChange={handleFilesSelected}
@@ -281,11 +482,11 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
             </label>
           </div>
 
-          {/* Option 2 : Coller un lien Google Drive (notamment pour les vidéos lourdes) */}
+          {/* Option 2 : Coller un lien Google Drive (fichiers volumineux / vidéos lourdes) */}
           <div className="bg-white border border-indigo-200 rounded-2xl p-4 space-y-2.5">
             <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
               <LinkIcon size={14} className="text-indigo-700" />
-              <span>2. Joindre un lien Google Drive (vidéos volumineuses ou dossier)</span>
+              <span>2. Joindre un lien Google Drive (vidéos ou fichiers &gt; 8 Mo)</span>
             </div>
             <div className="space-y-2">
               <input
@@ -338,6 +539,7 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
             const imgSrc =
               item.dataUrl ||
               (item.url && item.fileType === 'image' ? convertGoogleDriveUrl(item.url) : undefined);
+            const openUrl = item.driveFileUrl || item.url;
 
             return (
               <div
@@ -347,23 +549,39 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <span
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
-                          item.fileType === 'image'
-                            ? 'bg-teal-100 text-teal-800'
-                            : item.fileType === 'video'
-                            ? 'bg-purple-100 text-purple-800'
-                            : 'bg-blue-100 text-blue-800'
-                        }`}
-                      >
-                        {item.fileType === 'image' ? (
-                          <><ImageIcon size={11} /> Image</>
-                        ) : item.fileType === 'video' ? (
-                          <><Film size={11} /> Vidéo</>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-black uppercase ${
+                            item.fileType === 'image'
+                              ? 'bg-teal-100 text-teal-800'
+                              : item.fileType === 'video'
+                              ? 'bg-purple-100 text-purple-800'
+                              : item.fileType === 'document'
+                              ? 'bg-amber-100 text-amber-900'
+                              : 'bg-blue-100 text-blue-800'
+                          }`}
+                        >
+                          {item.fileType === 'image' ? (
+                            <><ImageIcon size={11} /> Image</>
+                          ) : item.fileType === 'video' ? (
+                            <><Film size={11} /> Vidéo</>
+                          ) : item.fileType === 'document' ? (
+                            <><FileText size={11} /> Document</>
+                          ) : (
+                            <><LinkIcon size={11} /> Lien Drive</>
+                          )}
+                        </span>
+
+                        {item.driveSyncStatus === 'synced' ? (
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-black bg-emerald-100 text-emerald-800">
+                            <CloudCheck size={10} /> Drive Admin
+                          </span>
                         ) : (
-                          <><LinkIcon size={11} /> Lien Drive</>
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md text-[9px] font-bold bg-slate-100 text-slate-600">
+                            <HardDrive size={10} /> Enregistré
+                          </span>
                         )}
-                      </span>
+                      </div>
                       <p className="text-xs font-bold text-slate-900 mt-1 break-words">{item.name}</p>
                       {item.sizeBytes ? (
                         <p className="text-[10px] text-slate-400">{formatFileSize(item.sizeBytes)}</p>
@@ -381,7 +599,7 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
                     )}
                   </div>
 
-                  {/* Prévisualisation média */}
+                  {/* Prévisualisation média / document */}
                   {item.fileType === 'image' && imgSrc && (
                     <img
                       src={imgSrc}
@@ -396,6 +614,18 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
                       src={item.dataUrl || item.url}
                       className="w-full h-40 rounded-xl bg-black border border-slate-200"
                     />
+                  )}
+
+                  {item.fileType === 'document' && (
+                    <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-xl flex items-center gap-2.5 text-amber-950">
+                      <FileText size={22} className="text-amber-600 flex-shrink-0" />
+                      <div className="min-w-0 text-[11px]">
+                        <p className="font-bold truncate">{item.name}</p>
+                        <p className="text-[10px] text-amber-800/80 truncate">
+                          {item.driveFolderLabel || recommendedFolderName}
+                        </p>
+                      </div>
+                    </div>
                   )}
 
                   {item.fileType === 'drive_link' && item.url && (
@@ -415,17 +645,29 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
                   )}
                 </div>
 
-                {item.url && (
-                  <a
-                    href={item.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-blue-50 text-blue-800 rounded-lg text-[11px] font-bold transition"
-                  >
-                    <ExternalLink size={12} />
-                    <span>Ouvrir le lien</span>
-                  </a>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {item.dataUrl && (
+                    <a
+                      href={item.dataUrl}
+                      download={item.name}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200 rounded-lg text-[11px] font-bold transition"
+                    >
+                      <Download size={12} />
+                      <span>Télécharger</span>
+                    </a>
+                  )}
+                  {openUrl && (
+                    <a
+                      href={openUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 bg-slate-100 hover:bg-blue-50 text-blue-800 rounded-lg text-[11px] font-bold transition"
+                    >
+                      <ExternalLink size={12} />
+                      <span>Ouvrir Drive</span>
+                    </a>
+                  )}
+                </div>
               </div>
             );
           })}
@@ -433,8 +675,8 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
       ) : (
         <div className="text-center py-4 bg-white/70 rounded-2xl border border-dashed border-teal-300 text-xs text-slate-500">
           {readOnly
-            ? "Aucun fichier ou lien Design n'a été joint à cette copie."
-            : 'Aucun travail importé pour le moment. Vous pouvez ajouter vos photos, vidéos ou liens Google Drive ci-dessus.'}
+            ? "Aucun fichier ou lien Design n'a été joint à ce dossier de conception."
+            : 'Aucun travail importé pour le moment. Vous pouvez importer vos fichiers depuis votre ordinateur ou joindre un lien Google Drive ci-dessus.'}
         </div>
       )}
     </div>

@@ -26,7 +26,11 @@ import {
   isMuseumPlaceholderSvg,
 } from '../services/artworkService';
 import { extractGoogleDriveId } from '../services/studentRosterService';
-import { normalizeEvaluationForCleanDisplay } from '../services/onlineEvaluationService';
+import {
+  normalizeEvaluationForCleanDisplay,
+  isDesignSubject,
+  getEvaluationDisplayTypeLabel,
+} from '../services/onlineEvaluationService';
 import { getCriteriaSync, getStandardIBCriterion } from '../services/ibCriteriaService';
 import {
   generateDiagramOrMapWithGeminiAI,
@@ -41,6 +45,10 @@ import {
   getNormalizedLegendPrompts,
   parseLegendAnswerMap,
   serializeLegendAnswerMap,
+  getNormalizedWordBank,
+  countFillBlanksSlots,
+  parseFillBlanksAnswerMap,
+  serializeFillBlanksAnswerMap,
   adaptExerciseFormatAndDifficultyWithAI,
   EXERCISE_DIFFICULTY_META,
   ExerciseQuestionNature,
@@ -414,7 +422,7 @@ const StudentViewLayoutEditorModal: React.FC<StudentViewLayoutEditorModalProps> 
 
   const handleAddQuickExercise = (
     critIdx: number,
-    questionFormat: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' = 'subquestions'
+    questionFormat: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' | 'fill_blanks' | 'drawing' = 'subquestions'
   ) => {
     const crit = draftEval.assessments[critIdx];
     if (!crit) return;
@@ -425,9 +433,18 @@ const StudentViewLayoutEditorModal: React.FC<StudentViewLayoutEditorModalProps> 
 
     const newEx: AssessmentExercise = {
       title: isEn ? `Task ${nextIdx}: Criterion ${crit.criterion} Exercise` : `Tâche ${nextIdx} : Exercice d'application`,
-      content: isEn
-        ? '<strong>Context:</strong> Read the problem statement carefully.<br/><strong>Instructions:</strong> Answer each question below showing all your steps.'
-        : '<strong>Mise en situation :</strong> Dans le cadre de cette unité, mobilisez les notions étudiées en cours.<br/><strong>Consigne :</strong> Répondez aux questions suivantes en détaillant chaque étape de votre raisonnement.',
+      content:
+        questionFormat === 'fill_blanks'
+          ? isEn
+            ? '<p>Complete the blanks using the given words: 1) ___ · 2) ___ · 3) ___.</p>'
+            : '<p>Complétez les espaces vides à l’aide des mots donnés : 1) ___ · 2) ___ · 3) ___.</p>'
+          : questionFormat === 'drawing'
+          ? isEn
+            ? '<p><strong>Design Sketch:</strong> Draw your concept clearly with annotations, materials and key dimensions.</p>'
+            : '<p><strong>Croquis de conception :</strong> Dessinez votre proposition en annotant les dimensions, les matériaux et le fonctionnement.</p>'
+          : isEn
+          ? '<strong>Context:</strong> Read the problem statement carefully.<br/><strong>Instructions:</strong> Answer each question below showing all your steps.'
+          : '<strong>Mise en situation :</strong> Dans le cadre de cette unité, mobilisez les notions étudiées en cours.<br/><strong>Consigne :</strong> Répondez aux questions suivantes en détaillant chaque étape de votre raisonnement.',
       criterionReference: `Critère ${crit.criterion} : ${roman}.`,
       strandIndex: roman,
       strandText: defaultStrand,
@@ -443,6 +460,16 @@ const StudentViewLayoutEditorModal: React.FC<StudentViewLayoutEditorModalProps> 
         ? {
             options: ['Vrai', 'Faux'],
             correctAnswer: 'Vrai',
+          }
+        : {}),
+      ...(questionFormat === 'fill_blanks'
+        ? {
+            wordBank: isEn ? ['concept', 'function', 'prototype'] : ['besoin', 'prototype', 'critère'],
+          }
+        : {}),
+      ...(questionFormat === 'drawing'
+        ? {
+            workspaceNeeded: true,
           }
         : {}),
       ...(questionFormat === 'subquestions'
@@ -775,6 +802,7 @@ Réponds en JSON strict avec ce format :
     strandText: string;
     type: ExerciseQuestionNature;
     options?: string[];
+    wordBank?: string[];
     legendPrompts?: string[];
     correctAnswer?: string;
     answer?: string;
@@ -789,6 +817,7 @@ Réponds en JSON strict avec ce format :
             strandText: sq.strandText || activeOfficialStrands.find(s => s.roman === sq.strandIndex)?.text || '',
             type: (sq.type || 'open') as ExerciseQuestionNature,
             options: sq.options,
+            wordBank: sq.wordBank,
             legendPrompts: sq.legendPrompts,
             correctAnswer: sq.correctAnswer,
             answer: sq.answer,
@@ -803,6 +832,7 @@ Réponds en JSON strict avec ce format :
               strandText: activeEx.strandText || activeOfficialStrands[0]?.text || '',
               type: (activeEx.type || 'open') as ExerciseQuestionNature,
               options: activeEx.options,
+              wordBank: activeEx.wordBank,
               legendPrompts: activeEx.legendPrompts,
               correctAnswer: activeEx.correctAnswer,
               answer: activeEx.answer,
@@ -1415,8 +1445,12 @@ Réponds en JSON strict avec ce format :
                           initialStrand: activeEx.strandIndex || 'i',
                           initialType: activeEx.subQuestions?.length
                             ? 'subquestions'
-                            : activeEx.type === 'labeling'
+                            : activeEx.type === 'fill_blanks'
                             ? 'fill_in_blanks'
+                            : activeEx.type === 'labeling'
+                            ? 'labeling'
+                            : activeEx.type === 'drawing'
+                            ? 'drawing'
                             : (activeEx.type || 'open'),
                         })
                       }
@@ -2247,6 +2281,10 @@ Réponds en JSON strict avec ce format :
                                           updates.correctAnswer = activeEx.correctAnswer || (isEnSub ? 'True' : 'Vrai');
                                         } else if (val === 'labeling') {
                                           updates.legendPrompts = getNormalizedLegendPrompts(activeEx, isEnSub);
+                                        } else if (val === 'fill_blanks') {
+                                          updates.wordBank = getNormalizedWordBank(activeEx.wordBank, activeEx.content);
+                                        } else if (val === 'drawing') {
+                                          updates.workspaceNeeded = true;
                                         }
                                         handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
                                       } else {
@@ -2259,6 +2297,8 @@ Réponds en JSON strict avec ce format :
                                           updates.correctAnswer = qItem.correctAnswer || (isEnSub ? 'True' : 'Vrai');
                                         } else if (val === 'labeling') {
                                           updates.legendPrompts = getNormalizedLegendPrompts(qItem, isEnSub);
+                                        } else if (val === 'fill_blanks') {
+                                          updates.wordBank = getNormalizedWordBank(qItem.wordBank || activeEx.wordBank, qItem.content);
                                         }
                                         handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, updates);
                                       }
@@ -2268,6 +2308,8 @@ Réponds en JSON strict avec ce format :
                                     <option value="open">📝 Rédaction libre / Calcul</option>
                                     <option value="multiple_choice">☑️ QCM (4 choix multiples)</option>
                                     <option value="true_false">⚖️ Vrai / Faux</option>
+                                    <option value="fill_blanks">🔤 Compléter les vides (mots donnés)</option>
+                                    <option value="drawing">✏️ Dessin / Croquis de conception</option>
                                     <option value="labeling">🏷️ Légender un schéma (zones d'écriture)</option>
                                   </select>
                                 </div>
@@ -2425,6 +2467,73 @@ Réponds en JSON strict avec ce format :
                                   </div>
                                 );
                               })()}
+
+                              {/* Banque de mots donnés si format Compléter les vides */}
+                              {qItem.type === 'fill_blanks' && (() => {
+                                const bank = getNormalizedWordBank(
+                                  qItem.isVirtualMain ? activeEx.wordBank : qItem.wordBank,
+                                  qItem.isVirtualMain ? activeEx.content : qItem.content
+                                );
+                                return (
+                                  <div className="space-y-2 bg-cyan-50/70 p-3 rounded-xl border border-cyan-200">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-cyan-950">
+                                        🔤 Banque de mots donnés ({bank.length}) — séparez ou modifiez chaque mot :
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextBank = [...bank, `mot ${bank.length + 1}`];
+                                          if (qItem.isVirtualMain) {
+                                            handleUpdateExerciseField(safeCritIdx, safeExIdx, { wordBank: nextBank });
+                                          } else {
+                                            handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { wordBank: nextBank });
+                                          }
+                                        }}
+                                        className="text-[11px] font-black text-cyan-800 hover:text-cyan-950 bg-white px-2 py-0.5 rounded-lg border border-cyan-200"
+                                      >
+                                        + Ajouter un mot
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                                      {bank.map((w, wIdx) => (
+                                        <div key={wIdx} className="flex items-center gap-1 bg-white border border-cyan-200 rounded-lg px-2 py-1">
+                                          <input
+                                            type="text"
+                                            value={w}
+                                            onChange={e => {
+                                              const nextBank = [...bank];
+                                              nextBank[wIdx] = e.target.value;
+                                              if (qItem.isVirtualMain) {
+                                                handleUpdateExerciseField(safeCritIdx, safeExIdx, { wordBank: nextBank });
+                                              } else {
+                                                handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { wordBank: nextBank });
+                                              }
+                                            }}
+                                            className="flex-1 bg-transparent text-xs font-bold text-slate-800 outline-none min-w-0"
+                                          />
+                                          {bank.length > 2 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const nextBank = bank.filter((_, i) => i !== wIdx);
+                                                if (qItem.isVirtualMain) {
+                                                  handleUpdateExerciseField(safeCritIdx, safeExIdx, { wordBank: nextBank });
+                                                } else {
+                                                  handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { wordBank: nextBank });
+                                                }
+                                              }}
+                                              className="text-slate-400 hover:text-rose-600 text-xs font-bold"
+                                            >
+                                              ✕
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>
@@ -2432,15 +2541,24 @@ Réponds en JSON strict avec ce format :
                     })}
                   </div>
 
-                  {/* Boutons d'ajout en bas de la carte d'exercice (Exactement comme l'image de référence) */}
-                  <div className="pt-2 flex items-center justify-center gap-3 flex-wrap">
+                  {/* Boutons d'ajout en bas de la carte d'exercice */}
+                  <div className="pt-2 flex items-center justify-center gap-2.5 flex-wrap">
                     <button
                       type="button"
                       onClick={() => handleAddQuickExercise(safeCritIdx, 'open')}
                       className="px-4 py-2.5 rounded-xl border-2 border-purple-300 bg-white hover:bg-purple-50 text-purple-800 font-black text-xs flex items-center gap-1.5 shadow-2xs transition"
                     >
                       <Plus size={14} />
-                      <span>Ajouter une question</span>
+                      <span>Ajouter un exercice</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleAddQuickExercise(safeCritIdx, 'subquestions')}
+                      className="px-4 py-2.5 rounded-xl border-2 border-teal-300 bg-teal-50/70 hover:bg-teal-100 text-teal-900 font-black text-xs flex items-center gap-1.5 shadow-2xs transition"
+                    >
+                      <Plus size={14} />
+                      <span>Ajouter un exercice avec sous-questions</span>
                     </button>
 
                     <button
@@ -2449,7 +2567,7 @@ Réponds en JSON strict avec ce format :
                       className="px-4 py-2.5 rounded-xl border-2 border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 font-black text-xs flex items-center gap-1.5 shadow-2xs transition"
                     >
                       <Plus size={14} />
-                      <span>Ajouter une sous-question</span>
+                      <span>Ajouter une sous-question ici</span>
                     </button>
                   </div>
                 </div>
@@ -2499,6 +2617,8 @@ Réponds en JSON strict avec ce format :
                         { id: 'open', label: '📝 Rédaction' },
                         { id: 'multiple_choice', label: '☑️ QCM (4 choix)' },
                         { id: 'true_false', label: '⚖️ Vrai / Faux' },
+                        { id: 'fill_blanks', label: '🔤 Mots à compléter' },
+                        { id: 'drawing', label: '✏️ Dessin / Croquis' },
                         { id: 'labeling', label: '🏷️ Légendes' },
                       ] as { id: ExerciseQuestionNature; label: string }[]
                     ).map(item => {
@@ -2525,6 +2645,14 @@ Réponds en JSON strict avec ce format :
                               updates.legendPrompts = getNormalizedLegendPrompts(activeEx, isEnSub);
                               updates.subQuestions = undefined;
                               setEditingSubIdx(0);
+                            } else if (item.id === 'fill_blanks') {
+                              updates.wordBank = getNormalizedWordBank(activeEx.wordBank, activeEx.content);
+                              updates.subQuestions = undefined;
+                              setEditingSubIdx(0);
+                            } else if (item.id === 'drawing') {
+                              updates.workspaceNeeded = true;
+                              updates.subQuestions = undefined;
+                              setEditingSubIdx(0);
                             }
                             handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
                           }}
@@ -2539,6 +2667,37 @@ Réponds en JSON strict avec ce format :
                       );
                     })}
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeEx.interactiveModule?.type === 'table') {
+                        handleUpdateExerciseField(safeCritIdx, safeExIdx, { interactiveModule: undefined });
+                      } else {
+                        handleUpdateExerciseField(safeCritIdx, safeExIdx, {
+                          interactiveModule: {
+                            type: 'table',
+                            title: 'Tableau à compléter',
+                            instructions: 'Complétez chaque cellule du tableau selon la consigne.',
+                            tableHeaders: ['Élément / Critère', 'Analyse / Valeur', 'Justification'],
+                            tableRows: [
+                              ['Point 1', '', ''],
+                              ['Point 2', '', ''],
+                              ['Point 3', '', ''],
+                            ],
+                          },
+                        });
+                      }
+                    }}
+                    className={`w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-black transition ${
+                      activeEx.interactiveModule?.type === 'table'
+                        ? 'bg-teal-600 text-white border-teal-700'
+                        : 'bg-white text-teal-900 border-teal-300 hover:bg-teal-50'
+                    }`}
+                  >
+                    {activeEx.interactiveModule?.type === 'table'
+                      ? '✓ Tableau à remplir activé (cliquer pour retirer)'
+                      : '📊 + Joindre un tableau à remplir'}
+                  </button>
                 </div>
 
                 {/* 1C. DEGRÉ DE DIFFICULTÉ (CONSERVE TOUJOURS LES ASPECTS ET SOUS-ASPECTS) */}
@@ -2594,11 +2753,24 @@ Réponds en JSON strict avec ce format :
                           criterion: activeCrit.criterion,
                           criterionName: activeCrit.criterionName,
                           strands: activeCrit.strands || [],
+                          preserveSubQuestions: Boolean(activeEx.subQuestions && activeEx.subQuestions.length > 0),
                         });
                         handleUpdateExerciseField(safeCritIdx, safeExIdx, adapted);
                         setEditingSubIdx(0);
                         setAdaptAiNotice(
-                          `Exercice adapté (${targetType === 'multiple_choice' ? 'QCM 4 choix' : targetType === 'true_false' ? 'Vrai/Faux' : targetType === 'labeling' ? 'Légendes' : 'Rédaction'} · ${EXERCISE_DIFFICULTY_META[targetDifficulty].label}) — aspects conservés !`
+                          `Exercice adapté (${
+                            targetType === 'multiple_choice'
+                              ? 'QCM 4 choix'
+                              : targetType === 'true_false'
+                              ? 'Vrai/Faux'
+                              : targetType === 'labeling'
+                              ? 'Légendes'
+                              : targetType === 'fill_blanks'
+                              ? 'Mots à compléter'
+                              : targetType === 'drawing'
+                              ? 'Dessin / Croquis'
+                              : 'Rédaction'
+                          } · ${EXERCISE_DIFFICULTY_META[targetDifficulty].label}) — aspects & sous-questions conservés !`
                         );
                         setTimeout(() => setAdaptAiNotice(null), 4000);
                       } finally {
@@ -3111,6 +3283,10 @@ Réponds en JSON strict avec ce format :
                                           ? '⚖️ Vrai/Faux'
                                           : subType === 'labeling'
                                           ? '🏷️ Légendes'
+                                          : subType === 'fill_blanks'
+                                          ? '🔤 Mots à compléter'
+                                          : subType === 'drawing'
+                                          ? '✏️ Dessin / Croquis'
                                           : '📝 Rédaction'}
                                       </span>
                                     </div>
@@ -3204,6 +3380,46 @@ Réponds en JSON strict avec ce format :
                                         </div>
                                       );
                                     })()}
+
+                                    {/* Aperçu Compléter les vides (sous-question) */}
+                                    {subType === 'fill_blanks' && (() => {
+                                      const bank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
+                                      const slotCount = countFillBlanksSlots(sub.content, bank.length);
+                                      const blankMap = parseFillBlanksAnswerMap(subAnswer, slotCount);
+                                      return (
+                                        <div className="bg-cyan-50/70 border border-cyan-200 rounded-xl p-3 space-y-2">
+                                          <div className="flex flex-wrap gap-1.5">
+                                            {bank.map((w, wIdx) => (
+                                              <span key={wIdx} className="px-2 py-0.5 bg-white border border-cyan-300 text-cyan-950 rounded-md text-[11px] font-black">
+                                                {w}
+                                              </span>
+                                            ))}
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                            {Array.from({ length: slotCount }, (_, bIdx) => (
+                                              <input
+                                                key={bIdx}
+                                                type="text"
+                                                value={blankMap[bIdx] || ''}
+                                                onChange={e => {
+                                                  const nextMap = { ...blankMap, [bIdx]: e.target.value };
+                                                  setTestAnswers(prev => ({ ...prev, [subKey]: serializeFillBlanksAnswerMap(nextMap, slotCount) }));
+                                                }}
+                                                placeholder={`Vide ${bIdx + 1}...`}
+                                                className="px-2.5 py-1.5 bg-white border border-cyan-200 rounded-lg text-xs outline-none"
+                                              />
+                                            ))}
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
+
+                                    {/* Aperçu Dessin / Croquis (sous-question) */}
+                                    {subType === 'drawing' && (
+                                      <div className="bg-teal-50/70 border-2 border-dashed border-teal-300 rounded-xl p-4 text-center text-xs font-bold text-teal-900">
+                                        ✏️ Atelier interactif de dessin / croquis de conception affiché ici pour l’élève
+                                      </div>
+                                    )}
 
                                     {/* Aperçu Rédaction */}
                                     {subType === 'open' && (
@@ -3345,6 +3561,54 @@ Réponds en JSON strict avec ce format :
                                     </div>
                                   );
                                 })()}
+
+                                {/* Aperçu Compléter les vides */}
+                                {exType === 'fill_blanks' && (() => {
+                                  const bank = getNormalizedWordBank(ex.wordBank, ex.content);
+                                  const slotCount = countFillBlanksSlots(ex.content, bank.length);
+                                  const blankMap = parseFillBlanksAnswerMap(currentVal, slotCount);
+                                  return (
+                                    <div className="bg-cyan-50/70 border-2 border-cyan-200 rounded-2xl p-4 space-y-2.5">
+                                      <div className="text-xs font-black text-cyan-950 uppercase">
+                                        🔤 Banque de mots donnés :
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {bank.map((w, wIdx) => (
+                                          <span key={wIdx} className="px-2.5 py-1 bg-white border border-cyan-300 text-cyan-950 rounded-lg text-xs font-black">
+                                            {w}
+                                          </span>
+                                        ))}
+                                      </div>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                        {Array.from({ length: slotCount }, (_, bIdx) => (
+                                          <input
+                                            key={bIdx}
+                                            type="text"
+                                            value={blankMap[bIdx] || ''}
+                                            onChange={e => {
+                                              const nextMap = { ...blankMap, [bIdx]: e.target.value };
+                                              setTestAnswers(prev => ({ ...prev, [editKey]: serializeFillBlanksAnswerMap(nextMap, slotCount) }));
+                                            }}
+                                            placeholder={`Mot pour le vide ${bIdx + 1}...`}
+                                            className="px-3 py-2 bg-white border border-cyan-200 rounded-xl text-xs font-semibold outline-none"
+                                          />
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+
+                                {/* Aperçu Dessin / Croquis de conception */}
+                                {exType === 'drawing' && (
+                                  <div className="bg-teal-50/70 border-2 border-dashed border-teal-300 rounded-2xl p-6 text-center space-y-1">
+                                    <div className="text-sm font-black text-teal-950">
+                                      ✏️ Atelier de Dessin / Croquis de conception
+                                    </div>
+                                    <p className="text-xs text-teal-800">
+                                      L’élève pourra dessiner son croquis sur la toile interactive et ajouter ses annotations.
+                                    </p>
+                                  </div>
+                                )}
 
                                 {/* Aperçu Rédaction */}
                                 {exType === 'open' && !showLegendBox && (
@@ -3507,6 +3771,11 @@ Réponds en JSON strict avec ce format :
           initialStrandIndex={aiModalTarget.initialStrand}
           initialQuestionType={aiModalTarget.initialType}
           targetQuestionIndex={aiModalTarget.exIdx}
+          existingExercise={
+            aiModalTarget.exIdx !== null
+              ? draftEval.assessments[aiModalTarget.critIdx]?.exercises?.[aiModalTarget.exIdx]
+              : undefined
+          }
           existingQuestionsCount={draftEval.assessments[aiModalTarget.critIdx].exercises?.length || 0}
           onAddQuestion={generatedEx => {
             const cIdx = aiModalTarget.critIdx;

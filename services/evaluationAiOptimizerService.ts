@@ -937,7 +937,11 @@ export function autoStructureExerciseAndInteractiveTypes(
   const subQRegex = /^(?:question\s*\d+\s*[:\.\-\)]|\d+[\)\.]|[a-d][\)\.])\s+(.+)/i;
 
   const isExplicitNonOpenType =
-    ex.type === 'multiple_choice' || ex.type === 'true_false' || ex.type === 'labeling';
+    ex.type === 'multiple_choice' ||
+    ex.type === 'true_false' ||
+    ex.type === 'labeling' ||
+    ex.type === 'fill_blanks' ||
+    ex.type === 'drawing';
 
   if ((!subQuestions || subQuestions.length === 0) && !isExplicitNonOpenType) {
     // Vérifier si l'énoncé contient au moins 2 sous-questions numérotées/lettrées (ex: 1) ... 2) ... ou a) ... b) ...)
@@ -1267,7 +1271,13 @@ export function sanitizeAndFormatLocalAssessments(
 // HELPERS PARTAGÉS : QCM 4 CHOIX, EXERCICES DE LÉGENDES, NATURE & DIFFICULTÉ
 // ═════════════════════════════════════════════════════════════════════════════
 
-export type ExerciseQuestionNature = 'open' | 'multiple_choice' | 'true_false' | 'labeling';
+export type ExerciseQuestionNature =
+  | 'open'
+  | 'multiple_choice'
+  | 'true_false'
+  | 'labeling'
+  | 'fill_blanks'
+  | 'drawing';
 export type ExerciseDifficultyLevel = 'facile' | 'moyen' | 'difficile';
 
 export const EXERCISE_DIFFICULTY_META: Record<
@@ -1338,6 +1348,85 @@ export function ensureFourQcmOptions(
 }
 
 /**
+ * Retourne la banque de mots donnée pour un exercice "Compléter les vides par des mots donnés".
+ */
+export function getNormalizedWordBank(
+  itemOrBank?: string[] | { wordBank?: string[]; options?: string[] } | null,
+  contentOrIsEn?: string | boolean
+): string[] {
+  const isEn = typeof contentOrIsEn === 'boolean' ? contentOrIsEn : false;
+  const rawList = Array.isArray(itemOrBank)
+    ? itemOrBank
+    : Array.isArray(itemOrBank?.wordBank)
+    ? itemOrBank.wordBank
+    : [];
+  if (rawList.length > 0) {
+    const cleaned = rawList.map(w => stripHtmlTags(String(w)).trim()).filter(Boolean);
+    if (cleaned.length > 0) return cleaned;
+  }
+  return isEn
+    ? ['concept', 'prototype', 'user', 'criterion']
+    : ['besoin', 'prototype', 'utilisateur', 'spécification'];
+}
+
+/**
+ * Compte le nombre de vides (___, [...], (1), etc.) dans un énoncé de texte à trous.
+ */
+export function countFillBlanksSlots(
+  contentOrItem?: string | { content?: string; wordBank?: string[] } | null,
+  fallbackCount?: number
+): number {
+  const rawContent = typeof contentOrItem === 'string' ? contentOrItem : contentOrItem?.content || '';
+  const itemBank = typeof contentOrItem === 'object' && contentOrItem ? contentOrItem.wordBank : undefined;
+  const plain = stripHtmlTags(rawContent);
+  const matches = plain.match(/_{3,}|\[\.{2,}\]|\[\s*\]|\(\s*\.{2,}\s*\)|\[\d+\]/g);
+  if (matches && matches.length > 0) {
+    return Math.min(12, matches.length);
+  }
+  if (typeof fallbackCount === 'number' && fallbackCount > 0) {
+    return Math.min(12, Math.max(2, fallbackCount));
+  }
+  if (Array.isArray(itemBank) && itemBank.length > 0) {
+    return Math.min(12, Math.max(2, itemBank.length));
+  }
+  return 4;
+}
+
+export function parseFillBlanksAnswerMap(rawAnswer: string, slotCount: number): Record<number, string> {
+  const result: Record<number, string> = {};
+  if (!rawAnswer || !rawAnswer.trim()) return result;
+  const lines = rawAnswer.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let matched = false;
+  lines.forEach(line => {
+    const m = line.match(/^(\d+)\s*[\.\)\:\-]\s*(.*)$/);
+    if (m) {
+      const idx = parseInt(m[1], 10) - 1;
+      if (idx >= 0 && idx < Math.max(slotCount, 12)) {
+        result[idx] = m[2].replace(/^Trou\s*\d+\s*:\s*/i, '').replace(/^Blank\s*\d+\s*:\s*/i, '').trim();
+        matched = true;
+      }
+    }
+  });
+  if (!matched) {
+    lines.forEach((l, i) => {
+      if (i < slotCount) result[i] = l;
+    });
+  }
+  return result;
+}
+
+export function serializeFillBlanksAnswerMap(map: Record<number, string>, slotCount: number, isEn = false): string {
+  const rows: string[] = [];
+  for (let i = 0; i < slotCount; i++) {
+    const val = (map[i] || '').trim();
+    if (val) {
+      rows.push(`${i + 1}. ${isEn ? 'Blank' : 'Trou'} ${i + 1} : ${val}`);
+    }
+  }
+  return rows.join('\n');
+}
+
+/**
  * Détecte si un exercice ou une sous-question demande à l'élève d'écrire des légendes
  * (soit explicitement via type === 'labeling', soit via legendPrompts, soit via l'intitulé/énoncé).
  */
@@ -1399,7 +1488,6 @@ export function parseLegendAnswerMap(rawAnswer: string, prompts: string[]): Reco
     if (m) {
       const idx = parseInt(m[1], 10) - 1;
       if (idx >= 0 && idx < Math.max(prompts.length, 12)) {
-        // Retirer un éventuel préfixe "Légende 1 :"
         const val = m[2].replace(/^[^:]{1,40}\s*:\s*/, (full) => {
           const p = (prompts[idx] || '').trim().toLowerCase();
           return p && full.toLowerCase().includes(p) ? '' : full;
@@ -1433,10 +1521,11 @@ export function serializeLegendAnswerMap(map: Record<number, string>, prompts: s
 }
 
 /**
- * Adapte par IA la nature (QCM 4 choix, Vrai/Faux, Légender un schéma, Rédaction)
+ * Adapte par IA la nature (QCM 4 choix, Vrai/Faux, Compléter les vides, Dessin/Croquis, Légender un schéma, Rédaction)
  * et/ou le degré de difficulté (Facile, Moyen, Difficile) d'un exercice EXISTANT
  * tout en conservant STRICTEMENT le même exercice, son support (image/document/audio/vidéo),
- * son critère IB et TOUS ses aspects et sous-aspects (strandIndex / strandText).
+ * son critère IB, TOUS ses aspects et sous-aspects (strandIndex / strandText),
+ * ET le même nombre de sous-questions lorsqu'il comporte des sous-questions.
  */
 export async function adaptExerciseFormatAndDifficultyWithAI(params: {
   exercise: AssessmentExercise;
@@ -1447,8 +1536,19 @@ export async function adaptExerciseFormatAndDifficultyWithAI(params: {
   criterion: string;
   criterionName: string;
   strands: string[];
+  preserveSubQuestions?: boolean;
 }): Promise<Partial<AssessmentExercise>> {
-  const { exercise, targetType, targetDifficulty, subject, grade, criterion, criterionName, strands } = params;
+  const {
+    exercise,
+    targetType,
+    targetDifficulty,
+    subject,
+    grade,
+    criterion,
+    criterionName,
+    strands,
+    preserveSubQuestions,
+  } = params;
   const isEn = isLanguageAcquisitionSubject(subject) || /english|anglais|acquisition/i.test(subject);
   const diffMeta = EXERCISE_DIFFICULTY_META[targetDifficulty] || EXERCISE_DIFFICULTY_META.moyen;
 
@@ -1459,9 +1559,11 @@ export async function adaptExerciseFormatAndDifficultyWithAI(params: {
     strands.find(s => s.toLowerCase().startsWith(`${preservedStrandIndex.toLowerCase()}.`))?.replace(/^[ivx]+[\.\)]\s*/i, '') ||
     '';
 
-  const existingSubSummary = Array.isArray(exercise.subQuestions) && exercise.subQuestions.length > 0
-    ? exercise.subQuestions
-        .map((sq, i) => `${sq.label || `${i + 1})`} [Aspect ${sq.strandIndex || 'i'}: ${sq.strandText || ''}] ${stripHtmlTags(sq.content)}`)
+  const existingSubs = Array.isArray(exercise.subQuestions) ? exercise.subQuestions : [];
+  const shouldKeepSubCount = Boolean(preserveSubQuestions && existingSubs.length > 0);
+  const existingSubSummary = existingSubs.length > 0
+    ? existingSubs
+        .map((sq, i) => `${sq.label || `${i + 1})`} [Aspect ${sq.strandIndex || 'i'}: ${sq.strandText || ''}] (${sq.type || 'open'}) ${stripHtmlTags(sq.content)}`)
         .join('\n')
     : '';
 
@@ -1472,7 +1574,11 @@ export async function adaptExerciseFormatAndDifficultyWithAI(params: {
     true_false:
       'Format VRAI OU FAUX : conserver exactement le MÊME exercice et son thème, formuler une affirmation précise et évaluable à juger par Vrai ou Faux (avec demande de brève justification si pertinent) et indiquer "Vrai" ou "Faux" (ou "True"/"False" en anglais) dans "correctAnswer".',
     labeling:
-      'Format LÉGENDER UN SCHÉMA : conserver exactement le MÊME exercice et son support visuel, demander à l’élève d’écrire les légendes correspondantes et fournir 4 à 6 repères clairs dans "legendPrompts" (ex: ["Repère 1 — ...", "Repère 2 — ...", "Repère 3 — ...", "Repère 4 — ..."]) ainsi que le corrigé dans "answer".',
+      'Format LÉGENDER UN SCHÉMA : conserver exactement le MÊME exercice et son support visuel, demander à l’élève d’écrire les légendes correspondantes et fournir 4 à 6 repères clairs dans "legendPrompts" ainsi que le corrigé dans "answer".',
+    fill_blanks:
+      'Format COMPLÉTER LES VIDES PAR DES MOTS DONNÉS : conserver exactement le MÊME exercice, rédiger un court paragraphe ou des phrases comportant 4 à 6 vides marqués strictement par "___", fournir la liste des mots donnés (dans le désordre + éventuellement 1 intrus) dans "wordBank" et le corrigé complet dans "answer".',
+    drawing:
+      'Format DESSIN / CROQUIS DE CONCEPTION : conserver exactement le MÊME exercice, demander à l’élève de réaliser un croquis, schéma annoté ou dessin de conception précis sur la toile de dessin intégrée (avec légendes/dimensions attendues) et fournir les critères de réussite dans "answer".',
   };
 
   const prompt = `Tu es un expert pédagogique du Programme d'Éducation Intermédiaire (PEI / IB MYP).
@@ -1484,7 +1590,7 @@ DONNÉES DE L'EXERCICE ACTUEL (À CONSERVER) :
 - Aspect / Sous-aspect STRICTEMENT À CONSERVER : (${preservedStrandIndex}) ${preservedStrandText}
 - Titre actuel : ${exercise.title}
 - Énoncé actuel : ${plainContent}
-${existingSubSummary ? `- Sous-questions actuelles :\n${existingSubSummary}` : ''}
+${existingSubSummary ? `- Sous-questions actuelles (${existingSubs.length}) :\n${existingSubSummary}` : ''}
 
 TRANSFORMATION DEMANDÉE :
 1. NATURE CIBLE : ${targetType}
@@ -1494,6 +1600,7 @@ TRANSFORMATION DEMANDÉE :
 3. RÈGLES STRICTES :
    - Conserve le MÊME exercice, le MÊME contexte et le MÊME objectif pédagogique.
    - Conserve STRICTEMENT l'aspect (${preservedStrandIndex}) et le sous-aspect associé.
+   ${shouldKeepSubCount ? `- IMPORTANT : L'exercice comporte EXACTEMENT ${existingSubs.length} sous-questions. Tu DOIS retourner un tableau "subQuestions" contenant EXACTEMENT ${existingSubs.length} sous-questions, en conservant l'aspect (strandIndex et strandText) de chacune.` : ''}
    - Écris toutes les expressions mathématiques ou scientifiques en notation naturelle propre (ex: x², H₂O, ×, ÷, ≤, ≥, √) sans jamais utiliser de LaTeX ($...$, \\frac) ni de Markdown (**).
    - Langue de rédaction : ${isEn ? 'English' : 'Français'}.
 
@@ -1503,7 +1610,11 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
   "options": ["Choix 1", "Choix 2", "Choix 3", "Choix 4"],
   "correctAnswer": "Bonne réponse si QCM ou Vrai/Faux",
   "legendPrompts": ["Repère 1", "Repère 2", "Repère 3", "Repère 4"],
-  "answer": "Corrigé indicatif détaillé"
+  "wordBank": ["mot 1", "mot 2", "mot 3", "mot 4"],
+  "answer": "Corrigé indicatif détaillé"${shouldKeepSubCount ? `,
+  "subQuestions": [
+    { "label": "1)", "content": "...", "strandIndex": "i", "strandText": "...", "type": "open" }
+  ]` : ''}
 }`;
 
   try {
@@ -1524,11 +1635,48 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
           difficulty: targetDifficulty,
           content: parsed.content ? formatProfessionalHtml(String(parsed.content)) : exercise.content,
           answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : exercise.answer,
-          // Préservation absolue des aspects & sous-aspects
           criterionReference: exercise.criterionReference,
           strandIndex: preservedStrandIndex,
           strandText: preservedStrandText,
         };
+
+        if (shouldKeepSubCount) {
+          const aiSubs = Array.isArray(parsed.subQuestions) ? parsed.subQuestions : [];
+          result.subQuestions = existingSubs.map((origSq, idx) => {
+            const genSq = aiSubs[idx];
+            const sqType = (genSq?.type || origSq.type || 'open') as ExerciseQuestionNature;
+            return {
+              ...origSq,
+              id: origSq.id || `sub_${idx + 1}`,
+              label: origSq.label || `${idx + 1})`,
+              content: genSq?.content ? formatProfessionalHtml(String(genSq.content)) : origSq.content,
+              strandIndex: origSq.strandIndex || ['i', 'ii', 'iii', 'iv'][idx % 4],
+              strandText: origSq.strandText || '',
+              type: sqType,
+              options:
+                sqType === 'multiple_choice'
+                  ? ensureFourQcmOptions(
+                      Array.isArray(genSq?.options) ? genSq.options.map((o: any) => stripHtmlTags(String(o))) : origSq.options,
+                      origSq.options,
+                      isEn
+                    )
+                  : origSq.options,
+              wordBank:
+                sqType === 'fill_blanks'
+                  ? Array.isArray(genSq?.wordBank) && genSq.wordBank.length > 0
+                    ? genSq.wordBank.map((w: any) => stripHtmlTags(String(w)))
+                    : getNormalizedWordBank(origSq, isEn)
+                  : origSq.wordBank,
+              legendPrompts:
+                sqType === 'labeling'
+                  ? Array.isArray(genSq?.legendPrompts) && genSq.legendPrompts.length > 0
+                    ? genSq.legendPrompts.map((p: any) => stripHtmlTags(String(p)))
+                    : getNormalizedLegendPrompts(origSq, isEn)
+                  : origSq.legendPrompts,
+            };
+          });
+          return result;
+        }
 
         if (targetType === 'multiple_choice') {
           const cleanOpts = ensureFourQcmOptions(
@@ -1539,7 +1687,6 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
           result.options = cleanOpts;
           const proposedCorrect = parsed.correctAnswer ? stripHtmlTags(String(parsed.correctAnswer)).trim() : '';
           result.correctAnswer = cleanOpts.includes(proposedCorrect) ? proposedCorrect : cleanOpts[0];
-          // En QCM exercice unique, ne pas masquer derrière d'anciennes sous-questions
           result.subQuestions = undefined;
         } else if (targetType === 'true_false') {
           const tfPair = isEn ? ['True', 'False'] : ['Vrai', 'Faux'];
@@ -1553,6 +1700,16 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
               : getNormalizedLegendPrompts(exercise, isEn);
           result.legendPrompts = prompts;
           result.subQuestions = undefined;
+        } else if (targetType === 'fill_blanks') {
+          const bank =
+            Array.isArray(parsed.wordBank) && parsed.wordBank.length > 0
+              ? parsed.wordBank.map((w: any) => stripHtmlTags(String(w)).trim()).filter(Boolean)
+              : getNormalizedWordBank(exercise, isEn);
+          result.wordBank = bank;
+          result.subQuestions = undefined;
+        } else if (targetType === 'drawing') {
+          result.workspaceNeeded = true;
+          result.subQuestions = undefined;
         }
 
         return result;
@@ -1562,7 +1719,7 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
     console.warn('Adaptation IA indisponible, application locale de la nature et difficulté:', err);
   }
 
-  // Fallback local instantané et fiable (garantit toujours les 4 choix QCM ou les légendes et conserve les aspects)
+  // Fallback local instantané et fiable
   const fallback: Partial<AssessmentExercise> = {
     type: targetType,
     difficulty: targetDifficulty,
@@ -1570,6 +1727,10 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
     strandIndex: preservedStrandIndex,
     strandText: preservedStrandText,
   };
+  if (shouldKeepSubCount) {
+    fallback.subQuestions = existingSubs;
+    return fallback;
+  }
   if (targetType === 'multiple_choice') {
     const opts = ensureFourQcmOptions(exercise.options, undefined, isEn);
     fallback.options = opts;
@@ -1581,8 +1742,462 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
   } else if (targetType === 'labeling') {
     fallback.legendPrompts = getNormalizedLegendPrompts(exercise, isEn);
     fallback.subQuestions = undefined;
+  } else if (targetType === 'fill_blanks') {
+    fallback.wordBank = getNormalizedWordBank(exercise, isEn);
+    fallback.subQuestions = undefined;
+  } else if (targetType === 'drawing') {
+    fallback.workspaceNeeded = true;
+    fallback.subQuestions = undefined;
   }
   return fallback;
 }
+
+/**
+ * Construit un Dossier de conception complet et progressif pour la matière Design
+ * autour d'une idée / d'un projet d'unité en passant par TOUS les critères IB (A, B, C, D)
+ * et leurs aspects officiels (i, ii, iii, iv), avec des formats variés :
+ * QCM (4 choix), Vrai/Faux, Compléter les vides par des mots donnés,
+ * Dessin / Croquis de conception, Tableau à remplir et Rédaction.
+ */
+export async function generateProgressiveDesignDossierAssessments(params: {
+  subject?: string;
+  unitNumber?: string | number;
+  unitTitle: string;
+  gradeLevel: string;
+  statementOfInquiry?: string;
+  chapters?: string;
+  keyConcept?: string;
+  relatedConcepts?: string[];
+  globalContext?: string;
+  existingAssessments?: AssessmentData[];
+}): Promise<AssessmentData[]> {
+  const {
+    unitTitle,
+    gradeLevel,
+    statementOfInquiry = '',
+    chapters = '',
+    keyConcept = '',
+    relatedConcepts = [],
+    globalContext = '',
+    existingAssessments = [],
+  } = params;
+
+  const savedConfig = getCriteriaSync('Design', gradeLevel);
+  const officialMeta: Record<string, { name: string; strands: string[] }> = {
+    A: {
+      name: 'Recherche et analyse',
+      strands: [
+        'i. expliquer et justifier la nécessité de trouver une solution à un problème pour un client ou un public cible déterminé',
+        'ii. identifier et classer par ordre de priorité les recherches primaires et secondaires nécessaires pour développer une solution au problème',
+        'iii. analyser une gamme de produits existants qui inspirent une solution au problème',
+        'iv. élaborer un cahier des charges détaillé qui résume l’analyse des recherches pertinentes',
+      ],
+    },
+    B: {
+      name: 'Développement des idées',
+      strands: [
+        'i. élaborer un cahier des charges qui énonce clairement les critères de réussite pour la conception d’une solution',
+        'ii. développer une gamme d’idées de conception réalisables pouvant être correctement interprétées par d’autres personnes',
+        'iii. présenter la conception finale choisie et justifier sa sélection',
+        'iv. élaborer des schémas/diagrammes de planification précis et détaillés et énoncer les exigences relatives à la création de la solution choisie',
+      ],
+    },
+    C: {
+      name: 'Création de la solution',
+      strands: [
+        'i. élaborer un plan logique décrivant l’utilisation efficace du temps et des ressources pour permettre à des pairs de le suivre afin de créer la solution',
+        'ii. démontrer d’excellentes compétences techniques lors de la réalisation de la solution',
+        'iii. suivre le plan pour créer la solution qui fonctionne comme prévu',
+        'iv. justifier pleinement les modifications apportées à la conception choisie et au plan lors de la réalisation de la solution',
+      ],
+    },
+    D: {
+      name: 'Évaluation',
+      strands: [
+        'i. concevoir des méthodes d’essai détaillées et pertinentes permettant de générer des données pour mesurer la réussite de la solution',
+        'ii. évaluer de manière critique la réussite de la solution par rapport au cahier des charges',
+        'iii. expliquer comment la solution pourrait être améliorée',
+        'iv. expliquer l’impact de la solution sur le client ou le public cible',
+      ],
+    },
+  };
+
+  const getCritInfo = (letter: 'A' | 'B' | 'C' | 'D') => {
+    const fromSaved = savedConfig?.criteria?.find(c => c.criterion === letter);
+    const fromExisting = existingAssessments.find(c => c.criterion === letter);
+    return {
+      criterion: letter,
+      criterionName: fromSaved?.criterionName || fromExisting?.criterionName || officialMeta[letter].name,
+      strands:
+        fromSaved?.strands?.length
+          ? fromSaved.strands
+          : fromExisting?.strands?.length
+          ? fromExisting.strands
+          : officialMeta[letter].strands,
+      rubricRows: fromExisting?.rubricRows || [],
+    };
+  };
+
+  const buildStructuredFallback = (): AssessmentData[] => {
+    const cA = getCritInfo('A');
+    const cB = getCritInfo('B');
+    const cC = getCritInfo('C');
+    const cD = getCritInfo('D');
+    const cleanStrand = (s?: string) => (s || '').replace(/^[ivx]+[\.\)]\s*/i, '').trim();
+
+    return [
+      {
+        criterion: 'A',
+        criterionName: cA.criterionName,
+        maxPoints: 8,
+        strands: cA.strands,
+        rubricRows: cA.rubricRows,
+        exercises: [
+          {
+            title: `Étape A1 — Identifier le problème et le besoin (${unitTitle})`,
+            content: `<p><strong>Dossier de conception — Projet « ${unitTitle} » :</strong> Vous entamez le cycle de conception PEI pour imaginer et concevoir une solution concrète répondant à un besoin réel.</p><p><strong>Consigne :</strong> Parmi les affirmations suivantes, <strong>choisissez</strong> celle qui justifie le mieux la nécessité de concevoir votre solution pour le public cible.</p>`,
+            criterionReference: `Critère A : i.`,
+            strandIndex: 'i',
+            strandText: cleanStrand(cA.strands[0]),
+            type: 'multiple_choice',
+            difficulty: 'facile',
+            options: [
+              `Répondre à un problème concret identifié auprès du client ou du public cible lié à « ${unitTitle} »`,
+              'Reproduire un objet existant sans analyser les besoins des utilisateurs',
+              'Choisir une solution esthétique sans vérifier sa faisabilité technique',
+              'Ignorer les contraintes de sécurité, de budget et de temps du projet',
+            ],
+            correctAnswer: `Répondre à un problème concret identifié auprès du client ou du public cible lié à « ${unitTitle} »`,
+          },
+          {
+            title: 'Étape A2 — Plan de recherche & analyse des produits existants',
+            content: `<p><strong>Mise en situation :</strong> Avant de dessiner votre projet « ${unitTitle} », vous devez comparer des produits existants et structurer votre démarche de recherche.</p><p><strong>Consigne :</strong> <strong>Complétez</strong> le tableau comparatif ci-dessous (recherches primaires/secondaires et analyse de deux solutions existantes) puis <strong>rédigez</strong> votre synthèse du problème.</p>`,
+            criterionReference: `Critère A : ii. et iii.`,
+            strandIndex: 'iii',
+            strandText: cleanStrand(cA.strands[2]),
+            type: 'open',
+            difficulty: 'moyen',
+            interactiveModule: {
+              type: 'table',
+              title: 'Tableau d’analyse de produits existants (Critère A — ii & iii)',
+              instructions: 'Remplissez les cellules [...] pour comparer deux produits existants inspirant votre conception.',
+              tableHeaders: ['Produit / Solution analysée', 'Points forts (Fonction / Ergonomie)', 'Limites identifiées', 'Inspiration pour mon projet'],
+              tableRows: [
+                ['Produit existant n°1', '[...]', '[...]', '[...]'],
+                ['Produit existant n°2', '[...]', '[...]', '[...]'],
+              ],
+            },
+          },
+          {
+            title: 'Étape A3 — Synthèse du cahier d’analyse (mots donnés)',
+            content: `<p><strong>Consigne :</strong> <strong>Complétez</strong> les vides ci-dessous à l’aide des mots donnés pour formuler le bilan de votre recherche :</p><p>Pour réussir la conception du projet « ${unitTitle} », le designer commence par identifier le ___ du public cible, puis il classe ses ___ par ordre de priorité. Après avoir analysé plusieurs ___ existants, il rédige un ___ clair qui guidera toute la suite du projet.</p>`,
+            criterionReference: `Critère A : iv.`,
+            strandIndex: 'iv',
+            strandText: cleanStrand(cA.strands[3]),
+            type: 'fill_blanks',
+            difficulty: 'facile',
+            wordBank: ['besoin', 'recherches', 'produits', 'cahier des charges', 'hasard'],
+            answer: '1. besoin · 2. recherches · 3. produits · 4. cahier des charges',
+          },
+        ],
+      },
+      {
+        criterion: 'B',
+        criterionName: cB.criterionName,
+        maxPoints: 8,
+        strands: cB.strands,
+        rubricRows: cB.rubricRows,
+        exercises: [
+          {
+            title: 'Étape B1 — Cahier des charges & critères de réussite',
+            content: `<p><strong>Consigne :</strong> <strong>Définissez</strong> dans le tableau ci-dessous les critères de réussite mesurables (esthétique, fonction, matériaux, sécurité, ergonomie) de votre conception pour « ${unitTitle} ».</p>`,
+            criterionReference: `Critère B : i.`,
+            strandIndex: 'i',
+            strandText: cleanStrand(cB.strands[0]),
+            type: 'open',
+            difficulty: 'moyen',
+            interactiveModule: {
+              type: 'table',
+              title: 'Cahier des charges mesurable (Critère B — i)',
+              instructions: 'Précisez les exigences techniques et la méthode de vérification pour chaque critère.',
+              tableHeaders: ['Critère (ACCESSFM)', 'Exigence précise de ma conception', 'Comment vérifier la réussite ?'],
+              tableRows: [
+                ['Fonction & Usage', '[...]', '[...]'],
+                ['Esthétique & Forme', '[...]', '[...]'],
+                ['Matériaux & Sécurité', '[...]', '[...]'],
+              ],
+            },
+          },
+          {
+            title: 'Étape B2 — Croquis et esquisses d’idées de conception',
+            content: `<p><strong>Consigne :</strong> <strong>Réalisez</strong> ci-dessous le dessin / croquis annoté de votre idée principale de conception pour « ${unitTitle} » (indiquez les parties principales, les matériaux et les dimensions approximatives). Vous pouvez aussi importer un croquis papier photographié dans la zone d’import en bas du dossier.</p>`,
+            criterionReference: `Critère B : ii.`,
+            strandIndex: 'ii',
+            strandText: cleanStrand(cB.strands[1]),
+            type: 'drawing',
+            difficulty: 'moyen',
+            workspaceNeeded: true,
+          },
+          {
+            title: 'Étape B3 — Vérification et justification du choix final',
+            content: `<p><strong>Affirmation (Vrai ou Faux) :</strong> Le choix de la conception finale doit être justifié uniquement par sa beauté visuelle, sans référence aux critères mesurables du cahier des charges.</p><p><strong>Consigne :</strong> <strong>Indiquez</strong> si cette affirmation est vraie ou fausse puis <strong>justifiez</strong> brièvement le choix de votre conception finale par rapport à votre cahier des charges.</p>`,
+            criterionReference: `Critère B : iii.`,
+            strandIndex: 'iii',
+            strandText: cleanStrand(cB.strands[2]),
+            type: 'true_false',
+            difficulty: 'facile',
+            correctAnswer: 'Faux',
+          },
+          {
+            title: 'Étape B4 — Schéma de planification détaillé (dessin coté)',
+            content: `<p><strong>Consigne :</strong> <strong>Dessinez</strong> le schéma technique / plan de réalisation détaillé de votre solution finale retenue (vues, cotes principales, assemblages, matériaux ou étapes clés).</p>`,
+            criterionReference: `Critère B : iv.`,
+            strandIndex: 'iv',
+            strandText: cleanStrand(cB.strands[3]),
+            type: 'drawing',
+            difficulty: 'difficile',
+            workspaceNeeded: true,
+          },
+        ],
+      },
+      {
+        criterion: 'C',
+        criterionName: cC.criterionName,
+        maxPoints: 8,
+        strands: cC.strands,
+        rubricRows: cC.rubricRows,
+        exercises: [
+          {
+            title: 'Étape C1 — Plan logique de fabrication (temps et ressources)',
+            content: `<p><strong>Consigne :</strong> <strong>Élaborez</strong> étape par étape votre plan de réalisation afin qu’un pair puisse fabriquer votre solution « ${unitTitle} » sans erreur.</p>`,
+            criterionReference: `Critère C : i.`,
+            strandIndex: 'i',
+            strandText: cleanStrand(cC.strands[0]),
+            type: 'open',
+            difficulty: 'moyen',
+            interactiveModule: {
+              type: 'table',
+              title: 'Plan de fabrication et gestion du temps (Critère C — i)',
+              instructions: 'Complétez les étapes, les outils/matériaux nécessaires et la durée estimée.',
+              tableHeaders: ['Étape', 'Action précise à réaliser', 'Matériaux / Outils / Logiciels', 'Durée'],
+              tableRows: [
+                ['Étape 1', '[...]', '[...]', '[...]'],
+                ['Étape 2', '[...]', '[...]', '[...]'],
+                ['Étape 3', '[...]', '[...]', '[...]'],
+              ],
+            },
+          },
+          {
+            title: 'Étape C2 — Suivi technique, réalisation du prototype et justification des modifications',
+            content: `<p><strong>Consigne :</strong> <strong>Décrivez</strong> les compétences techniques mises en œuvre lors de la création de votre solution « ${unitTitle} », puis <strong>justifiez</strong> chaque modification apportée au plan ou au design initial. N’oubliez pas d’importer les photos/vidéos/fichiers de votre prototype dans la zone d’import du Dossier de conception ci-dessous.</p>`,
+            criterionReference: `Critère C : ii., iii. et iv.`,
+            strandIndex: 'iv',
+            strandText: cleanStrand(cC.strands[3]),
+            type: 'open',
+            difficulty: 'difficile',
+            subQuestions: [
+              {
+                id: 'sub_c_1',
+                label: '1)',
+                content: '<p><strong>Décrivez</strong> les techniques, outils ou logiciels utilisés et les précautions de sécurité respectées.</p>',
+                strandIndex: 'ii',
+                strandText: cleanStrand(cC.strands[1]),
+                type: 'open',
+              },
+              {
+                id: 'sub_c_2',
+                label: '2)',
+                content: '<p><strong>Expliquez et justifiez</strong> les modifications apportées par rapport à votre schéma de planification initial.</p>',
+                strandIndex: 'iv',
+                strandText: cleanStrand(cC.strands[3]),
+                type: 'open',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        criterion: 'D',
+        criterionName: cD.criterionName,
+        maxPoints: 8,
+        strands: cD.strands,
+        rubricRows: cD.rubricRows,
+        exercises: [
+          {
+            title: 'Étape D1 — Protocole d’essai et évaluation face au cahier des charges',
+            content: `<p><strong>Consigne :</strong> <strong>Concevez</strong> vos tests de validation et <strong>notez</strong> les résultats obtenus pour évaluer objectivement votre solution « ${unitTitle} ».</p>`,
+            criterionReference: `Critère D : i. et ii.`,
+            strandIndex: 'i',
+            strandText: cleanStrand(cD.strands[0]),
+            type: 'open',
+            difficulty: 'moyen',
+            interactiveModule: {
+              type: 'table',
+              title: 'Grille de tests et d’évaluation critique (Critère D — i & ii)',
+              instructions: 'Décrivez chaque test effectué, le résultat mesuré et le verdict face au cahier des charges.',
+              tableHeaders: ['Critère testé', 'Méthode d’essai (comment tester ?)', 'Résultat observé', 'Objectif atteint ? (Oui/Partiel/Non)'],
+              tableRows: [
+                ['Fonctionnement', '[...]', '[...]', '[...]'],
+                ['Ergonomie / Utilisateur', '[...]', '[...]', '[...]'],
+                ['Qualité & Finition', '[...]', '[...]', '[...]'],
+              ],
+            },
+          },
+          {
+            title: 'Étape D2 — Bilan critique (QCM) et perspectives d’amélioration',
+            content: `<p><strong>Consigne :</strong> Pour valider la réussite d’une solution en Design PEI (Critère D), quelle démarche est la plus rigoureuse ?</p>`,
+            criterionReference: `Critère D : ii.`,
+            strandIndex: 'ii',
+            strandText: cleanStrand(cD.strands[1]),
+            type: 'multiple_choice',
+            difficulty: 'facile',
+            options: [
+              'Comparer les données recueillies lors des tests utilisateurs à chaque critère du cahier des charges',
+              'Donner uniquement son avis personnel sans réaliser de test',
+              'Modifier le cahier des charges après coup pour cacher les défauts',
+              'Évaluer uniquement le temps passé sans vérifier si le prototype fonctionne',
+            ],
+            correctAnswer: 'Comparer les données recueillies lors des tests utilisateurs à chaque critère du cahier des charges',
+          },
+          {
+            title: 'Étape D3 — Améliorations concrètes et impact sur le public cible',
+            content: `<p><strong>Consigne :</strong> <strong>Expliquez</strong> de manière argumentée comment votre solution « ${unitTitle} » pourrait être améliorée et quel est son impact concret sur le client ou le public cible.</p>`,
+            criterionReference: `Critère D : iii. et iv.`,
+            strandIndex: 'iv',
+            strandText: cleanStrand(cD.strands[3]),
+            type: 'open',
+            difficulty: 'difficile',
+            subQuestions: [
+              {
+                id: 'sub_d_1',
+                label: '1)',
+                content: '<p><strong>Proposez</strong> au moins deux améliorations concrètes et réalistes issues de vos tests.</p>',
+                strandIndex: 'iii',
+                strandText: cleanStrand(cD.strands[2]),
+                type: 'open',
+              },
+              {
+                id: 'sub_d_2',
+                label: '2)',
+                content: '<p><strong>Évaluez</strong> l’impact positif (et les limites éventuelles) de votre solution sur le client ou la communauté.</p>',
+                strandIndex: 'iv',
+                strandText: cleanStrand(cD.strands[3]),
+                type: 'open',
+              },
+            ],
+          },
+        ],
+      },
+    ];
+  };
+
+  // Tentative de personnalisation fine par IA pour coller exactement au thème de l'unité
+  const fallbackDossier = buildStructuredFallback();
+  try {
+    const prompt = `Tu es un enseignant expert en Design du Programme d'Éducation Intermédiaire (PEI / IB MYP).
+Tu dois personnaliser un DOSSIER DE CONCEPTION progressif complet (Critères A, B, C et D) autour d'UNE SEULE idée / d'UN SEUL projet concret lié à cette unité :
+- Titre de l'unité : "${unitTitle}"
+- Classe : ${gradeLevel}
+- Énoncé de recherche : "${statementOfInquiry}"
+- Contexte mondial : "${globalContext}"
+- Concept clé : "${keyConcept}" | Concepts connexes : ${relatedConcepts.join(', ')}
+- Contenu / Chapitres : "${chapters}"
+
+Conserve la structure progressive A → B → C → D en 4 critères avec des exercices variés (QCM 4 choix, Vrai/Faux, Compléter les vides avec wordBank, Dessin/Croquis type "drawing", Tableaux à remplir et Rédaction), alignés sur les aspects i, ii, iii, iv.
+Renvoie UNIQUEMENT un JSON valide avec :
+{
+  "projectIdea": "Nom court et concret du projet à concevoir par l'élève",
+  "projectBrief": "2 phrases de mise en situation claire présentant le client/public cible et le défi de conception",
+  "qcmA1": { "question": "...", "options": ["...", "...", "...", "..."], "correctAnswer": "..." },
+  "fillBlanksA3": { "sentenceWithBlanks": "Phrase avec 4 vides ___ ...", "wordBank": ["m1", "m2", "m3", "m4", "intrus"] },
+  "drawingB2": "Consigne précise du croquis d'idées pour ce projet",
+  "trueFalseB3": { "statement": "Affirmation Vrai/Faux liée au projet", "correctAnswer": "Faux" },
+  "drawingB4": "Consigne précise du schéma de planification coté",
+  "qcmD2": { "question": "...", "options": ["...", "...", "...", "..."], "correctAnswer": "..." }
+}`;
+
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, task: 'evaluation_optimize' }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const rawText: string = data?.text || data?.result || data?.response || '';
+      const match = rawText.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        const idea = parsed.projectIdea ? stripHtmlTags(String(parsed.projectIdea)) : unitTitle;
+        const brief = parsed.projectBrief ? stripHtmlTags(String(parsed.projectBrief)) : '';
+
+        // Enrichir le dossier structuré avec le contexte exact généré par l'IA
+        if (parsed.qcmA1?.question) {
+          const opts = ensureFourQcmOptions(parsed.qcmA1.options);
+          fallbackDossier[0].exercises[0] = {
+            ...fallbackDossier[0].exercises[0],
+            title: `Étape A1 — Besoin & problème : ${idea}`,
+            content: formatProfessionalHtml(
+              `<p><strong>Projet du Dossier de conception : ${idea}</strong>${brief ? ` — ${brief}` : ''}</p><p><strong>Consigne :</strong> ${stripHtmlTags(String(parsed.qcmA1.question))}</p>`
+            ),
+            options: opts,
+            correctAnswer: opts.includes(stripHtmlTags(String(parsed.qcmA1.correctAnswer || '')))
+              ? stripHtmlTags(String(parsed.qcmA1.correctAnswer))
+              : opts[0],
+          };
+        }
+        if (parsed.fillBlanksA3?.sentenceWithBlanks) {
+          fallbackDossier[0].exercises[2] = {
+            ...fallbackDossier[0].exercises[2],
+            content: formatProfessionalHtml(
+              `<p><strong>Consigne :</strong> <strong>Complétez</strong> les vides à l'aide des mots donnés ci-dessous :</p><p>${stripHtmlTags(String(parsed.fillBlanksA3.sentenceWithBlanks))}</p>`
+            ),
+            wordBank: Array.isArray(parsed.fillBlanksA3.wordBank) && parsed.fillBlanksA3.wordBank.length >= 3
+              ? parsed.fillBlanksA3.wordBank.map((w: any) => stripHtmlTags(String(w)))
+              : fallbackDossier[0].exercises[2].wordBank,
+          };
+        }
+        if (parsed.drawingB2) {
+          fallbackDossier[1].exercises[1] = {
+            ...fallbackDossier[1].exercises[1],
+            title: `Étape B2 — Croquis de conception : ${idea}`,
+            content: formatProfessionalHtml(`<p><strong>Consigne :</strong> ${stripHtmlTags(String(parsed.drawingB2))}</p>`),
+          };
+        }
+        if (parsed.trueFalseB3?.statement) {
+          fallbackDossier[1].exercises[2] = {
+            ...fallbackDossier[1].exercises[2],
+            content: formatProfessionalHtml(
+              `<p><strong>Vrai ou Faux :</strong> ${stripHtmlTags(String(parsed.trueFalseB3.statement))}</p><p><strong>Consigne :</strong> <strong>Indiquez</strong> si cette affirmation est vraie ou fausse puis <strong>justifiez</strong> brièvement votre réponse.</p>`
+            ),
+            correctAnswer: /vrai|true/i.test(String(parsed.trueFalseB3.correctAnswer || '')) ? 'Vrai' : 'Faux',
+          };
+        }
+        if (parsed.drawingB4) {
+          fallbackDossier[1].exercises[3] = {
+            ...fallbackDossier[1].exercises[3],
+            title: `Étape B4 — Plan de réalisation coté : ${idea}`,
+            content: formatProfessionalHtml(`<p><strong>Consigne :</strong> ${stripHtmlTags(String(parsed.drawingB4))}</p>`),
+          };
+        }
+        if (parsed.qcmD2?.question) {
+          const optsD = ensureFourQcmOptions(parsed.qcmD2.options);
+          fallbackDossier[3].exercises[1] = {
+            ...fallbackDossier[3].exercises[1],
+            content: formatProfessionalHtml(`<p><strong>Consigne :</strong> ${stripHtmlTags(String(parsed.qcmD2.question))}</p>`),
+            options: optsD,
+            correctAnswer: optsD.includes(stripHtmlTags(String(parsed.qcmD2.correctAnswer || '')))
+              ? stripHtmlTags(String(parsed.qcmD2.correctAnswer))
+              : optsD[0],
+          };
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('Génération IA du Dossier de conception indisponible, utilisation de la trame complète A-B-C-D:', err);
+  }
+
+  return fallbackDossier;
+}
+
 
 
