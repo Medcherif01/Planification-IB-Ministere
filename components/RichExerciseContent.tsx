@@ -1,5 +1,6 @@
 import React from 'react';
 import { formatProfessionalHtml } from '../services/evaluationAiOptimizerService';
+import { formatMathAndScienceToHtml } from '../services/mathScientificFormatter';
 
 interface RichExerciseContentProps {
   content: string;
@@ -8,10 +9,31 @@ interface RichExerciseContentProps {
 }
 
 /**
+ * Rendu inline pour titres d'exercices, options QCM, légendes ou courtes expressions
+ * mathématiques/scientifiques (fractions empilées, exposants, indices, formules chimiques).
+ */
+export const InlineMathText: React.FC<{ text: string; className?: string }> = ({
+  text,
+  className = '',
+}) => {
+  if (!text) return null;
+  const escaped = text
+    .replace(/<(?!\/?(?:sup|sub|strong|b|em|i)\b)[^>]*>/gi, '')
+    .trim();
+  const formatted = formatMathAndScienceToHtml(escaped);
+  return (
+    <span
+      className={`inline-math-text ${className}`}
+      dangerouslySetInnerHTML={{ __html: formatted }}
+    />
+  );
+};
+
+/**
  * Rendu soigné et professionnel du contenu d'une question ou d'une sous-question :
  * - Interprète et sublime le balisage HTML propre (<p>, <strong>, <ul>, <table>...)
- * - Empêche strictement l'affichage de balises brutes sous forme de texte brut.
- * - Formate les énoncés en typographie fluide, moderne et élégante.
+ * - Convertit toute notation mathématique et scientifique (fractions, exposants, indices, chimie)
+ * - Empêche strictement l'affichage de balises ou symboles LaTeX bruts.
  */
 export const RichExerciseContent: React.FC<RichExerciseContentProps> = ({
   content,
@@ -47,4 +69,5 @@ export const RichExerciseContent: React.FC<RichExerciseContentProps> = ({
 };
 
 export default RichExerciseContent;
+
 

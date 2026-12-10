@@ -638,6 +638,18 @@ export interface StudentAnswer {
   aiSuggestedScore?: number;
 }
 
+export interface DesignStudentAttachment {
+  id: string;
+  name: string;
+  fileType: 'image' | 'video' | 'drive_link';
+  mimeType?: string;
+  url?: string;
+  dataUrl?: string;
+  sizeBytes?: number;
+  driveFolderLabel?: string;
+  uploadedAt: string;
+}
+
 export interface StudentSubmission {
   id: string; // e.g. "sub_17112345678"
   evaluationId: string;
@@ -652,6 +664,7 @@ export interface StudentSubmission {
   autoClosed?: boolean; // Indique si la copie a été clôturée automatiquement (temps écoulé, Échap, fermeture enseignant)
   submissionReason?: string; // Motif de remise ou de clôture automatique
   answers: StudentAnswer[];
+  designAttachments?: DesignStudentAttachment[]; // Travaux images/vidéos/liens Drive importés par l'élève en Design
   
   // Note globale et retour
   criteriaScores?: Record<string, number>; // e.g. { A: 6, B: 7 }

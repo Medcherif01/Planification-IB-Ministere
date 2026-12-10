@@ -67,16 +67,20 @@ function fetchWithRedirects(
 
   const client = parsed.protocol === 'https:' ? https : http;
 
+  const isWikimedia =
+    hostname.endsWith('wikimedia.org') || hostname.endsWith('wikipedia.org');
+
   const options: https.RequestOptions = {
     hostname: parsed.hostname,
     port: parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
     path: parsed.pathname + parsed.search,
     method: 'GET',
     headers: {
-      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      'User-Agent': isWikimedia
+        ? 'IB-MYP-UnitPlanner/1.0 (https://alkawthar.edu; educational-art-viewer)'
+        : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
       'Accept': 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
       'Accept-Language': 'fr,en;q=0.9',
-      'Referer': '',
     },
     timeout: 15_000,
   };

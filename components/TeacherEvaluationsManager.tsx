@@ -14,6 +14,7 @@ import {
   resolveStudentAnswerForExercise,
   resolveMainExerciseResponseText,
   resolveSubQuestionResponse,
+  isDesignSubject,
 } from '../services/onlineEvaluationService';
 import {
   generateCleanStudentCodesForEvaluation,
@@ -31,8 +32,9 @@ import GenerateCriterialQuestionModal from './GenerateCriterialQuestionModal';
 import StudentViewLayoutEditorModal from './StudentViewLayoutEditorModal';
 import { optimizeEvaluationWithAI, formatProfessionalHtml } from '../services/evaluationAiOptimizerService';
 import { syncEvaluationGradeToStudentBooklet } from '../services/studentBookletService';
-import RichExerciseContent from './RichExerciseContent';
+import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
+import DesignWorkUploader from './DesignWorkUploader';
 import {
   EDUCATIONAL_DIAGRAMS,
   detectAndAttachEducationalDiagram,
@@ -3346,7 +3348,9 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                             <span className={`w-6 h-6 rounded-md ${colors.badge} text-white text-xs font-black flex items-center justify-center`}>
                               {ans.criterion}
                             </span>
-                            <span className="font-bold text-sm text-slate-900">{ans.exerciseTitle || exObj?.title || `Question ${idx + 1}`}</span>
+                            <span className="font-bold text-sm text-slate-900">
+                              <InlineMathText text={ans.exerciseTitle || exObj?.title || `Question ${idx + 1}`} />
+                            </span>
                             {ans.criterionReference && (
                               <span className="text-xs text-slate-500 italic">({ans.criterionReference})</span>
                             )}
@@ -3478,6 +3482,17 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     );
                   })}
                 </div>
+
+                {/* 📁 TRAVAUX DESIGN IMPORTÉS PAR L'ÉLÈVE (Images, Vidéos & Liens Drive) */}
+                {(isDesignSubject(selectedEvaluation?.subject) || (activeSubmission.designAttachments && activeSubmission.designAttachments.length > 0)) && (
+                  <DesignWorkUploader
+                    attachments={activeSubmission.designAttachments || []}
+                    studentName={activeSubmission.studentName}
+                    unitNumber={selectedEvaluation?.unitNumber || 1}
+                    unitTitle={selectedEvaluation?.unitTitle || selectedEvaluation?.title}
+                    readOnly={true}
+                  />
+                )}
 
                 {/* 💬 APPRÉCIATION GÉNÉRALE EN FIN DE CORRECTION (Bilan global de la copie) */}
                 <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-violet-50 border-2 border-purple-300 rounded-2xl p-5 space-y-3 shadow-xs">
@@ -4503,7 +4518,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               {/* Boutons d'insertion rapide d'oeuvres d'art célèbres */}
                               <div className="pt-1">
                                 <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                                  Galerie d'oeuvres d'art célèbres (1-clic pour insérer avec dessin vectoriel garanti) :
+                                  Galerie de vraies photographies d'œuvres d'art célèbres (1 clic) :
                                 </span>
                                 <div className="flex gap-1.5 flex-wrap">
                                   {FAMOUS_ARTWORKS.map(art => (
@@ -4511,13 +4526,13 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                       key={art.id}
                                       type="button"
                                       onClick={() => handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
-                                        imageUrl: art.svgDataUri || art.url,
+                                        imageUrl: getSafeArtworkImageUrl(art.url),
                                         imageCaption: art.caption
                                       })}
                                       className="px-2 py-1 bg-white hover:bg-purple-100 border border-slate-200 rounded text-[10px] font-semibold text-slate-700 transition flex items-center gap-1 shadow-2xs"
                                       title={`${art.name} (${art.artist}, ${art.year})`}
                                     >
-                                      <span>🎨</span>
+                                      <span>🖼️</span>
                                       <span>{art.name}</span>
                                     </button>
                                   ))}

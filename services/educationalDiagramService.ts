@@ -6,7 +6,13 @@
  * et des graphiques de données pour enrichir les évaluations en ligne et imprimées.
  */
 
-import { findMatchingArtwork, generateDynamicMuseumArtCard } from './artworkService';
+import {
+  findMatchingArtwork,
+  findThematicArtworkFallback,
+  getSafeArtworkImageUrl,
+  isMuseumPlaceholderSvg,
+  generateDynamicMuseumArtCard,
+} from './artworkService';
 
 export interface EducationalDiagram {
   id: string;
@@ -1325,12 +1331,12 @@ export function detectAndAttachEducationalDiagram(
   const subjLower = (subject || '').toLowerCase();
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // CAS 0 : OEUVRES D'ART EXPLICITES & ANALYSE PLASTIQUE EN ARTS
+  // CAS 0 : OEUVRES D'ART EXPLICITES & ANALYSE PLASTIQUE EN ARTS (PHOTO RÉELLE)
   // ═══════════════════════════════════════════════════════════════════════════
   const matchedArt = findMatchingArtwork(text);
   if (matchedArt) {
     return {
-      imageUrl: matchedArt.svgDataUri || matchedArt.url,
+      imageUrl: getSafeArtworkImageUrl(matchedArt.url),
       imageCaption: matchedArt.caption,
     };
   }
@@ -1343,16 +1349,13 @@ export function detectAndAttachEducationalDiagram(
 
   if (
     isArtSubject &&
-    /\b(oeuvre|œuvre|tableau|peinture|sculpture|fresque|estampe|gravure|autoportrait|installation\s+artistique|artwork|painting)\b/i.test(text)
+    /\b(oeuvre|œuvre|tableau|peinture|sculpture|fresque|estampe|gravure|autoportrait|installation\s+artistique|artwork|painting|identit[ée])\b/i.test(text)
   ) {
-    const artCard = generateDynamicMuseumArtCard({
-      title: title.replace(/^(?:Tâche|Task|Question)\s*\d*\s*[:\-]\s*/i, '').trim() || "Analyse Visuelle et Plastique",
-      artist: "Œuvre / Support artistique d'étude",
-      periodOrYear: "Histoire des Arts — PEI",
-      medium: "Analyse plastique et compositionnelle",
-      caption: `Support d'analyse artistique : ${title}`,
-    });
-    return artCard;
+    const thematicArt = findThematicArtworkFallback(text);
+    return {
+      imageUrl: getSafeArtworkImageUrl(thematicArt.url),
+      imageCaption: thematicArt.caption,
+    };
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1763,12 +1766,17 @@ export function sanitizeExerciseVisualsForDisplay(params: {
   } = params;
 
   const trimmedUrl = (imageUrl || '').trim();
+  const isPlaceholder = isMuseumPlaceholderSvg(trimmedUrl);
 
-  // Si l'enseignant a collé un lien Google Drive explicite, toujours le respecter
+  // Si l'enseignant a collé un lien explicite (Google Drive, URL HTTP/HTTPS d'œuvre réelle, photo importée), toujours le respecter !
   if (
-    trimmedUrl.includes('drive.google.com') ||
-    trimmedUrl.includes('googleusercontent.com') ||
-    trimmedUrl.startsWith('/api/image-proxy')
+    trimmedUrl &&
+    !isPlaceholder &&
+    (trimmedUrl.includes('drive.google.com') ||
+      trimmedUrl.includes('googleusercontent.com') ||
+      trimmedUrl.startsWith('/api/image-proxy') ||
+      trimmedUrl.startsWith('http://') ||
+      trimmedUrl.startsWith('https://'))
   ) {
     return { imageUrl: trimmedUrl, imageCaption: stripHtmlTags(imageCaption) || undefined };
   }
@@ -1776,12 +1784,21 @@ export function sanitizeExerciseVisualsForDisplay(params: {
   const combinedText = `${exerciseContent} ${subQuestionsText}`.trim();
   const category = classifyPedagogicalVisualRequirement(subject, exerciseTitle, combinedText);
 
+  // Si c'était une ancienne carte noire générique d'œuvre d'art, la remplacer par une vraie photo d'œuvre
+  if (isPlaceholder) {
+    const realArt = findMatchingArtwork(`${exerciseTitle} ${combinedText}`) || findThematicArtworkFallback(`${exerciseTitle} ${combinedText}`);
+    return {
+      imageUrl: getSafeArtworkImageUrl(realArt.url),
+      imageCaption: realArt.caption,
+    };
+  }
+
   // RÈGLE 1 : Si l'exercice ne requiert ni courbe, ni figure, ni diagramme, ni légende, ni œuvre d'art -> ZÉRO PHOTO !
   if (!category) {
     return { imageUrl: undefined, imageCaption: undefined };
   }
 
-  // RÈGLE 2 : Si l'exercice requiert une courbe, figure, graphique ou schéma, fournir la figure/courbe exacte !
+  // RÈGLE 2 : Si l'exercice requiert une courbe, figure, graphique, schéma ou œuvre d'art, fournir le support exact !
   const exactDiagram = detectAndAttachEducationalDiagram(subject, unitTitle, exerciseTitle, combinedText);
   if (
     exactDiagram &&
@@ -1790,12 +1807,13 @@ export function sanitizeExerciseVisualsForDisplay(params: {
       category === 'labeled_diagram' ||
       category === 'artwork')
   ) {
-    // Si aucune image n'est présente OU si l'image existante est une photo bitmap aléatoire (webp/png/jpg) au lieu d'une courbe/figure SVG
+    // Pour les œuvres d'art, ne JAMAIS écraser une photo importée (data:image/jpeg|png|webp) par l'enseignant
     const isBitmapPhoto =
-      trimmedUrl.startsWith('data:image/webp') ||
-      trimmedUrl.startsWith('data:image/jpeg') ||
-      trimmedUrl.startsWith('data:image/jpg') ||
-      trimmedUrl.startsWith('data:image/png');
+      category !== 'artwork' &&
+      (trimmedUrl.startsWith('data:image/webp') ||
+        trimmedUrl.startsWith('data:image/jpeg') ||
+        trimmedUrl.startsWith('data:image/jpg') ||
+        trimmedUrl.startsWith('data:image/png'));
 
     if (!trimmedUrl || isBitmapPhoto) {
       return {

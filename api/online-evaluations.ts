@@ -557,6 +557,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             status: 'in_progress',
             isLocked: false,
             answers: Array.isArray(draftData.answers) ? draftData.answers : (existing?.answers || []),
+            designAttachments: Array.isArray(draftData.designAttachments)
+              ? draftData.designAttachments
+              : (existing?.designAttachments || undefined),
           };
 
           if (existingIdx !== -1) {
@@ -608,6 +611,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             autoClosed: Boolean(submissionData.autoClosed),
             submissionReason: submissionData.submissionReason || existing?.submissionReason,
             answers: mergedAnswers,
+            designAttachments:
+              Array.isArray(submissionData.designAttachments) && submissionData.designAttachments.length > 0
+                ? submissionData.designAttachments
+                : Array.isArray(submissionData.designAttachments) && !existing?.designAttachments?.length
+                ? submissionData.designAttachments
+                : existing?.designAttachments || undefined,
             status: existing?.status === 'graded' ? 'graded' : 'submitted',
           };
 
@@ -1025,6 +1034,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           status: 'in_progress',
           isLocked: false,
           answers: Array.isArray(draftData.answers) ? draftData.answers : (existing?.answers || []),
+          designAttachments: Array.isArray(draftData.designAttachments)
+            ? draftData.designAttachments
+            : (existing?.designAttachments || undefined),
         };
 
         if (existing?._id) {
@@ -1091,6 +1103,12 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           autoClosed: Boolean(submissionData.autoClosed),
           submissionReason: submissionData.submissionReason || existing?.submissionReason,
           answers: mergedAnswers,
+          designAttachments:
+            Array.isArray(submissionData.designAttachments) && submissionData.designAttachments.length > 0
+              ? submissionData.designAttachments
+              : Array.isArray(submissionData.designAttachments) && !existing?.designAttachments?.length
+              ? submissionData.designAttachments
+              : existing?.designAttachments || undefined,
           status: existing?.status === 'graded' ? 'graded' : 'submitted',
         };
 

@@ -942,6 +942,84 @@ export const FAMOUS_ARTWORKS: ArtworkItem[] = [
     svgDataUri: toSvgDataUri(SVG_VERMEER_PEARL),
     caption: "Johannes Vermeer, 'La Jeune Fille à la perle', vers 1665, Huile sur toile, 44.5 cm × 39 cm, Mauritshuis",
     keywords: ['jeune fille à la perle', 'johannes vermeer', 'girl with a pearl earring']
+  },
+  {
+    id: 'van_gogh_autoportrait',
+    name: "Autoportrait (1889)",
+    artist: "Vincent van Gogh",
+    year: "1889",
+    medium: "Huile sur toile",
+    museum: "Musée d'Orsay, Paris",
+    movement: "Post-impressionnisme",
+    url: "https://upload.wikimedia.org/wikipedia/commons/b/b2/Vincent_van_Gogh_-_Self-Portrait_-_Google_Art_Project.jpg",
+    svgDataUri: toSvgDataUri(SVG_VAN_GOGH_STARRY_NIGHT),
+    caption: "Vincent van Gogh, 'Autoportrait', 1889, Huile sur toile, 65 cm × 54 cm, Musée d'Orsay, Paris",
+    keywords: ['autoportrait de van gogh', 'self-portrait van gogh', 'autoportrait 1889']
+  },
+  {
+    id: 'rembrandt_autoportrait',
+    name: "Autoportrait (1659)",
+    artist: "Rembrandt van Rijn",
+    year: "1659",
+    medium: "Huile sur toile",
+    museum: "National Gallery of Art, Washington",
+    movement: "Âge d'or néerlandais",
+    url: "https://upload.wikimedia.org/wikipedia/commons/b/bd/Rembrandt_van_Rijn_-_Self-Portrait_-_Google_Art_Project.jpg",
+    svgDataUri: toSvgDataUri(SVG_VERMEER_PEARL),
+    caption: "Rembrandt van Rijn, 'Autoportrait', 1659, Huile sur toile, 84.5 cm × 66 cm, National Gallery of Art",
+    keywords: ['rembrandt', 'autoportrait de rembrandt']
+  },
+  {
+    id: 'delacroix_liberte',
+    name: "La Liberté guidant le peuple",
+    artist: "Eugène Delacroix",
+    year: "1830",
+    medium: "Huile sur toile",
+    museum: "Musée du Louvre, Paris",
+    movement: "Romantisme",
+    url: "https://upload.wikimedia.org/wikipedia/commons/5/5d/Eug%C3%A8ne_Delacroix_-_Le_28_Juillet._La_Libert%C3%A9_guidant_le_peuple.jpg",
+    svgDataUri: toSvgDataUri(SVG_PICASSO_GUERNICA),
+    caption: "Eugène Delacroix, 'La Liberté guidant le peuple', 1830, Huile sur toile, 260 cm × 325 cm, Musée du Louvre",
+    keywords: ['liberté guidant le peuple', 'eugène delacroix', 'delacroix']
+  },
+  {
+    id: 'monet_impression',
+    name: "Impression, soleil levant",
+    artist: "Claude Monet",
+    year: "1872",
+    medium: "Huile sur toile",
+    museum: "Musée Marmottan Monet, Paris",
+    movement: "Impressionnisme",
+    url: "https://upload.wikimedia.org/wikipedia/commons/5/59/Monet_-_Impression%2C_Sunrise.jpg",
+    svgDataUri: toSvgDataUri(SVG_VAN_GOGH_STARRY_NIGHT),
+    caption: "Claude Monet, 'Impression, soleil levant', 1872, Huile sur toile, 48 cm × 63 cm, Musée Marmottan Monet",
+    keywords: ['impression, soleil levant', 'soleil levant', 'claude monet', 'impressionnisme']
+  },
+  {
+    id: 'klimt_le_baiser',
+    name: "Le Baiser",
+    artist: "Gustav Klimt",
+    year: "1907-1908",
+    medium: "Huile et feuille d'or sur toile",
+    museum: "Palais du Belvédère, Vienne",
+    movement: "Art nouveau / Sécession viennoise",
+    url: "https://upload.wikimedia.org/wikipedia/commons/4/40/The_Kiss_-_Gustav_Klimt_-_Google_Cultural_Institute.jpg",
+    svgDataUri: toSvgDataUri(SVG_VERMEER_PEARL),
+    caption: "Gustav Klimt, 'Le Baiser', 1907-1908, Huile et feuille d'or sur toile, 180 cm × 180 cm, Belvédère",
+    keywords: ['le baiser de klimt', 'gustav klimt', 'the kiss klimt']
+  },
+  {
+    id: 'rodin_le_penseur',
+    name: "Le Penseur",
+    artist: "Auguste Rodin",
+    year: "1904",
+    medium: "Sculpture en bronze",
+    museum: "Musée Rodin, Paris",
+    movement: "Sculpture moderne",
+    url: "https://upload.wikimedia.org/wikipedia/commons/a/a5/Mus%C3%A9e_Rodin_1.jpg",
+    svgDataUri: toSvgDataUri(SVG_DA_VINCI_MONA_LISA),
+    caption: "Auguste Rodin, 'Le Penseur', 1904, Sculpture en bronze, Musée Rodin, Paris",
+    keywords: ['le penseur', 'auguste rodin', 'rodin']
   }
 ];
 
@@ -995,14 +1073,80 @@ export function convertGoogleDriveUrl(rawUrl: string): string {
 }
 
 /**
+ * Détecte si une URL d'image est l'ancienne carte générique noire de remplacement (`generateDynamicMuseumArtCard`)
+ * qui ne montre pas de véritable photographie d'œuvre d'art.
+ */
+export function isMuseumPlaceholderSvg(url?: string): boolean {
+  if (!url) return false;
+  const trimmed = url.trim();
+  if (!trimmed.startsWith('data:image/svg+xml') && !trimmed.startsWith('<svg')) return false;
+  return (
+    trimmed.includes('museum_wall') ||
+    trimmed.includes('Document%20iconographique') ||
+    trimmed.includes('Document iconographique') ||
+    trimmed.includes('gold_frame')
+  );
+}
+
+/**
+ * Sélectionne une véritable photographie d'œuvre d'art célèbre adaptée au thème de l'exercice
+ * lorsqu'un sujet d'Arts évoque une œuvre sans en citer un titre précis (ex: identité, autoportrait, sculpture).
+ */
+export function findThematicArtworkFallback(text: string): ArtworkItem {
+  const lower = (text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+  const byId = (id: string) => FAMOUS_ARTWORKS.find(a => a.id === id) || FAMOUS_ARTWORKS[0];
+
+  if (/\b(autoportrait|self-portrait|identit|identite|identity|portrait|visage|regard)\b/.test(lower)) {
+    return byId('van_gogh_autoportrait');
+  }
+  if (/\b(sculpture|statue|bronze|marbre|volume|3d|modelage)\b/.test(lower)) {
+    return byId('rodin_le_penseur');
+  }
+  if (/\b(islam|zellige|arabesque|calligraphie|mosquee|andalous|geometrie|patron|motif)\b/.test(lower)) {
+    return byId('art_islamique_alhambra');
+  }
+  if (/\b(vague|japon|mer|ocean|eau|estampe|gravure|paysage marin)\b/.test(lower)) {
+    return byId('hokusai_grande_vague');
+  }
+  if (/\b(guerre|paix|engage|liberte|revolution|societe|manifeste|histoire|politique)\b/.test(lower)) {
+    return byId('delacroix_liberte');
+  }
+  if (/\b(lumiere|impression|paysage|soleil|ciel|nuit|emotion|expression)\b/.test(lower)) {
+    return byId('van_gogh_starry_night');
+  }
+  if (/\b(abstrait|abstraction|primaire|ligne|carre|geometrique|moderne)\b/.test(lower)) {
+    return byId('mondrian_composition');
+  }
+  if (/\b(cubisme|deconstruction|fragment|perspective multiple)\b/.test(lower)) {
+    return byId('picasso_dora_maar');
+  }
+  return byId('vermeer_jeune_fille_perle');
+}
+
+/**
  * Résout une source d'image (URL, lien Google Drive, data URI, nom textuel d'oeuvre) et son contexte textuel.
- * Si une oeuvre d'art est reconnue, renvoie sa représentation vectorielle SVG garantie ou son URL proxy.
+ * Privilégie TOUJOURS la véritable photographie (lien enseignant ou photo réelle de l'oeuvre via proxy)
+ * plutôt qu'une carte générique ou un schéma vectoriel.
  */
 export function resolveArtworkOrImage(
   sourceUrl?: string,
   textContext?: string
-): { imageUrl: string; imageCaption: string; artwork?: ArtworkItem } | null {
+): { imageUrl: string; imageCaption: string; artwork?: ArtworkItem; fallbackSvgUrl?: string } | null {
   const srcRaw = (sourceUrl || '').trim();
+  const context = (textContext || '').trim();
+
+  // 0. Si c'est l'ancienne carte générique noire (sans vraie photo), remplacer automatiquement par une vraie photo d'œuvre !
+  if (isMuseumPlaceholderSvg(srcRaw)) {
+    const matchedFromCtx = findMatchingArtwork(context) || findThematicArtworkFallback(context);
+    return {
+      imageUrl: getSafeArtworkImageUrl(matchedFromCtx.url),
+      imageCaption: matchedFromCtx.caption,
+      artwork: matchedFromCtx,
+      fallbackSvgUrl: matchedFromCtx.svgDataUri,
+    };
+  }
+
   const isGoogleDriveLink =
     srcRaw.includes('drive.google.com') ||
     srcRaw.includes('lh3.googleusercontent.com') ||
@@ -1010,9 +1154,8 @@ export function resolveArtworkOrImage(
     srcRaw.startsWith('/api/image-proxy');
 
   const src = srcRaw.includes('drive.google.com') ? convertGoogleDriveUrl(srcRaw) : srcRaw;
-  const context = (textContext || '').trim();
 
-  // 1. PRIORITÉ ABSOLUE : Si l'enseignant a inséré un lien Google Drive (photo/figure Drive), toujours afficher la photo Drive !
+  // 1. PRIORITÉ ABSOLUE : Si l'enseignant a inséré un lien Google Drive ou une URL déjà proxifiée, toujours l'afficher !
   if (isGoogleDriveLink) {
     const finalUrl = srcRaw.startsWith('/api/image-proxy')
       ? srcRaw
@@ -1023,40 +1166,35 @@ export function resolveArtworkOrImage(
     };
   }
 
-  // 2. Si sourceUrl est déjà un SVG data URI ou SVG brut, il est parfait
+  // 2. Si sourceUrl est un schéma SVG scientifique/mathématique (pas une carte générique musée), le conserver
   if (src.startsWith('data:image/svg+xml') || src.startsWith('<svg')) {
     return { imageUrl: src, imageCaption: context || 'Schéma / Figure vectorielle' };
   }
 
-  // 3. Si sourceUrl est une image data:image/ standard ou chemin relatif local
+  // 3. Si sourceUrl est une image data:image/ standard (photo uploadée) ou chemin relatif local
   if (src.startsWith('data:image/') || src.startsWith('/')) {
     return { imageUrl: src, imageCaption: context || '' };
   }
 
-  // 4. Si sourceUrl est une URL HTTP/HTTPS externe personnalisée (qui n'est pas une URL Wikimedia par défaut du catalogue)
-  const isCatalogueUrl = FAMOUS_ARTWORKS.some(art => art.url === src);
-  if ((src.startsWith('http://') || src.startsWith('https://')) && !isCatalogueUrl) {
+  // 4. Si sourceUrl est une URL HTTP/HTTPS externe (photo collée par l'enseignant ou photo réelle Wikimedia)
+  if (src.startsWith('http://') || src.startsWith('https://')) {
+    const matchedCatalogue = FAMOUS_ARTWORKS.find(art => art.url === src);
     return {
       imageUrl: `/api/image-proxy?url=${encodeURIComponent(src)}`,
-      imageCaption: context || ''
+      imageCaption: context || matchedCatalogue?.caption || '',
+      artwork: matchedCatalogue,
+      fallbackSvgUrl: matchedCatalogue?.svgDataUri,
     };
   }
 
-  // 5. Sinon, vérifier si sourceUrl ou textContext correspond à une oeuvre d'art du catalogue
+  // 5. Sinon, vérifier si sourceUrl ou textContext correspond à une oeuvre d'art du catalogue -> RENVOYER SA VRAIE PHOTO !
   const matched = findMatchingArtwork(`${src} ${context}`);
   if (matched) {
     return {
-      imageUrl: matched.svgDataUri,
+      imageUrl: getSafeArtworkImageUrl(matched.url),
       imageCaption: matched.caption,
-      artwork: matched
-    };
-  }
-
-  // 6. Fallback URL HTTP/HTTPS externe
-  if (src.startsWith('http://') || src.startsWith('https://')) {
-    return {
-      imageUrl: `/api/image-proxy?url=${encodeURIComponent(src)}`,
-      imageCaption: context || ''
+      artwork: matched,
+      fallbackSvgUrl: matched.svgDataUri,
     };
   }
 

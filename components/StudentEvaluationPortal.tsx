@@ -4,16 +4,23 @@ import {
   ChevronRight, Save, Image as ImageIcon, Check, Lock, AlertTriangle, Palette, Compass, Ruler,
   Square, Circle, Triangle, Edit3, Calculator, Layers, List, Keyboard, X, Loader2
 } from 'lucide-react';
-import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentExercise, AssessmentSubQuestion } from '../types';
+import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentExercise, AssessmentSubQuestion, DesignStudentAttachment } from '../types';
 import { fetchAllStudents, normalizeMatricule, normalizeGradeLabel, convertGoogleDriveUrl, extractGoogleDriveId } from '../services/studentRosterService';
 import EvaluationPrintView from './EvaluationPrintView';
 import GeometricDrawingModal from './GeometricDrawingModal';
 import { ScientificCalculatorModal, MathSymbolsAndBracketsToolbar } from './ScientificCalculatorAndMathBar';
 import { isEnglishSubject } from '../services/criterialQuestionGeneratorService';
 import VirtualTabletKeyboard from './VirtualTabletKeyboard';
-import RichExerciseContent from './RichExerciseContent';
+import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
-import { resolveArtworkOrImage, findMatchingArtwork, generateDynamicMuseumArtCard, getSafeArtworkImageUrl } from '../services/artworkService';
+import DesignWorkUploader from './DesignWorkUploader';
+import {
+  resolveArtworkOrImage,
+  findMatchingArtwork,
+  generateDynamicMuseumArtCard,
+  getSafeArtworkImageUrl,
+  isMuseumPlaceholderSvg,
+} from '../services/artworkService';
 import { sanitizeExerciseVisualsForDisplay, stripHtmlTags } from '../services/educationalDiagramService';
 import {
   getEvaluationByAccessCode,
@@ -25,6 +32,7 @@ import {
   markStudentAccessUsed,
   flushPendingSubmissions,
   resolveMainExerciseResponseText,
+  isDesignSubject,
 } from '../services/onlineEvaluationService';
 
 interface StudentEvaluationPortalProps {
@@ -234,8 +242,8 @@ const SafeExerciseImage: React.FC<{
     );
   }
 
-  // 2. Si c'est un SVG data URI
-  if (activeUrl.startsWith('data:image/svg+xml')) {
+  // 2. Si c'est un SVG data URI (hors ancienne carte générique noire de musée)
+  if (activeUrl.startsWith('data:image/svg+xml') && !isMuseumPlaceholderSvg(activeUrl)) {
     return (
       <div className="my-3 p-3.5 bg-slate-50 border-2 border-slate-200 rounded-2xl text-center shadow-xs">
         <div className="w-full max-w-xl mx-auto aspect-[4/3] bg-white rounded-xl border border-slate-200 p-2 flex items-center justify-center overflow-hidden">
@@ -250,7 +258,7 @@ const SafeExerciseImage: React.FC<{
         <div className="mt-2.5 flex items-center justify-center gap-2 flex-wrap">
           {imageCaption && (
             <span className="text-xs text-slate-700 italic font-bold">
-              🖼️ {imageCaption}
+              🖼️ <InlineMathText text={imageCaption} />
             </span>
           )}
           {onZoom && (
@@ -267,7 +275,7 @@ const SafeExerciseImage: React.FC<{
     );
   }
 
-  // 3. Vérifier si la source ou la légende correspond à une oeuvre d'art connue du catalogue
+  // 3. Vérifier si la source ou la légende correspond à une oeuvre d'art connue du catalogue (PHOTO RÉELLE)
   const resolved = resolveArtworkOrImage(activeUrl, imageCaption);
   if (resolved && resolved.artwork) {
     return (
@@ -275,8 +283,14 @@ const SafeExerciseImage: React.FC<{
         <img
           src={resolved.imageUrl}
           alt={resolved.imageCaption}
+          referrerPolicy="no-referrer"
+          onError={e => {
+            if (resolved.fallbackSvgUrl && e.currentTarget.src !== resolved.fallbackSvgUrl) {
+              e.currentTarget.src = resolved.fallbackSvgUrl;
+            }
+          }}
           onClick={() => onZoom?.(resolved.imageUrl, resolved.imageCaption)}
-          className="max-h-80 max-w-full mx-auto object-contain rounded-xl shadow-xs cursor-zoom-in"
+          className="max-h-80 max-w-full mx-auto object-contain rounded-xl shadow-xs cursor-zoom-in bg-slate-950"
           title="Cliquer pour agrandir l'oeuvre d'art"
         />
         <div className="mt-2.5 inline-block text-left p-2.5 bg-slate-800/90 border border-slate-700 rounded-xl text-slate-200">
@@ -553,6 +567,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   // drawings stores:
   // - `${criterion}_${exIdx}` or `${criterion}_${exIdx}_sub_${subIdx}` -> dataUrl
   const [drawings, setDrawings] = useState<Record<string, string>>({});
+  // Travaux importés (images, vidéos, liens Drive) pour la matière Design
+  const [designAttachments, setDesignAttachments] = useState<DesignStudentAttachment[]>([]);
+  const [previewedIsDesign, setPreviewedIsDesign] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitRetryNotice, setSubmitRetryNotice] = useState<string | null>(null);
   const [submissionSyncStatus, setSubmissionSyncStatus] = useState<'idle' | 'synced' | 'pending_retry'>('idle');
@@ -591,8 +608,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   // Zoom lightbox photo / document
   const [zoomedDoc, setZoomedDoc] = useState<{ src: string; caption?: string } | null>(null);
 
-  // Détection automatique si l'évaluation est en anglais
+  // Détection automatique si l'évaluation est en anglais ou en Design
   const isEn = evaluation ? isEnglishSubject(evaluation.subject) : false;
+  const isDesignEval = isDesignSubject(evaluation?.subject);
 
   // Helper: Obtenir le numéro d'unité de l'évaluation
   const getEvaluationUnitNumber = (ev: OnlineEvaluation | null): string => {
@@ -615,6 +633,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   const examStartTimeRef = useRef(0);
   const answersRef = useRef(answers);
   const drawingsRef = useRef(drawings);
+  const designAttachmentsRef = useRef(designAttachments);
   const evaluationRef = useRef(evaluation);
   const studentNumberRef = useRef(studentNumber);
   const studentNameRef = useRef(studentName);
@@ -629,6 +648,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
   useEffect(() => { answersRef.current = answers; }, [answers]);
   useEffect(() => { drawingsRef.current = drawings; }, [drawings]);
+  useEffect(() => { designAttachmentsRef.current = designAttachments; }, [designAttachments]);
   useEffect(() => { evaluationRef.current = evaluation; }, [evaluation]);
   useEffect(() => { studentNumberRef.current = studentNumber; }, [studentNumber]);
   useEffect(() => { studentNameRef.current = studentName; }, [studentName]);
@@ -668,6 +688,28 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     };
   }, [submissionSyncStatus]);
 
+  // Détecter si le code saisi correspond à une évaluation de Design (pour afficher le bandeau approprié dès la connexion)
+  useEffect(() => {
+    const cleanCode = accessCode.trim().toUpperCase();
+    if (cleanCode.length < 4) {
+      setPreviewedIsDesign(false);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const evalData = await getEvaluationByAccessCode(cleanCode);
+        if (!cancelled && evalData) {
+          setPreviewedIsDesign(isDesignSubject(evalData.subject));
+        }
+      } catch {}
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [accessCode]);
+
   // Reconnaissance automatique du nom de l'élève uniquement LORSQUE l'élève saisit son Matricule exact (le matricule n'est jamais pré-rempli)
   useEffect(() => {
     const cleanCode = accessCode.trim().toUpperCase();
@@ -678,6 +720,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       try {
         const evalData = await getEvaluationByAccessCode(cleanCode);
         if (cancelled || !evalData) return;
+        setPreviewedIsDesign(isDesignSubject(evalData.subject));
         const matchedInEval = evalData.studentAccessCodes?.find(
           sc => sc.studentNumber && normalizeMatricule(sc.studentNumber) === enteredMat
         );
@@ -722,9 +765,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   };
 
   // ⏱️ Gestion du chronomètre réel résistant à la mise en veille de l'ordinateur/tablette
-  // RÈGLE : Si l'ordinateur ou la tablette se met en veille, l'évaluation NE se clôture PAS, mais le temps reste actif !
+  // RÈGLE : Pour la matière DESIGN uniquement, aucune clôture automatique ni compte à rebours limitant.
+  // Pour les autres matières, si l'ordinateur se met en veille, l'évaluation reste ouverte mais le temps reste actif.
   useEffect(() => {
     if (!evaluation || isLockedAlready || existingSubmission) return;
+    if (isDesignSubject(evaluation.subject)) return;
 
     const timerEndKey = `timer_end_${evaluation.accessCode}_${studentNumber}`;
     const initialDurationSec = evaluation.durationMinutes ? evaluation.durationMinutes * 60 : 45 * 60;
@@ -922,21 +967,31 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     const curNum = (studentNumberRef.current || studentNumber).trim();
     if (!curEval || !curNum || isLockedAlreadyRef.current) return;
 
-    // 1. Sauvegarde locale immédiate (avec repli texte-seul si quota localStorage atteint par un dessin lourd)
+    // 1. Sauvegarde locale immédiate (avec repli texte-seul si quota localStorage atteint par un dessin ou média lourd)
     try {
       const draftKey = `draft_eval_${curEval.accessCode}_${curNum}`;
+      const curAttachments = designAttachmentsRef.current || [];
       const payloadStr = JSON.stringify({
         answers: newAnswers,
         drawings: newDrawings,
+        designAttachments: curAttachments,
         updatedAt: new Date().toISOString(),
       });
       try {
         localStorage.setItem(draftKey, payloadStr);
       } catch {
-        // Ne jamais perdre les réponses écrites même si un dessin dépasse le quota localStorage
+        // Ne jamais perdre les réponses écrites ni les liens Drive même si une image/vidéo dépasse le quota localStorage
+        const lightAttachments = curAttachments.map(a =>
+          a.fileType === 'drive_link' ? a : { ...a, dataUrl: undefined }
+        );
         localStorage.setItem(
           draftKey,
-          JSON.stringify({ answers: newAnswers, drawings: {}, updatedAt: new Date().toISOString() })
+          JSON.stringify({
+            answers: newAnswers,
+            drawings: {},
+            designAttachments: lightAttachments,
+            updatedAt: new Date().toISOString(),
+          })
         );
       }
       setLastAutoSave(new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
@@ -1068,6 +1123,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       // CAS A : Une copie AUTO-ENREGISTRÉE en cours ('in_progress') existe sur le serveur -> reprendre exactement là où l'élève s'était arrêté !
       if (isPrevSubInProgress && prevSub && !isRetakeAuthorized) {
         const { prefilledAnswers, prefilledDrawings } = extractAnswersAndDrawingsFromSubmission(prevSub, evalData);
+        let restoredDesignAttachments: DesignStudentAttachment[] = Array.isArray(prevSub.designAttachments)
+          ? [...prevSub.designAttachments]
+          : [];
 
         // Fusionner également avec un éventuel brouillon local plus récent
         try {
@@ -1089,6 +1147,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                 }
               });
             }
+            if (Array.isArray(parsed.designAttachments) && restoredDesignAttachments.length === 0) {
+              restoredDesignAttachments = parsed.designAttachments;
+            }
           }
         } catch {}
 
@@ -1101,6 +1162,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         studentNameRef.current = prevSub.studentName || cleanName;
         answersRef.current = prefilledAnswers;
         drawingsRef.current = prefilledDrawings;
+        designAttachmentsRef.current = restoredDesignAttachments;
         isLockedAlreadyRef.current = false;
 
         setEvaluation(evalData);
@@ -1109,10 +1171,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         setIsLockedAlready(false);
         setAnswers(prefilledAnswers);
         setDrawings(prefilledDrawings);
+        setDesignAttachments(restoredDesignAttachments);
         setServerAutoSaveState('saved');
         setLastAutoSave(new Date(prevSub.lastAutoSavedAt || prevSub.submittedAt || Date.now()).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
         hasTriggeredViolationRef.current = false;
-        await enterFullscreen();
+        if (!isDesignSubject(evalData.subject)) {
+          await enterFullscreen();
+        }
         setIsValidating(false);
         return;
       }
@@ -1228,6 +1293,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
       let restoredAnswers: Record<string, string> = {};
       let restoredDrawings: Record<string, string> = {};
+      let restoredDesignAttachments: DesignStudentAttachment[] = [];
       const draftKey = `draft_eval_${evalData.accessCode}_${cleanNum}`;
       const savedDraft = localStorage.getItem(draftKey);
       if (savedDraft) {
@@ -1235,12 +1301,15 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           const parsed = JSON.parse(savedDraft);
           if (parsed.answers) restoredAnswers = parsed.answers;
           if (parsed.drawings) restoredDrawings = parsed.drawings;
+          if (Array.isArray(parsed.designAttachments)) restoredDesignAttachments = parsed.designAttachments;
         } catch {}
       }
       answersRef.current = restoredAnswers;
       drawingsRef.current = restoredDrawings;
+      designAttachmentsRef.current = restoredDesignAttachments;
       setAnswers(restoredAnswers);
       setDrawings(restoredDrawings);
+      setDesignAttachments(restoredDesignAttachments);
       setEvaluation(evalData);
 
       // 5. Marquer atomiquement uniquement le matricule de CET élève (sans écraser les autres élèves connectés)
@@ -1277,9 +1346,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         triggerServerAutoSave(true);
       }, 400);
 
-      // 6. Réinitialiser la surveillance et activer le mode plein écran obligatoire (Exigence brief)
+      // 6. Réinitialiser la surveillance et activer le mode plein écran (SAUF pour Design : aucune clôture automatique)
       hasTriggeredViolationRef.current = false;
-      await enterFullscreen();
+      if (!isDesignSubject(evalData.subject)) {
+        await enterFullscreen();
+      }
     } catch (err: any) {
       setLoginError(err.message || 'Erreur lors de la validation du code.');
     } finally {
@@ -1513,6 +1584,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       studentName: curName,
       isLocked: true,
       answers: formattedAnswers,
+      ...(isDesignSubject(curEval.subject) ? { designAttachments: designAttachmentsRef.current || [] } : {}),
     };
   };
 
@@ -1614,9 +1686,48 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   useEffect(() => {
     if (!isTakingExam) return;
 
+    const curIsDesign = isDesignSubject((evaluationRef.current || evaluation)?.subject);
+
     examStartTimeRef.current = Date.now();
     hasTriggeredViolationRef.current = false;
     hasBeaconSubmittedOnUnloadRef.current = false;
+
+    // ═══════════════════════════════════════════════════════════════════════════
+    // MATIÈRE DESIGN UNIQUEMENT : AUCUNE CLÔTURE AUTOMATIQUE !
+    // L'élève peut quitter, changer d'onglet, fermer et reprendre à tout moment.
+    // On sauvegarde simplement en brouillon ('in_progress') jusqu'à l'envoi manuel de sa copie.
+    // ═══════════════════════════════════════════════════════════════════════════
+    if (curIsDesign) {
+      const saveDesignDraftOnly = (useBeacon = false) => {
+        if (isLockedAlreadyRef.current || isSubmittingRef.current) return;
+        const { mergedAnswers, mergedDrawings } = collectLatestAnswersAndDrawings();
+        autoSaveDraftAnswers(mergedAnswers, mergedDrawings, false);
+        const draftPayload = buildSubmissionPayload();
+        if (draftPayload && draftPayload.studentNumber && draftPayload.studentName) {
+          if (useBeacon) {
+            sendBeaconAutoSave({ ...draftPayload, isLocked: false }, 'autosave');
+          } else {
+            triggerServerAutoSave(true);
+          }
+        }
+      };
+
+      const onVisibility = () => {
+        if (document.visibilityState === 'hidden') saveDesignDraftOnly(true);
+      };
+      const onBlur = () => saveDesignDraftOnly(false);
+      const onPageHide = () => saveDesignDraftOnly(true);
+
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('blur', onBlur);
+      window.addEventListener('pagehide', onPageHide);
+
+      return () => {
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('blur', onBlur);
+        window.removeEventListener('pagehide', onPageHide);
+      };
+    }
 
     // Garde d'historique navigateur pour intercepter le bouton "Précédent" / geste retour tablette
     try {
@@ -1940,6 +2051,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         submissionReason:
           reason || (forceAutoSubmit ? 'Clôture automatique de l\'évaluation' : 'Soumission manuelle par l\'élève'),
         answers: formattedAnswers,
+        ...(isDesignSubject(curEval.subject) ? { designAttachments: designAttachmentsRef.current || [] } : {}),
       };
 
       setSubmitRetryNotice('Enregistrement sécurisé sur le serveur en cours...');
@@ -2044,18 +2156,33 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
               </div>
             )}
 
-            <div className="mb-4 bg-amber-50/90 border-2 border-amber-300 text-amber-950 p-4 rounded-2xl text-xs space-y-2 shadow-xs">
-              <div className="flex items-center gap-2 font-black text-amber-900 text-sm">
-                <ShieldCheck size={18} className="text-amber-700 flex-shrink-0" />
-                <span>Mode Examen Sécurisé & Plein Écran Obligatoire</span>
+            {previewedIsDesign ? (
+              <div className="mb-4 bg-teal-50/95 border-2 border-teal-300 text-teal-950 p-4 rounded-2xl text-xs space-y-2 shadow-xs">
+                <div className="flex items-center gap-2 font-black text-teal-900 text-sm">
+                  <ShieldCheck size={18} className="text-teal-700 flex-shrink-0" />
+                  <span>🎨 Mode Projet Design — Reprise libre sans clôture automatique</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-teal-900 font-medium">
+                  Pour la matière <strong>Design</strong>, vous pouvez enregistrer votre travail, importer vos images et vidéos, et <strong>revenir continuer à tout moment</strong> avec ce code et votre matricule.
+                </p>
+                <div className="bg-white/85 p-2.5 rounded-xl border border-teal-200 text-[11px] text-teal-800 font-bold">
+                  ✓ Votre évaluation ne sera clôturée et verrouillée que lorsque vous cliquerez volontairement sur « Soumettre ma copie ».
+                </div>
               </div>
-              <p className="text-[11px] leading-relaxed text-amber-900 font-medium">
-                Dès que vous cliquerez sur <strong>« Commencer l'évaluation »</strong>, votre navigateur passera obligatoirement en <strong>plein écran</strong>.
-              </p>
-              <div className="bg-white/80 p-2.5 rounded-xl border border-amber-200 text-[11px] text-rose-700 font-bold">
-                ⚠️ Il est formellement interdit de quitter le plein écran ou d'ouvrir un autre onglet. Si vous le faites, votre examen sera <u>automatiquement terminé et remis</u>.
+            ) : (
+              <div className="mb-4 bg-amber-50/90 border-2 border-amber-300 text-amber-950 p-4 rounded-2xl text-xs space-y-2 shadow-xs">
+                <div className="flex items-center gap-2 font-black text-amber-900 text-sm">
+                  <ShieldCheck size={18} className="text-amber-700 flex-shrink-0" />
+                  <span>Mode Examen Sécurisé & Plein Écran Obligatoire</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-amber-900 font-medium">
+                  Dès que vous cliquerez sur <strong>« Commencer l'évaluation »</strong>, votre navigateur passera obligatoirement en <strong>plein écran</strong>.
+                </p>
+                <div className="bg-white/80 p-2.5 rounded-xl border border-amber-200 text-[11px] text-rose-700 font-bold">
+                  ⚠️ Il est formellement interdit de quitter le plein écran ou d'ouvrir un autre onglet. Si vous le faites, votre examen sera <u>automatiquement terminé et remis</u>.
+                </div>
               </div>
-            </div>
+            )}
 
             <form onSubmit={handleValidateAccess} className="space-y-4">
               <div>
@@ -2342,7 +2469,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                         <span className={`w-6 h-6 rounded-md ${colors.badge} text-white text-xs font-black flex items-center justify-center`}>
                           {ans.criterion}
                         </span>
-                        <span className="font-bold text-sm text-slate-800">{ans.exerciseTitle}</span>
+                        <span className="font-bold text-sm text-slate-800">
+                          <InlineMathText text={ans.exerciseTitle} />
+                        </span>
                       </div>
                       {isGraded && ans.score !== undefined && (
                         <span className={`text-xs font-black ${colors.text} ${colors.light} px-2.5 py-1 rounded-lg`}>
@@ -2359,7 +2488,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                     )}
 
                     <div className="text-xs text-slate-600 bg-slate-50 p-3 rounded-xl border border-slate-100 leading-relaxed">
-                      {ans.questionContent}
+                      <RichExerciseContent content={ans.questionContent} className="text-xs sm:text-xs" />
                     </div>
 
                     {/* Affichage des réponses par sous-question si présentes */}
@@ -2423,6 +2552,17 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                 );
               })}
             </div>
+          )}
+
+          {/* 📁 TRAVAUX DESIGN IMPORTÉS (Images, Vidéos & Liens Drive) */}
+          {isDesignEval && existingSubmission?.designAttachments && existingSubmission.designAttachments.length > 0 && (
+            <DesignWorkUploader
+              attachments={existingSubmission.designAttachments}
+              studentName={existingSubmission.studentName || studentName}
+              unitNumber={getEvaluationUnitNumber(evaluation)}
+              unitTitle={evaluation.unitTitle || evaluation.title}
+              readOnly={true}
+            />
           )}
 
           {/* 🎓 APPRÉCIATION GÉNÉRALE EN FIN DE COPIE (BILAN GLOBAL DE L'ÉVALUATION) */}
@@ -2541,25 +2681,49 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
   return (
     <div className="fixed inset-0 z-[9999] overflow-y-auto bg-slate-100 text-slate-900 flex flex-col select-text">
-      {/* 🛡️ BANNIÈRE MODE PLEIN ÉCRAN PERSISTANT */}
+      {/* 🛡️ BANNIÈRE MODE PLEIN ÉCRAN (ou BANDEAU CONTINUITÉ DESIGN SANS CLÔTURE AUTO) */}
       {isTakingExam && (
-        <div className="bg-slate-900 text-white px-4 py-1.5 flex items-center justify-between gap-3 text-[11px] shadow-sm border-b border-slate-800">
-          <div className="flex items-center gap-2">
-            <ShieldCheck size={15} className="text-emerald-400 flex-shrink-0" />
-            <span>
-              <strong>Mode Plein Écran Sécurisé Actif :</strong> Si vous quittez la page ou appuyez sur <strong>Échap (Esc)</strong>, un message de confirmation vous préviendra que l'examen sera clôturé et vos réponses envoyées immédiatement. En cas de fermeture de l'onglet, vos réponses sont envoyées automatiquement.
-            </span>
-          </div>
-          {!isFullscreen && (
+        isDesignEval ? (
+          <div className="bg-gradient-to-r from-teal-800 via-teal-700 to-cyan-800 text-white px-4 py-2 flex items-center justify-between gap-3 text-[11px] shadow-sm border-b border-teal-900 flex-wrap">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={15} className="text-teal-200 flex-shrink-0" />
+              <span>
+                <strong>🎨 Mode Design (Aucune clôture automatique) :</strong> Vos réponses, images et vidéos sont enregistrées automatiquement. Vous pouvez quitter et reprendre votre évaluation à tout moment. Elle ne sera clôturée que lorsque vous cliquerez sur <strong>« Soumettre ma copie »</strong>.
+              </span>
+            </div>
             <button
               type="button"
-              onClick={enterFullscreen}
-              className="px-3 py-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-lg text-[11px] transition shadow-xs flex-shrink-0"
+              onClick={async () => {
+                const { mergedAnswers, mergedDrawings } = collectLatestAnswersAndDrawings();
+                autoSaveDraftAnswers(mergedAnswers, mergedDrawings, true);
+                await triggerServerAutoSave(true);
+                onExit();
+              }}
+              className="px-3 py-1 bg-white hover:bg-teal-50 text-teal-900 font-black rounded-lg text-[11px] transition shadow-xs flex-shrink-0 inline-flex items-center gap-1"
             >
-               Plein écran intégral
+              <Save size={12} />
+              <span>Sauvegarder et reprendre plus tard</span>
             </button>
-          )}
-        </div>
+          </div>
+        ) : (
+          <div className="bg-slate-900 text-white px-4 py-1.5 flex items-center justify-between gap-3 text-[11px] shadow-sm border-b border-slate-800">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={15} className="text-emerald-400 flex-shrink-0" />
+              <span>
+                <strong>Mode Plein Écran Sécurisé Actif :</strong> Si vous quittez la page ou appuyez sur <strong>Échap (Esc)</strong>, un message de confirmation vous préviendra que l'examen sera clôturé et vos réponses envoyées immédiatement. En cas de fermeture de l'onglet, vos réponses sont envoyées automatiquement.
+              </span>
+            </div>
+            {!isFullscreen && (
+              <button
+                type="button"
+                onClick={enterFullscreen}
+                className="px-3 py-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-lg text-[11px] transition shadow-xs flex-shrink-0"
+              >
+                 Plein écran intégral
+              </button>
+            )}
+          </div>
+        )
       )}
 
       {/* ── TOP BAR STICKY AVEC CHRONO, CALCULATRICE, CLAVIER & PROGRESSION ── */}
@@ -2657,15 +2821,22 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
               </button>
             </div>
 
-            {/* ⏱️ CHRONOMÈTRE */}
-            <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black shadow-inner transition ${
-              isTimeCritical
-                ? 'bg-rose-100 text-rose-700 border border-rose-300 animate-pulse'
-                : 'bg-purple-100 text-purple-900 border border-purple-200'
-            }`}>
-              <Clock size={14} className={isTimeCritical ? 'text-rose-600' : 'text-purple-600'} />
-              <span>{formatTimeRemaining(secondsRemaining)}</span>
-            </div>
+            {/* ⏱️ CHRONOMÈTRE (Masqué et désactivé pour la matière Design uniquement) */}
+            {isDesignEval ? (
+              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black bg-teal-100 text-teal-900 border border-teal-300">
+                <span>🎨</span>
+                <span>Reprise libre</span>
+              </div>
+            ) : (
+              <div className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-black shadow-inner transition ${
+                isTimeCritical
+                  ? 'bg-rose-100 text-rose-700 border border-rose-300 animate-pulse'
+                  : 'bg-purple-100 text-purple-900 border border-purple-200'
+              }`}>
+                <Clock size={14} className={isTimeCritical ? 'text-rose-600' : 'text-purple-600'} />
+                <span>{formatTimeRemaining(secondsRemaining)}</span>
+              </div>
+            )}
 
             {/* Progression & Auto-enregistrement continu */}
             <div className="hidden md:flex items-center gap-1.5 bg-slate-100 px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-700">
@@ -2973,8 +3144,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                       .join(' ');
                     const isCustomImage = Boolean(
                       ex.imageUrl &&
+                      !isMuseumPlaceholderSvg(ex.imageUrl) &&
                       (ex.imageUrl.includes('drive.google.com') ||
                        ex.imageUrl.includes('googleusercontent.com') ||
+                       ex.imageUrl.startsWith('http://') ||
+                       ex.imageUrl.startsWith('https://') ||
                        ex.imageUrl.startsWith('data:image/') ||
                        ex.imageUrl.startsWith('/api/image-proxy'))
                     );
@@ -3005,7 +3179,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               Exercice {exerciseNum}
                             </span>
                             <h4 className="font-black text-base sm:text-lg text-slate-900">
-                              {stripHtmlTags(ex.title || `Exercice ${exerciseNum}`)}
+                              <InlineMathText text={stripHtmlTags(ex.title || `Exercice ${exerciseNum}`)} />
                             </h4>
                           </div>
                           <div className="flex items-center gap-2">
@@ -3027,7 +3201,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                           <div className="bg-amber-50/70 border-2 border-amber-200 border-l-4 border-l-amber-600 rounded-2xl p-4 sm:p-5 space-y-2 shadow-2xs">
                             <div className="flex items-center gap-2 text-xs font-black uppercase tracking-wider text-amber-900 border-b border-amber-200/70 pb-1.5">
                               <span>📚</span>
-                              <span>{stripHtmlTags(ex.documentTitle || 'Document de référence')}</span>
+                              <InlineMathText text={stripHtmlTags(ex.documentTitle || 'Document de référence')} />
                             </div>
                             <RichExerciseContent
                               content={ex.documentContent}
@@ -3208,7 +3382,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                               }`}>
                                                 {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
                                               </div>
-                                              <span className="text-sm">{opt}</span>
+                                              <span className="text-sm">
+                                                <InlineMathText text={opt} />
+                                              </span>
                                             </div>
                                           );
                                         })}
@@ -3403,7 +3579,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                         }`}>
                                           {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
                                         </div>
-                                        <span className="text-sm">{opt}</span>
+                                        <span className="text-sm">
+                                          <InlineMathText text={opt} />
+                                        </span>
                                       </div>
                                     );
                                   })}
@@ -3535,6 +3713,21 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             );
           })}
         </div>
+
+        {/* 📁 ESPACE D'IMPORT DES TRAVAUX DESIGN (Images, Vidéos & Dossier Google Drive) — MATIÈRE DESIGN UNIQUEMENT */}
+        {isDesignEval && (
+          <DesignWorkUploader
+            attachments={designAttachments}
+            studentName={studentName}
+            unitNumber={getEvaluationUnitNumber(evaluation)}
+            unitTitle={evaluation.unitTitle || evaluation.title}
+            onChange={nextList => {
+              designAttachmentsRef.current = nextList;
+              setDesignAttachments(nextList);
+              autoSaveDraftAnswers(answersRef.current, drawingsRef.current, true);
+            }}
+          />
+        )}
 
         {/* Navigation bas de page */}
         <div className="flex items-center justify-between pt-4 border-t border-slate-200">

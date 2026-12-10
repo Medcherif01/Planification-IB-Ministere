@@ -8,6 +8,7 @@ import {
 } from './educationalDiagramService';
 import { resolveArtworkOrImage } from './artworkService';
 import { getCriteriaSync, isLanguageAcquisitionSubject } from './ibCriteriaService';
+import { formatMathAndScienceToHtml } from './mathScientificFormatter';
 
 /**
  * Convertit les tableaux au format Markdown (| entête 1 | entête 2 |) en balises HTML <table> propres.
@@ -310,6 +311,9 @@ export function formatProfessionalHtml(content?: string): string {
     str = convertMarkdownTablesToHtml(str);
   }
 
+  // Protéger les multiplications numériques (ex: 3 * 10^8) avant le passage Markdown italique (*...*)
+  str = str.replace(/(\d|\))\s*\*\s*(\d|\()/g, '$1 × $2');
+
   // Conversion systématique des symboles Markdown (**gras**, *italique*, ###) en balises HTML propres
   str = convertMarkdownInlineToHtml(str);
 
@@ -344,6 +348,10 @@ export function formatProfessionalHtml(content?: string): string {
 
   // Mettre automatiquement en gras les mots-clés de consigne IB (Calculer, Justifier, Expliquer, Déterminer...)
   str = highlightCommandTermsInHtml(str);
+
+  // Formatage rigoureux des expressions mathématiques et scientifiques (fractions, racines, exposants, indices, chimie)
+  // Exécuté APRÈS le nettoyage des attributs class/style pour préserver .math-frac, .math-sqrt, <sup>, <sub>
+  str = formatMathAndScienceToHtml(str);
 
   return str.trim();
 }
@@ -482,6 +490,7 @@ ${isEn ? `0. LANGUAGE REQUIREMENT (100% ENGLISH MANDATORY):
      * <ul> et <li> pour les listes de données chiffrées, hypothèses ou consignes par étapes.
      * <table> avec <thead>, <tbody>, <tr>, <th>, <td> pour les tableaux de données, textes supports ou tableaux comparatifs.
    - Le balisage doit être du HTML pur et propre (sans classes polluantes comme class="mb-2", sans styles inline).
+   - ÉCRITURE MATHÉMATIQUE ET SCIENTIFIQUE RIGOUREUSE (ZÉRO SYMBOLE LATEX BRUT) : N'écris JAMAIS de délimiteurs bruts $...$, $$...$$, \\(...\\), \\[...\\] ni de commandes brutes comme \\frac, \\times, \\sqrt, ^, _ dans le texte visible. Utilise TOUJOURS une écriture mathématique et scientifique HTML/Unicode propre : <sup>2</sup>, <sup>−3</sup>, <sub>2</sub> (ex: x<sup>2</sup>, 10<sup>−3</sup>, H<sub>2</sub>O, CO<sub>2</sub>, m·s<sup>−2</sup>, ×, ÷, ≤, ≥, ≠, ≈, √, π, Δ, →).
 
 5. COURBES, FIGURES, SCHÉMAS & DIAGRAMMES SUR-MESURE (EXIGENCE STRICTE DE COMPATIBILITÉ) :
    - RÈGLE ESSENTIELLE : Si et seulement si un exercice exploite ou fait référence à un schéma, une figure géométrique ou une courbe, LA FIGURE DOIT ÊTRE ENTIÈREMENT ET STRICTEMENT COMPATIBLE avec le texte de l'exercice.

@@ -5,7 +5,7 @@ import { OnlineEvaluation, StudentSubmission, AssessmentSubQuestion, StudentAnsw
 import { isEnglishSubject } from '../services/criterialQuestionGeneratorService';
 import { stripHtmlTags, sanitizeExerciseVisualsForDisplay } from '../services/educationalDiagramService';
 import { formatProfessionalHtml } from '../services/evaluationAiOptimizerService';
-import { resolveArtworkOrImage, generateDynamicMuseumArtCard } from '../services/artworkService';
+import { resolveArtworkOrImage, generateDynamicMuseumArtCard, isMuseumPlaceholderSvg } from '../services/artworkService';
 import { convertGoogleDriveUrl } from '../services/studentRosterService';
 import {
   resolveStudentAnswerForExercise,
@@ -61,8 +61,8 @@ function PrintSafeImage({
     );
   }
 
-  // 2. Si SVG data URI
-  if (activeUrl.startsWith('data:image/svg+xml')) {
+  // 2. Si SVG data URI (hors ancienne carte générique noire de musée)
+  if (activeUrl.startsWith('data:image/svg+xml') && !isMuseumPlaceholderSvg(activeUrl)) {
     return (
       <div className="my-2.5 p-2 bg-slate-50 border border-slate-300 rounded text-center avoid-break">
         <img
@@ -79,7 +79,7 @@ function PrintSafeImage({
     );
   }
 
-  // 3. Résolution d'oeuvres d'art
+  // 3. Résolution d'oeuvres d'art (photo réelle avec repli vectoriel hors-ligne)
   const resolved = resolveArtworkOrImage(activeUrl, imageCaption);
   if (resolved && resolved.artwork) {
     return (
@@ -87,6 +87,12 @@ function PrintSafeImage({
         <img
           src={resolved.imageUrl}
           alt={resolved.imageCaption}
+          referrerPolicy="no-referrer"
+          onError={e => {
+            if (resolved.fallbackSvgUrl && e.currentTarget.src !== resolved.fallbackSvgUrl) {
+              e.currentTarget.src = resolved.fallbackSvgUrl;
+            }
+          }}
           className="max-h-56 max-w-full mx-auto object-contain rounded"
         />
         <div className="mt-1 text-[9.5px] text-slate-800 font-bold">
@@ -1344,6 +1350,34 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
             );
           })}
         </main>
+
+        {/* Travaux Design importés (images / vidéos / liens Drive) */}
+        {submission?.designAttachments && submission.designAttachments.length > 0 && (
+          <section className="mt-4 p-3 border border-teal-300 bg-teal-50/40 rounded avoid-break space-y-2">
+            <h4 className="text-[11px] font-black text-teal-900 uppercase">
+              📁 Travaux Design joints par l'élève ({submission.designAttachments.length})
+            </h4>
+            <div className="grid grid-cols-2 gap-2">
+              {submission.designAttachments.map(att => (
+                <div key={att.id} className="bg-white border border-slate-200 rounded p-2 text-[10px] space-y-1">
+                  <div className="font-bold text-slate-900">
+                    {att.fileType === 'image' ? '🖼️' : att.fileType === 'video' ? '🎬' : '☁️'} {att.name}
+                  </div>
+                  {att.fileType === 'image' && (att.dataUrl || att.url) && (
+                    <img
+                      src={att.dataUrl || convertGoogleDriveUrl(att.url || '')}
+                      alt={att.name}
+                      className="max-h-36 max-w-full mx-auto object-contain rounded border border-slate-100"
+                    />
+                  )}
+                  {att.url && (
+                    <div className="text-[9px] text-blue-700 break-all">{att.url}</div>
+                  )}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* ── 5. BILAN DE L'ÉVALUATION ET SIGNATURES OFFICIELLES ── */}
         <footer className="mt-6 pt-3 border-t-2 border-slate-900 avoid-break text-xs space-y-2.5">

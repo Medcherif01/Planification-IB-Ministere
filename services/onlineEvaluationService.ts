@@ -1,6 +1,23 @@
 import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentData, AssessmentExercise, AssessmentSubQuestion } from '../types';
 import { sanitizeExerciseVisualsForDisplay, stripHtmlTags } from './educationalDiagramService';
 import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse } from './evaluationAiOptimizerService';
+import { isMuseumPlaceholderSvg } from './artworkService';
+
+export const DESIGN_DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1aIxnSF2DgegT8Ltxl6wQF_YuO4aQJTsp';
+
+/**
+ * Détermine si la matière de l'évaluation est le Design (Design, Design numérique, Design produit...).
+ * Pour la matière Design uniquement : aucune clôture automatique, reprise libre à tout moment
+ * jusqu'à l'envoi définitif de la copie, et import des travaux (images/vidéos) + dossier Drive dédié.
+ */
+export function isDesignSubject(subject?: string): boolean {
+  if (!subject) return false;
+  const normalized = subject
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  return /\bdesign\b/.test(normalized);
+}
 
 const API_BASE = '/api/online-evaluations';
 const LOCAL_STORAGE_EVALS_KEY = 'ib_online_evaluations_cache';
@@ -228,8 +245,11 @@ export function normalizeEvaluationForCleanDisplay(
         .join(' ');
       const isTeacherCustomImage = Boolean(
         ex.imageUrl &&
+        !isMuseumPlaceholderSvg(ex.imageUrl) &&
         (ex.imageUrl.includes('drive.google.com') ||
          ex.imageUrl.includes('googleusercontent.com') ||
+         ex.imageUrl.startsWith('http://') ||
+         ex.imageUrl.startsWith('https://') ||
          ex.imageUrl.startsWith('data:image/') ||
          ex.imageUrl.startsWith('/api/image-proxy'))
       );

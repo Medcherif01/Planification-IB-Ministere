@@ -16,9 +16,15 @@ import { ScientificCalculatorModal, MathSymbolsAndBracketsToolbar } from './Scie
 import { isEnglishSubject, GenerateQuestionOptions } from '../services/criterialQuestionGeneratorService';
 import GenerateCriterialQuestionModal from './GenerateCriterialQuestionModal';
 import EvaluationPrintView from './EvaluationPrintView';
-import RichExerciseContent from './RichExerciseContent';
+import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
-import { resolveArtworkOrImage, convertGoogleDriveUrl } from '../services/artworkService';
+import {
+  resolveArtworkOrImage,
+  convertGoogleDriveUrl,
+  FAMOUS_ARTWORKS,
+  getSafeArtworkImageUrl,
+  isMuseumPlaceholderSvg,
+} from '../services/artworkService';
 import { extractGoogleDriveId } from '../services/studentRosterService';
 import { normalizeEvaluationForCleanDisplay } from '../services/onlineEvaluationService';
 import { getCriteriaSync, getStandardIBCriterion } from '../services/ibCriteriaService';
@@ -1742,7 +1748,7 @@ Réponds en JSON strict avec ce format :
                           className="p-2 bg-white border border-blue-300 rounded-xl"
                         />
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <label className="px-3 py-1.5 bg-white hover:bg-blue-100 text-blue-900 border border-blue-300 rounded-xl font-bold cursor-pointer inline-flex items-center gap-1.5">
                           <FolderOpen size={13} />
                           <span>Importer une image depuis l'ordinateur / tablette</span>
@@ -1753,6 +1759,29 @@ Réponds en JSON strict avec ce format :
                             className="hidden"
                           />
                         </label>
+                      </div>
+                      <div className="pt-2 border-t border-blue-200/80 space-y-1.5">
+                        <span className="text-[10px] font-black text-blue-950 uppercase block">
+                          🎨 Ou choisir une véritable photographie d'œuvre d'art célèbre (1 clic) :
+                        </span>
+                        <div className="flex flex-wrap gap-1.5">
+                          {FAMOUS_ARTWORKS.map(art => (
+                            <button
+                              key={art.id}
+                              type="button"
+                              onClick={() =>
+                                handleUpdateExerciseField(safeCritIdx, safeExIdx, {
+                                  imageUrl: getSafeArtworkImageUrl(art.url),
+                                  imageCaption: art.caption,
+                                })
+                              }
+                              className="px-2 py-1 bg-white hover:bg-blue-100 border border-blue-200 rounded-lg text-[10px] font-bold text-slate-800 transition"
+                              title={`${art.name} — ${art.artist} (${art.year})`}
+                            >
+                              🖼️ {art.name}
+                            </button>
+                          ))}
+                        </div>
                       </div>
                     </div>
                   )}
@@ -1891,21 +1920,38 @@ Réponds en JSON strict avec ce format :
                           ✕ Supprimer
                         </button>
                       </div>
-                      {activeEx.imageUrl.startsWith('<svg') ? (
+                      {activeEx.imageUrl.startsWith('<svg') && !isMuseumPlaceholderSvg(activeEx.imageUrl) ? (
                         <div
                           className="max-h-56 mx-auto flex items-center justify-center [&>svg]:max-h-56 [&>svg]:w-auto"
                           dangerouslySetInnerHTML={{ __html: activeEx.imageUrl }}
                         />
-                      ) : (
-                        <img
-                          src={resolveArtworkOrImage(activeEx.imageUrl, activeEx.imageCaption)?.imageUrl || convertGoogleDriveUrl(activeEx.imageUrl) || activeEx.imageUrl}
-                          alt={stripHtmlTags(activeEx.imageCaption || 'Illustration')}
-                          referrerPolicy="no-referrer"
-                          className="max-h-56 mx-auto rounded-lg border border-slate-200 bg-white object-contain"
-                        />
-                      )}
+                      ) : (() => {
+                        const resolvedArt = resolveArtworkOrImage(
+                          activeEx.imageUrl,
+                          `${activeEx.title || ''} ${activeEx.imageCaption || ''}`
+                        );
+                        const displaySrc =
+                          resolvedArt?.imageUrl ||
+                          convertGoogleDriveUrl(activeEx.imageUrl) ||
+                          activeEx.imageUrl;
+                        return (
+                          <img
+                            src={displaySrc}
+                            alt={stripHtmlTags(resolvedArt?.imageCaption || activeEx.imageCaption || 'Illustration')}
+                            referrerPolicy="no-referrer"
+                            onError={e => {
+                              if (resolvedArt?.fallbackSvgUrl && e.currentTarget.src !== resolvedArt.fallbackSvgUrl) {
+                                e.currentTarget.src = resolvedArt.fallbackSvgUrl;
+                              }
+                            }}
+                            className="max-h-60 mx-auto rounded-lg border border-slate-200 bg-white object-contain"
+                          />
+                        );
+                      })()}
                       {activeEx.imageCaption && (
-                        <p className="text-xs font-bold text-slate-700 italic">{stripHtmlTags(activeEx.imageCaption)}</p>
+                        <p className="text-xs font-bold text-slate-700 italic">
+                          <InlineMathText text={stripHtmlTags(activeEx.imageCaption)} />
+                        </p>
                       )}
                     </div>
                   )}
@@ -2493,7 +2539,9 @@ Réponds en JSON strict avec ce format :
                               <span className={`px-3.5 py-1.5 rounded-xl text-xs font-black text-white ${activeColors.badge}`}>
                                 Exercice {exerciseNum}
                               </span>
-                              <h4 className="font-black text-base text-slate-900">{ex.title}</h4>
+                              <h4 className="font-black text-base text-slate-900">
+                                <InlineMathText text={ex.title} />
+                              </h4>
                             </div>
                             <button
                               type="button"
@@ -2512,32 +2560,130 @@ Réponds en JSON strict avec ce format :
                           {ex.documentContent && (
                             <div className="bg-amber-50/70 border-2 border-amber-200 border-l-4 border-l-amber-600 rounded-2xl p-4 space-y-1.5">
                               <div className="text-xs font-black uppercase text-amber-900">
-                                📚 {stripHtmlTags(ex.documentTitle || 'Document de référence')}
+                                📚 <InlineMathText text={stripHtmlTags(ex.documentTitle || 'Document de référence')} />
                               </div>
                               <RichExerciseContent content={ex.documentContent} className="text-sm text-slate-800 font-serif leading-relaxed" />
                             </div>
                           )}
 
-                          {ex.imageUrl && (
-                            <div className="my-2 p-3 bg-slate-50 border border-slate-200 rounded-2xl text-center">
-                              {ex.imageUrl.startsWith('<svg') ? (
-                                <div
-                                  className="max-h-64 mx-auto flex items-center justify-center [&>svg]:max-h-64"
-                                  dangerouslySetInnerHTML={{ __html: ex.imageUrl }}
-                                />
-                              ) : (
-                                <img
-                                  src={resolveArtworkOrImage(ex.imageUrl, ex.imageCaption)?.imageUrl || convertGoogleDriveUrl(ex.imageUrl) || ex.imageUrl}
-                                  alt={stripHtmlTags(ex.imageCaption || 'Figure')}
-                                  referrerPolicy="no-referrer"
-                                  className="max-h-64 mx-auto rounded-xl border border-slate-200 bg-white object-contain"
-                                />
-                              )}
-                              {ex.imageCaption && (
-                                <p className="text-xs font-bold text-slate-700 italic mt-2">🖼️ {stripHtmlTags(ex.imageCaption)}</p>
-                              )}
-                            </div>
-                          )}
+                          {(() => {
+                            const isArtContext =
+                              /art|plastique|visuel|musique|oeuvre|œuvre|tableau|peinture|autoportrait|sculpture/i.test(
+                                `${draftEval.subject || ''} ${ex.title || ''} ${ex.content || ''}`
+                              );
+                            const resolvedVisual = ex.imageUrl
+                              ? resolveArtworkOrImage(
+                                  ex.imageUrl,
+                                  `${ex.title || ''} ${ex.imageCaption || ''} ${stripHtmlTags(ex.content || '').slice(0, 200)}`
+                                )
+                              : null;
+                            const finalImgSrc =
+                              resolvedVisual?.imageUrl ||
+                              (ex.imageUrl ? convertGoogleDriveUrl(ex.imageUrl) || ex.imageUrl : '');
+                            const finalCaption =
+                              (isMuseumPlaceholderSvg(ex.imageUrl) && resolvedVisual?.imageCaption)
+                                ? resolvedVisual.imageCaption
+                                : ex.imageCaption || resolvedVisual?.imageCaption || '';
+
+                            if (!ex.imageUrl && !isArtContext) return null;
+
+                            return (
+                              <div className="my-2 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-3">
+                                {ex.imageUrl ? (
+                                  <div className="text-center">
+                                    {ex.imageUrl.startsWith('<svg') && !isMuseumPlaceholderSvg(ex.imageUrl) ? (
+                                      <div
+                                        className="max-h-72 mx-auto flex items-center justify-center [&>svg]:max-h-72"
+                                        dangerouslySetInnerHTML={{ __html: ex.imageUrl }}
+                                      />
+                                    ) : (
+                                      <img
+                                        src={finalImgSrc}
+                                        alt={stripHtmlTags(finalCaption || 'Œuvre / Figure')}
+                                        referrerPolicy="no-referrer"
+                                        onError={e => {
+                                          if (resolvedVisual?.fallbackSvgUrl && e.currentTarget.src !== resolvedVisual.fallbackSvgUrl) {
+                                            e.currentTarget.src = resolvedVisual.fallbackSvgUrl;
+                                          }
+                                        }}
+                                        className="max-h-72 mx-auto rounded-xl border border-slate-200 bg-white object-contain shadow-xs"
+                                      />
+                                    )}
+                                    {finalCaption && (
+                                      <p className="text-xs font-bold text-slate-700 italic mt-2">
+                                        🖼️ <InlineMathText text={stripHtmlTags(finalCaption)} />
+                                      </p>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <div className="text-center py-3 text-xs text-slate-600 font-semibold">
+                                    🖼️ Aucune photo d'œuvre d'art définie pour cet exercice — collez un lien d'image réel ou choisissez une œuvre ci-dessous :
+                                  </div>
+                                )}
+
+                                {/* Barre rapide enseignant : coller manuellement le lien d'une vraie œuvre ou choisir une photo réelle */}
+                                <div className="bg-white border border-blue-200 rounded-xl p-2.5 flex flex-col sm:flex-row items-stretch sm:items-center gap-2 text-xs">
+                                  <span className="font-black text-blue-900 whitespace-nowrap flex items-center gap-1">
+                                    🔗 Photo / Œuvre réelle :
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={ex.imageUrl && !ex.imageUrl.startsWith('data:') && !ex.imageUrl.startsWith('<svg') ? ex.imageUrl : ''}
+                                    onChange={e => {
+                                      const raw = e.target.value.trim();
+                                      const converted = raw.includes('drive.google.com') ? convertGoogleDriveUrl(raw) : raw;
+                                      handleUpdateExerciseField(critIdx, exIdx, { imageUrl: converted });
+                                    }}
+                                    placeholder="Collez le lien direct d'une œuvre (URL photo ou Google Drive)..."
+                                    className="flex-1 px-2.5 py-1.5 bg-slate-50 border border-slate-300 focus:border-blue-500 rounded-lg text-xs outline-none"
+                                  />
+                                  <select
+                                    value=""
+                                    onChange={e => {
+                                      const art = FAMOUS_ARTWORKS.find(a => a.id === e.target.value);
+                                      if (art) {
+                                        handleUpdateExerciseField(critIdx, exIdx, {
+                                          imageUrl: getSafeArtworkImageUrl(art.url),
+                                          imageCaption: art.caption,
+                                        });
+                                      }
+                                    }}
+                                    className="px-2 py-1.5 bg-blue-50 border border-blue-200 rounded-lg text-[11px] font-bold text-blue-950 outline-none"
+                                  >
+                                    <option value="">🎨 Choisir une œuvre…</option>
+                                    {FAMOUS_ARTWORKS.map(art => (
+                                      <option key={art.id} value={art.id}>
+                                        {art.name} ({art.artist})
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <label className="px-2.5 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-200 rounded-lg text-[11px] font-bold cursor-pointer whitespace-nowrap text-center">
+                                    📁 Importer
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      className="hidden"
+                                      onChange={e => {
+                                        const file = e.target.files?.[0];
+                                        if (!file) return;
+                                        const reader = new FileReader();
+                                        reader.onload = () => {
+                                          if (typeof reader.result === 'string') {
+                                            handleUpdateExerciseField(critIdx, exIdx, {
+                                              imageUrl: reader.result,
+                                              imageCaption: ex.imageCaption || file.name.replace(/\.[^.]+$/, ''),
+                                            });
+                                          }
+                                        };
+                                        reader.readAsDataURL(file);
+                                        e.target.value = '';
+                                      }}
+                                    />
+                                  </label>
+                                </div>
+                              </div>
+                            );
+                          })()}
 
                           {ex.audioUrl && (
                             <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3.5 space-y-2">

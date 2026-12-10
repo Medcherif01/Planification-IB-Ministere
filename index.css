@@ -43,3 +43,119 @@ body {
 .exam-preview-content table tr:nth-child(even) td {
   background-color: #f8fafc;
 }
+
+/* Typographie Mathématique & Scientifique (Évaluations électroniques & Aperçus) */
+.math-inline {
+  font-family: 'Cambria Math', 'STIX Two Math', 'Times New Roman', Georgia, serif;
+  font-size: 1.04em;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+.math-block {
+  display: block;
+  text-align: center;
+  margin: 0.65rem auto;
+  padding: 0.4rem 0.75rem;
+  font-family: 'Cambria Math', 'STIX Two Math', 'Times New Roman', Georgia, serif;
+  font-size: 1.12em;
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 0.75rem;
+}
+.math-frac {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 0.18em;
+  line-height: 1.08;
+  font-size: 0.92em;
+}
+.math-frac .math-num {
+  display: block;
+  padding: 0 0.22em 0.08em;
+  border-bottom: 1.35px solid currentColor;
+  text-align: center;
+}
+.math-frac .math-den {
+  display: block;
+  padding: 0.08em 0.22em 0;
+  text-align: center;
+}
+.math-sqrt {
+  display: inline-flex;
+  align-items: baseline;
+  margin: 0 0.1em;
+}
+.math-sqrt .math-radical {
+  font-size: 1.08em;
+  margin-right: 0.04em;
+  line-height: 1;
+}
+.math-sqrt .math-radicand {
+  border-top: 1.3px solid currentColor;
+  padding: 0.05em 0.2em 0 0.12em;
+  line-height: 1.15;
+}
+.math-root-index {
+  font-size: 0.68em;
+  margin-right: -0.15em;
+  vertical-align: super;
+}
+.math-vec {
+  position: relative;
+  display: inline-block;
+  padding-top: 0.25em;
+}
+.math-vec::before {
+  content: '→';
+  position: absolute;
+  top: -0.32em;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.72em;
+  line-height: 1;
+}
+.math-overline {
+  text-decoration: overline;
+}
+.math-hat {
+  position: relative;
+  display: inline-block;
+  padding-top: 0.2em;
+}
+.math-hat::before {
+  content: '^';
+  position: absolute;
+  top: -0.28em;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 0.78em;
+  line-height: 1;
+}
+.math-chem {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-style: normal;
+  font-weight: 600;
+}
+.math-text {
+  font-family: 'Inter', system-ui, sans-serif;
+  font-style: normal;
+}
+.rich-exercise-html sup,
+.math-inline sup,
+.math-block sup {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: super;
+}
+.rich-exercise-html sub,
+.math-inline sub,
+.math-block sub {
+  font-size: 0.72em;
+  line-height: 0;
+  vertical-align: sub;
+}
+
