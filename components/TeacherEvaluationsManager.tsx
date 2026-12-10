@@ -30,7 +30,17 @@ import GradedEvaluationsRecapModal from './GradedEvaluationsRecapModal';
 import EvaluationPrintView from './EvaluationPrintView';
 import GenerateCriterialQuestionModal from './GenerateCriterialQuestionModal';
 import StudentViewLayoutEditorModal from './StudentViewLayoutEditorModal';
-import { optimizeEvaluationWithAI, formatProfessionalHtml } from '../services/evaluationAiOptimizerService';
+import {
+  optimizeEvaluationWithAI,
+  formatProfessionalHtml,
+  ensureFourQcmOptions,
+  isLabelingExercise,
+  getNormalizedLegendPrompts,
+  adaptExerciseFormatAndDifficultyWithAI,
+  EXERCISE_DIFFICULTY_META,
+  ExerciseQuestionNature,
+  ExerciseDifficultyLevel,
+} from '../services/evaluationAiOptimizerService';
 import { syncEvaluationGradeToStudentBooklet } from '../services/studentBookletService';
 import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
@@ -161,6 +171,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [insertVisualDiagramsOnCreate, setInsertVisualDiagramsOnCreate] = useState(true);
   const [allowCalculatorOnCreate, setAllowCalculatorOnCreate] = useState(true);
   const [isOptimizingEvalWithAi, setIsOptimizingEvalWithAi] = useState(false);
+  const [adaptingExerciseKey, setAdaptingExerciseKey] = useState<string | null>(null);
   const [previewHtmlExerciseMap, setPreviewHtmlExerciseMap] = useState<Record<number, boolean>>({});
 
   // Submissions view & correction
@@ -3962,62 +3973,158 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               </div>
                             </div>
 
-                            {/* ⚙️ SÉLECTEUR DE TYPE DE QUESTION (AVEC OPTION SOUS-QUESTIONS 1, 2, 3...) */}
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-2xl border border-slate-200">
-                              <div>
-                                <label className="block text-[10px] font-black text-slate-600 uppercase mb-1">
-                                  Format de la question :
-                                </label>
-                                <select
-                                  value={qType}
-                                  onChange={e => {
-                                    const val = e.target.value;
-                                    if (val === 'subquestions') {
-                                      // Initialiser avec 2 sous-questions si vide
-                                      if (!ex.subQuestions || ex.subQuestions.length === 0) {
-                                        const sub1Desc = activeCrit.strands?.find(s => s.toLowerCase().startsWith('i.'))?.replace(/^[ivx]+[\.\)]\s*/i, '') || 'Sous-aspect (i)';
-                                        const sub2Desc = activeCrit.strands?.find(s => s.toLowerCase().startsWith('ii.'))?.replace(/^[ivx]+[\.\)]\s*/i, '') || 'Sous-aspect (ii)';
-                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
-                                          subQuestions: [
-                                            { id: 'sub_1', label: '1)', content: 'Sous-question 1 : énoncer...', strandIndex: 'i', strandText: sub1Desc, type: 'open' },
-                                            { id: 'sub_2', label: '2)', content: 'Sous-question 2 : résoudre ou justifier...', strandIndex: 'ii', strandText: sub2Desc, type: 'open' },
-                                          ],
+                            {/* ⚙️ SÉLECTEUR DE NATURE DE QUESTION & DEGRÉ DE DIFFICULTÉ (CONSERVE LE MÊME EXERCICE ET LES ASPECTS) */}
+                            <div className="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-3">
+                              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                                <div>
+                                  <label className="block text-[10px] font-black text-slate-600 uppercase mb-1">
+                                    Nature / Format de la question :
+                                  </label>
+                                  <select
+                                    value={qType}
+                                    onChange={e => {
+                                      const val = e.target.value;
+                                      const isEnSub = isEnglishSubject(editingEvaluation.subject);
+                                      if (val === 'subquestions') {
+                                        if (!ex.subQuestions || ex.subQuestions.length === 0) {
+                                          const sub1Desc = activeCrit.strands?.find(s => s.toLowerCase().startsWith('i.'))?.replace(/^[ivx]+[\.\)]\s*/i, '') || 'Sous-aspect (i)';
+                                          const sub2Desc = activeCrit.strands?.find(s => s.toLowerCase().startsWith('ii.'))?.replace(/^[ivx]+[\.\)]\s*/i, '') || 'Sous-aspect (ii)';
+                                          handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                            type: 'open',
+                                            subQuestions: [
+                                              { id: 'sub_1', label: '1)', content: 'Sous-question 1 : énoncer...', strandIndex: 'i', strandText: sub1Desc, type: 'open' },
+                                              { id: 'sub_2', label: '2)', content: 'Sous-question 2 : résoudre ou justifier...', strandIndex: 'ii', strandText: sub2Desc, type: 'open' },
+                                            ],
+                                          });
+                                        }
+                                      } else {
+                                        // Passer au format cible en conservant le MÊME exercice, le visuel et les aspects IB
+                                        const updates: Partial<AssessmentExercise> = {
+                                          type: val as ExerciseQuestionNature,
+                                          subQuestions: undefined,
+                                        };
+                                        if (val === 'multiple_choice') {
+                                          const opts = ensureFourQcmOptions(ex.options, undefined, isEnSub);
+                                          updates.options = opts;
+                                          updates.correctAnswer = ex.correctAnswer && opts.includes(ex.correctAnswer) ? ex.correctAnswer : opts[0];
+                                        } else if (val === 'true_false') {
+                                          updates.correctAnswer = ex.correctAnswer || (isEnSub ? 'True' : 'Vrai');
+                                        } else if (val === 'labeling') {
+                                          updates.legendPrompts = getNormalizedLegendPrompts(ex, isEnSub);
+                                        }
+                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, updates);
+                                      }
+                                    }}
+                                    className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                  >
+                                    <option value="open">📝 Rédaction libre (avec outils maths/géométrie)</option>
+                                    <option value="multiple_choice">☑️ QCM — 4 choix multiples à cocher</option>
+                                    <option value="true_false">⚖️ Vrai ou Faux</option>
+                                    <option value="labeling">🏷️ Légender un schéma (emplacements pour écrire les légendes)</option>
+                                    <option value="subquestions">🔢 Question à sous-questions multiples 1), 2), 3)...</option>
+                                  </select>
+                                </div>
+
+                                {/* 🎯 DEGRÉ DE DIFFICULTÉ PAR EXERCICE (ASPECTS ET SOUS-ASPECTS CONSERVÉS) */}
+                                <div>
+                                  <label className="block text-[10px] font-black text-amber-800 uppercase mb-1">
+                                    🎯 Degré de difficulté (aspects conservés) :
+                                  </label>
+                                  <div className="grid grid-cols-3 gap-1">
+                                    {(['facile', 'moyen', 'difficile'] as ExerciseDifficultyLevel[]).map(lvl => {
+                                      const meta = EXERCISE_DIFFICULTY_META[lvl];
+                                      const isSelected = (ex.difficulty || 'moyen') === lvl;
+                                      return (
+                                        <button
+                                          key={lvl}
+                                          type="button"
+                                          onClick={() => handleUpdateEditingExercise(editingCriterionIdx, exIdx, { difficulty: lvl })}
+                                          className={`py-1.5 px-1.5 rounded-xl border text-[11px] font-black transition ${
+                                            isSelected
+                                              ? meta.activeBtnClass
+                                              : 'bg-white text-slate-700 border-slate-300 hover:border-amber-400'
+                                          }`}
+                                          title={meta.guidanceFr}
+                                        >
+                                          {meta.label}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+
+                                {/* ✨ ADAPTATION IA EN CONSERVANT LE MÊME EXERCICE + ASPECTS */}
+                                <div>
+                                  <button
+                                    type="button"
+                                    disabled={adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}` || qType === 'subquestions'}
+                                    onClick={async () => {
+                                      const key = `${editingCriterionIdx}_${exIdx}`;
+                                      setAdaptingExerciseKey(key);
+                                      try {
+                                        const targetType = (qType === 'subquestions' ? 'open' : qType) as ExerciseQuestionNature;
+                                        const targetDifficulty = (ex.difficulty || 'moyen') as ExerciseDifficultyLevel;
+                                        const adapted = await adaptExerciseFormatAndDifficultyWithAI({
+                                          exercise: ex,
+                                          targetType,
+                                          targetDifficulty,
+                                          subject: editingEvaluation.subject,
+                                          grade: editingEvaluation.grade,
+                                          criterion: activeCrit.criterion,
+                                          criterionName: activeCrit.criterionName,
+                                          strands: activeCrit.strands || [],
                                         });
+                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, adapted);
+                                      } finally {
+                                        setAdaptingExerciseKey(null);
                                       }
-                                    } else {
-                                      // Supprimer sous-questions explicites et définir type standard
-                                      const updates: Partial<AssessmentExercise> = { type: val as any };
-                                      delete (updates as any).subQuestions;
-                                      if (val === 'multiple_choice' && (!ex.options || ex.options.length === 0)) {
-                                        updates.options = ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D'];
-                                        updates.correctAnswer = 'Proposition A';
-                                      }
-                                      handleUpdateEditingExercise(editingCriterionIdx, exIdx, updates);
-                                    }
-                                  }}
-                                  className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                >
-                                  <option value="open">📝 Rédaction libre (avec outils maths/géométrie)</option>
-                                  <option value="multiple_choice">☑️ Choix multiples (QCM à cocher)</option>
-                                  <option value="subquestions">🔢 Question à sous-questions multiples 1), 2), 3)...</option>
-                                  <option value="true_false">⚖️ Vrai ou Faux</option>
-                                </select>
+                                    }}
+                                    className="w-full py-2 px-3 bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-700 hover:to-purple-700 text-white rounded-xl text-xs font-black flex items-center justify-center gap-1.5 shadow-xs disabled:opacity-50 transition"
+                                    title="Adapte l'énoncé au format et à la difficulté sélectionnés tout en conservant le même exercice et les aspects IB"
+                                  >
+                                    {adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}` ? (
+                                      <Loader2 size={13} className="animate-spin" />
+                                    ) : (
+                                      <Sparkles size={13} className="text-amber-300" />
+                                    )}
+                                    <span>
+                                      {adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}`
+                                        ? 'Adaptation IA...'
+                                        : 'Adapter par IA (aspects conservés)'}
+                                    </span>
+                                  </button>
+                                </div>
                               </div>
 
-                              <div className="sm:col-span-2 flex items-center justify-between text-xs text-slate-500">
+                              <div className="flex items-center justify-between text-xs text-slate-500 flex-wrap gap-2">
                                 {qType === 'multiple_choice' && (
                                   <span className="text-purple-700 font-semibold bg-purple-50 px-2.5 py-1 rounded-lg border border-purple-200">
-                                    💡 L'élève aura des cases/boutons radio pour cocher la bonne réponse.
+                                    💡 4 choix QCM garantis pour l'élève (modifiables ci-dessous).
+                                  </span>
+                                )}
+                                {qType === 'labeling' && (
+                                  <span className="text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
+                                    🏷️ L'élève disposera de champs numérotés dédiés pour écrire chaque légende.
+                                  </span>
+                                )}
+                                {qType === 'true_false' && (
+                                  <span className="text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-1 rounded-lg border border-emerald-200">
+                                    ⚖️ L'élève choisit Vrai ou Faux (avec espace de justification si souhaité).
                                   </span>
                                 )}
                                 {qType === 'subquestions' && (
                                   <span className="text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-1 rounded-lg border border-indigo-200">
-                                    💡 Chaque sous-question disposera de son sous-aspect (i, ii...) en rouge et de son espace de réponse.
+                                    💡 Chaque sous-question dispose de sa propre nature (Rédaction, QCM 4 choix, Vrai/Faux, Légendes) et de son sous-aspect en rouge.
                                   </span>
                                 )}
                                 {qType === 'open' && (
                                   <span className="text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200">
                                     💡 Outils Maths (Équerre, Compas, Rapporteur) ou Art mis à disposition de l'élève.
+                                  </span>
+                                )}
+                                {ex.difficulty && EXERCISE_DIFFICULTY_META[ex.difficulty] && (
+                                  <span className={`text-[11px] font-black px-2.5 py-0.5 rounded-full border ${EXERCISE_DIFFICULTY_META[ex.difficulty].badgeClass}`}>
+                                    🎯 {EXERCISE_DIFFICULTY_META[ex.difficulty].label} ({EXERCISE_DIFFICULTY_META[ex.difficulty].ibLevels})
                                   </span>
                                 )}
                               </div>
@@ -4086,19 +4193,26 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                             <select
                                               value={sub.type || 'open'}
                                               onChange={e => {
-                                                const val = e.target.value as any;
+                                                const val = e.target.value as ExerciseQuestionNature;
+                                                const isEnSub = isEnglishSubject(editingEvaluation.subject);
                                                 const subUpdates: Partial<AssessmentSubQuestion> = { type: val };
-                                                if (val === 'multiple_choice' && (!sub.options || sub.options.length === 0)) {
-                                                  subUpdates.options = ['Proposition A', 'Proposition B', 'Proposition C'];
-                                                  subUpdates.correctAnswer = 'Proposition A';
+                                                if (val === 'multiple_choice') {
+                                                  const opts = ensureFourQcmOptions(sub.options, ex.options, isEnSub);
+                                                  subUpdates.options = opts;
+                                                  subUpdates.correctAnswer = sub.correctAnswer && opts.includes(sub.correctAnswer) ? sub.correctAnswer : opts[0];
+                                                } else if (val === 'true_false') {
+                                                  subUpdates.correctAnswer = sub.correctAnswer || (isEnSub ? 'True' : 'Vrai');
+                                                } else if (val === 'labeling') {
+                                                  subUpdates.legendPrompts = getNormalizedLegendPrompts(sub, isEnSub);
                                                 }
                                                 handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, subUpdates);
                                               }}
                                               className="p-1 bg-slate-50 border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
                                             >
                                               <option value="open">📝 Rédaction</option>
-                                              <option value="multiple_choice">☑️ QCM</option>
+                                              <option value="multiple_choice">☑️ QCM (4 choix)</option>
                                               <option value="true_false">⚖️ Vrai/Faux</option>
+                                              <option value="labeling">🏷️ Légendes</option>
                                             </select>
 
                                             <button
@@ -4161,69 +4275,132 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                           />
                                         </div>
 
-                                        {/* Si la sous-question est un QCM */}
-                                        {sub.type === 'multiple_choice' && (
-                                          <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl space-y-2">
-                                            <div className="flex items-center justify-between">
-                                              <label className="text-[10px] font-bold text-purple-900 uppercase">
-                                                Options du QCM (cochez le bouton radio de la bonne réponse) :
-                                              </label>
-                                              <button
-                                                type="button"
-                                                onClick={() => {
-                                                  const curr = sub.options || ['Option A', 'Option B'];
-                                                  const nextOpt = `Option ${String.fromCharCode(65 + curr.length)}`;
-                                                  handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
-                                                    options: [...curr, nextOpt],
-                                                  });
-                                                }}
-                                                className="text-[10px] font-bold text-purple-700 hover:text-purple-900"
-                                              >
-                                                + Ajouter une option
-                                              </button>
-                                            </div>
+                                        {/* Si la sous-question est un QCM (4 choix garantis) */}
+                                        {sub.type === 'multiple_choice' && (() => {
+                                          const isEnSub = isEnglishSubject(editingEvaluation.subject);
+                                          const subOpts = ensureFourQcmOptions(sub.options, ex.options, isEnSub);
+                                          const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                          return (
+                                            <div className="p-3 bg-purple-50/60 border border-purple-200 rounded-xl space-y-2">
+                                              <div className="flex items-center justify-between">
+                                                <label className="text-[10px] font-bold text-purple-900 uppercase">
+                                                  Options du QCM (4 choix visibles pour l'élève — cochez la bonne réponse) :
+                                                </label>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    const nextOpt = `Proposition ${String.fromCharCode(65 + subOpts.length)}`;
+                                                    handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
+                                                      options: [...subOpts, nextOpt],
+                                                    });
+                                                  }}
+                                                  className="text-[10px] font-bold text-purple-700 hover:text-purple-900"
+                                                >
+                                                  + Ajouter une option
+                                                </button>
+                                              </div>
 
-                                            <div className="space-y-1.5">
-                                              {(sub.options || ['Proposition A', 'Proposition B', 'Proposition C']).map((opt, oIdx) => (
-                                                <div key={oIdx} className="flex items-center gap-2">
-                                                  <input
-                                                    type="radio"
-                                                    name={`sub_qcm_${exIdx}_${subIdx}`}
-                                                    checked={sub.correctAnswer === opt}
-                                                    onChange={() => handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { correctAnswer: opt })}
-                                                    className="text-purple-600"
-                                                    title="Marquer comme bonne réponse"
-                                                  />
-                                                  <input
-                                                    type="text"
-                                                    value={opt}
-                                                    onChange={e => {
-                                                      const next = [...(sub.options || ['Proposition A', 'Proposition B', 'Proposition C'])];
-                                                      const old = next[oIdx];
-                                                      next[oIdx] = e.target.value;
-                                                      const upd: Partial<AssessmentSubQuestion> = { options: next };
-                                                      if (sub.correctAnswer === old) upd.correctAnswer = e.target.value;
-                                                      handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, upd);
-                                                    }}
-                                                    className="flex-1 p-1 bg-white border border-slate-300 rounded text-xs"
-                                                  />
-                                                  {(sub.options || []).length > 2 && (
-                                                    <button
-                                                      type="button"
-                                                      onClick={() => {
-                                                        const next = (sub.options || []).filter((_, idx) => idx !== oIdx);
-                                                        handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { options: next });
+                                              <div className="space-y-1.5">
+                                                {subOpts.map((opt, oIdx) => (
+                                                  <div key={oIdx} className="flex items-center gap-2">
+                                                    <input
+                                                      type="radio"
+                                                      name={`sub_qcm_${exIdx}_${subIdx}`}
+                                                      checked={sub.correctAnswer === opt}
+                                                      onChange={() => handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { options: subOpts, correctAnswer: opt })}
+                                                      className="text-purple-600"
+                                                      title="Marquer comme bonne réponse"
+                                                    />
+                                                    <span className="text-[11px] font-black text-purple-700 w-4">{letters[oIdx] || oIdx + 1}.</span>
+                                                    <input
+                                                      type="text"
+                                                      value={opt}
+                                                      onChange={e => {
+                                                        const next = [...subOpts];
+                                                        const old = next[oIdx];
+                                                        next[oIdx] = e.target.value;
+                                                        const upd: Partial<AssessmentSubQuestion> = { options: next };
+                                                        if (sub.correctAnswer === old) upd.correctAnswer = e.target.value;
+                                                        handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, upd);
                                                       }}
-                                                      className="text-slate-400 hover:text-rose-600 p-0.5"
-                                                    >
-                                                      ✕
-                                                    </button>
-                                                  )}
-                                                </div>
-                                              ))}
+                                                      className="flex-1 p-1 bg-white border border-slate-300 rounded text-xs"
+                                                    />
+                                                    {subOpts.length > 4 && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                          const next = subOpts.filter((_, idx) => idx !== oIdx);
+                                                          handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { options: next });
+                                                        }}
+                                                        className="text-slate-400 hover:text-rose-600 p-0.5"
+                                                      >
+                                                        ✕
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                ))}
+                                              </div>
                                             </div>
-                                          </div>
-                                        )}
+                                          );
+                                        })()}
+
+                                        {/* Si la sous-question est de type Légendes */}
+                                        {sub.type === 'labeling' && (() => {
+                                          const isEnSub = isEnglishSubject(editingEvaluation.subject);
+                                          const prompts = getNormalizedLegendPrompts(sub, isEnSub);
+                                          return (
+                                            <div className="p-3 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-2">
+                                              <div className="flex items-center justify-between">
+                                                <label className="text-[10px] font-bold text-indigo-900 uppercase">
+                                                  🏷️ Légendes à faire écrire par l'élève ({prompts.length}) :
+                                                </label>
+                                                <button
+                                                  type="button"
+                                                  onClick={() => {
+                                                    handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
+                                                      legendPrompts: [...prompts, `Légende ${prompts.length + 1}`],
+                                                    });
+                                                  }}
+                                                  className="text-[10px] font-bold text-indigo-700 hover:text-indigo-900"
+                                                >
+                                                  + Ajouter une légende
+                                                </button>
+                                              </div>
+                                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                                {prompts.map((lp, lIdx) => (
+                                                  <div key={lIdx} className="flex items-center gap-1.5 bg-white p-1 rounded border border-indigo-200">
+                                                    <span className="w-5 h-5 rounded bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center flex-shrink-0">
+                                                      {lIdx + 1}
+                                                    </span>
+                                                    <input
+                                                      type="text"
+                                                      value={lp}
+                                                      onChange={e => {
+                                                        const next = [...prompts];
+                                                        next[lIdx] = e.target.value;
+                                                        handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, { legendPrompts: next });
+                                                      }}
+                                                      className="flex-1 text-xs bg-transparent outline-none"
+                                                    />
+                                                    {prompts.length > 2 && (
+                                                      <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                          handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, {
+                                                            legendPrompts: prompts.filter((_, idx) => idx !== lIdx),
+                                                          });
+                                                        }}
+                                                        className="text-slate-400 hover:text-rose-600 text-xs px-1"
+                                                      >
+                                                        ✕
+                                                      </button>
+                                                    )}
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            </div>
+                                          );
+                                        })()}
                                       </div>
                                     );
                                   })}
@@ -4285,80 +4462,154 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                             )}
 
                             {/* ═══════════════════════════════════════════════════════════
-                                CAS C : ÉDITION DES PROPOSITIONS DU QCM (POUR QUESTION SIMPLE)
+                                CAS C : ÉDITION DES PROPOSITIONS DU QCM (4 CHOIX GARANTIS)
                                 ═══════════════════════════════════════════════════════════ */}
-                            {!hasSubQuestions && qType === 'multiple_choice' && (
-                              <div className="p-4 bg-purple-50/70 border-2 border-purple-200 rounded-2xl space-y-3">
-                                <div className="flex items-center justify-between">
-                                  <div>
-                                    <label className="text-[11px] font-black text-purple-900 uppercase block">
-                                      Propositions du QCM (Choix multiples) :
-                                    </label>
-                                    <span className="text-[11px] text-purple-700">
-                                      Cochez le bouton radio de la réponse correcte : <strong>{ex.correctAnswer || 'Non définie'}</strong>
-                                    </span>
+                            {!hasSubQuestions && qType === 'multiple_choice' && (() => {
+                              const isEnSub = isEnglishSubject(editingEvaluation.subject);
+                              const qcmOptions = ensureFourQcmOptions(ex.options, undefined, isEnSub);
+                              const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                              return (
+                                <div className="p-4 bg-purple-50/70 border-2 border-purple-200 rounded-2xl space-y-3">
+                                  <div className="flex items-center justify-between flex-wrap gap-2">
+                                    <div>
+                                      <label className="text-[11px] font-black text-purple-900 uppercase block">
+                                        Propositions du QCM (4 choix garantis pour l'élève) :
+                                      </label>
+                                      <span className="text-[11px] text-purple-700">
+                                        Cochez le bouton radio de la réponse correcte : <strong>{ex.correctAnswer || qcmOptions[0]}</strong>
+                                      </span>
+                                    </div>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const nextLabel = `Proposition ${String.fromCharCode(65 + qcmOptions.length)}`;
+                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                          options: [...qcmOptions, nextLabel],
+                                        });
+                                      }}
+                                      className="px-3 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold text-xs shadow-xs"
+                                    >
+                                      + Ajouter une proposition
+                                    </button>
                                   </div>
 
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const curr = ex.options || ['Proposition A', 'Proposition B'];
-                                      const nextLabel = `Proposition ${String.fromCharCode(65 + curr.length)}`;
-                                      handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
-                                        options: [...curr, nextLabel],
-                                      });
-                                    }}
-                                    className="px-3 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold text-xs shadow-xs"
-                                  >
-                                    + Ajouter une proposition
-                                  </button>
-                                </div>
-
-                                <div className="space-y-2">
-                                  {(ex.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D']).map((opt, optIdx) => (
-                                    <div key={optIdx} className="flex items-center gap-2 bg-white p-2 rounded-xl border border-purple-200">
-                                      <input
-                                        type="radio"
-                                        name={`qcm_correct_${exIdx}`}
-                                        checked={ex.correctAnswer === opt}
-                                        onChange={() => handleUpdateEditingExercise(editingCriterionIdx, exIdx, { correctAnswer: opt })}
-                                        className="text-purple-600 focus:ring-purple-400 w-4 h-4 ml-1"
-                                        title="Définir comme bonne réponse"
-                                      />
-                                      <input
-                                        type="text"
-                                        value={opt}
-                                        onChange={e => {
-                                          const nextOptions = [...(ex.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D'])];
-                                          const oldVal = nextOptions[optIdx];
-                                          nextOptions[optIdx] = e.target.value;
-                                          const update: Partial<AssessmentExercise> = { options: nextOptions };
-                                          if (ex.correctAnswer === oldVal) {
-                                            update.correctAnswer = e.target.value;
-                                          }
-                                          handleUpdateEditingExercise(editingCriterionIdx, exIdx, update);
-                                        }}
-                                        className="flex-1 p-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
-                                        placeholder={`Proposition ${optIdx + 1}`}
-                                      />
-                                      {(ex.options || []).length > 2 && (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const nextOptions = (ex.options || []).filter((_, idx) => idx !== optIdx);
-                                            handleUpdateEditingExercise(editingCriterionIdx, exIdx, { options: nextOptions });
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {qcmOptions.map((opt, optIdx) => (
+                                      <div key={optIdx} className="flex items-center gap-2 bg-white p-2 rounded-xl border border-purple-200">
+                                        <input
+                                          type="radio"
+                                          name={`qcm_correct_${exIdx}`}
+                                          checked={ex.correctAnswer === opt}
+                                          onChange={() => handleUpdateEditingExercise(editingCriterionIdx, exIdx, { options: qcmOptions, correctAnswer: opt })}
+                                          className="text-purple-600 focus:ring-purple-400 w-4 h-4 ml-1"
+                                          title="Définir comme bonne réponse"
+                                        />
+                                        <span className="w-6 h-6 rounded-full bg-purple-100 text-purple-800 font-black text-[11px] flex items-center justify-center flex-shrink-0">
+                                          {letters[optIdx] || optIdx + 1}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={opt}
+                                          onChange={e => {
+                                            const nextOptions = [...qcmOptions];
+                                            const oldVal = nextOptions[optIdx];
+                                            nextOptions[optIdx] = e.target.value;
+                                            const update: Partial<AssessmentExercise> = { options: nextOptions };
+                                            if (ex.correctAnswer === oldVal) {
+                                              update.correctAnswer = e.target.value;
+                                            }
+                                            handleUpdateEditingExercise(editingCriterionIdx, exIdx, update);
                                           }}
-                                          className="text-slate-400 hover:text-rose-600 p-1"
-                                          title="Supprimer cette proposition"
-                                        >
-                                          ✕
-                                        </button>
-                                      )}
-                                    </div>
-                                  ))}
+                                          className="flex-1 p-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
+                                          placeholder={`Proposition ${letters[optIdx] || optIdx + 1}`}
+                                        />
+                                        {qcmOptions.length > 4 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              const nextOptions = qcmOptions.filter((_, idx) => idx !== optIdx);
+                                              handleUpdateEditingExercise(editingCriterionIdx, exIdx, { options: nextOptions });
+                                            }}
+                                            className="text-slate-400 hover:text-rose-600 p-1"
+                                            title="Supprimer cette proposition"
+                                          >
+                                            ✕
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
                                 </div>
-                              </div>
-                            )}
+                              );
+                            })()}
+
+                            {/* ═══════════════════════════════════════════════════════════
+                                CAS C-BIS : ÉDITION DES EMPLACEMENTS DE LÉGENDES À ÉCRIRE
+                                ═══════════════════════════════════════════════════════════ */}
+                            {!hasSubQuestions && (qType === 'labeling' || (qType === 'open' && isLabelingExercise(ex))) && (() => {
+                              const isEnSub = isEnglishSubject(editingEvaluation.subject);
+                              const prompts = getNormalizedLegendPrompts(ex, isEnSub);
+                              return (
+                                <div className="p-4 bg-indigo-50/70 border-2 border-indigo-200 rounded-2xl space-y-3">
+                                  <div className="flex items-center justify-between flex-wrap gap-2">
+                                    <div>
+                                      <label className="text-[11px] font-black text-indigo-950 uppercase block">
+                                        🏷️ Emplacements des légendes à écrire par l'élève ({prompts.length}) :
+                                      </label>
+                                      <span className="text-[11px] text-indigo-700">
+                                        L'élève verra un champ de saisie numéroté pour chacun de ces repères.
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                          legendPrompts: [...prompts, `Légende ${prompts.length + 1}`],
+                                        });
+                                      }}
+                                      className="px-3 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-xs shadow-xs"
+                                    >
+                                      + Ajouter une légende
+                                    </button>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                    {prompts.map((lp, lIdx) => (
+                                      <div key={lIdx} className="flex items-center gap-2 bg-white p-2 rounded-xl border border-indigo-200">
+                                        <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white font-black text-[11px] flex items-center justify-center flex-shrink-0">
+                                          {lIdx + 1}
+                                        </span>
+                                        <input
+                                          type="text"
+                                          value={lp}
+                                          onChange={e => {
+                                            const next = [...prompts];
+                                            next[lIdx] = e.target.value;
+                                            handleUpdateEditingExercise(editingCriterionIdx, exIdx, { legendPrompts: next });
+                                          }}
+                                          className="flex-1 p-1.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-medium"
+                                          placeholder={`Repère / Légende ${lIdx + 1}`}
+                                        />
+                                        {prompts.length > 2 && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              handleUpdateEditingExercise(editingCriterionIdx, exIdx, {
+                                                legendPrompts: prompts.filter((_, idx) => idx !== lIdx),
+                                              });
+                                            }}
+                                            className="text-slate-400 hover:text-rose-600 p-1"
+                                            title="Supprimer cette légende"
+                                          >
+                                            ✕
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
 
                             {/* Options pour Vrai / Faux */}
                             {!hasSubQuestions && qType === 'true_false' && (

@@ -35,6 +35,17 @@ import {
   NanoBananaVisualStyle,
   stripHtmlTags,
 } from '../services/educationalDiagramService';
+import {
+  ensureFourQcmOptions,
+  isLabelingExercise,
+  getNormalizedLegendPrompts,
+  parseLegendAnswerMap,
+  serializeLegendAnswerMap,
+  adaptExerciseFormatAndDifficultyWithAI,
+  EXERCISE_DIFFICULTY_META,
+  ExerciseQuestionNature,
+  ExerciseDifficultyLevel,
+} from '../services/evaluationAiOptimizerService';
 
 interface StudentViewLayoutEditorModalProps {
   evaluation: OnlineEvaluation;
@@ -90,6 +101,8 @@ const StudentViewLayoutEditorModal: React.FC<StudentViewLayoutEditorModalProps> 
   const [docAiPrompt, setDocAiPrompt] = useState<string>('');
   const [docAiType, setDocAiType] = useState<'article' | 'historical_source' | 'scientific_data' | 'literary_text' | 'case_study'>('article');
   const [isGeneratingDocAi, setIsGeneratingDocAi] = useState<boolean>(false);
+  const [isAdaptingExerciseAi, setIsAdaptingExerciseAi] = useState<boolean>(false);
+  const [adaptAiNotice, setAdaptAiNotice] = useState<string | null>(null);
 
   // État pour tester l'interface comme un élève (calculatrice, réponses, parenthèses/accolades)
   const [testAnswers, setTestAnswers] = useState<Record<string, string>>({});
@@ -760,8 +773,9 @@ Réponds en JSON strict avec ce format :
     content: string;
     strandIndex: string;
     strandText: string;
-    type: 'open' | 'multiple_choice' | 'true_false';
+    type: ExerciseQuestionNature;
     options?: string[];
+    legendPrompts?: string[];
     correctAnswer?: string;
     answer?: string;
   }[] = activeEx
@@ -773,8 +787,9 @@ Réponds en JSON strict avec ce format :
             content: sq.content || '',
             strandIndex: sq.strandIndex || activeOfficialStrands[idx % Math.max(1, activeOfficialStrands.length)]?.roman || 'i',
             strandText: sq.strandText || activeOfficialStrands.find(s => s.roman === sq.strandIndex)?.text || '',
-            type: (sq.type || 'open') as 'open' | 'multiple_choice' | 'true_false',
+            type: (sq.type || 'open') as ExerciseQuestionNature,
             options: sq.options,
+            legendPrompts: sq.legendPrompts,
             correctAnswer: sq.correctAnswer,
             answer: sq.answer,
           }))
@@ -786,8 +801,9 @@ Réponds en JSON strict avec ce format :
               content: activeEx.content || '',
               strandIndex: activeEx.strandIndex || activeOfficialStrands[0]?.roman || 'i',
               strandText: activeEx.strandText || activeOfficialStrands[0]?.text || '',
-              type: (activeEx.type || 'open') as 'open' | 'multiple_choice' | 'true_false',
+              type: (activeEx.type || 'open') as ExerciseQuestionNature,
               options: activeEx.options,
+              legendPrompts: activeEx.legendPrompts,
               correctAnswer: activeEx.correctAnswer,
               answer: activeEx.answer,
             },
@@ -1397,7 +1413,11 @@ Réponds en JSON strict avec ce format :
                           critIdx: safeCritIdx,
                           exIdx: safeExIdx,
                           initialStrand: activeEx.strandIndex || 'i',
-                          initialType: activeEx.subQuestions?.length ? 'subquestions' : (activeEx.type || 'open'),
+                          initialType: activeEx.subQuestions?.length
+                            ? 'subquestions'
+                            : activeEx.type === 'labeling'
+                            ? 'fill_in_blanks'
+                            : (activeEx.type || 'open'),
                         })
                       }
                       className="p-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition"
@@ -2064,10 +2084,51 @@ Réponds en JSON strict avec ce format :
                                   </span>
                                   {qItem.type !== 'open' && (
                                     <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded">
-                                      {qItem.type === 'multiple_choice' ? '☑️ QCM' : '⚖️ Vrai / Faux'}
+                                      {qItem.type === 'multiple_choice'
+                                        ? '☑️ QCM (4 choix)'
+                                        : qItem.type === 'true_false'
+                                        ? '⚖️ Vrai / Faux'
+                                        : '🏷️ Légendes'}
+                                    </span>
+                                  )}
+                                  {activeEx.difficulty && EXERCISE_DIFFICULTY_META[activeEx.difficulty] && (
+                                    <span className={`text-[10px] font-black px-2 py-0.5 rounded border ${EXERCISE_DIFFICULTY_META[activeEx.difficulty].badgeClass}`}>
+                                      🎯 {EXERCISE_DIFFICULTY_META[activeEx.difficulty].label} ({EXERCISE_DIFFICULTY_META[activeEx.difficulty].ibLevels})
                                     </span>
                                   )}
                                 </div>
+                                {/* Aperçu immédiat des 4 choix QCM même tiroir fermé */}
+                                {qItem.type === 'multiple_choice' && !isEditingThis && (
+                                  <div className="grid grid-cols-2 gap-1.5 mt-2">
+                                    {ensureFourQcmOptions(qItem.options, activeEx.options, isEnglishSubject(draftEval.subject)).map((opt, oIdx) => {
+                                      const letter = ['A', 'B', 'C', 'D', 'E', 'F'][oIdx] || `${oIdx + 1}`;
+                                      const isCorrect = qItem.correctAnswer === opt;
+                                      return (
+                                        <div
+                                          key={oIdx}
+                                          className={`px-2 py-1 rounded-lg border text-[11px] flex items-center gap-1.5 ${
+                                            isCorrect
+                                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900 font-bold'
+                                              : 'bg-slate-50 border-slate-200 text-slate-700'
+                                          }`}
+                                        >
+                                          <span className="font-black text-purple-700">{letter}.</span>
+                                          <span className="truncate"><InlineMathText text={opt} /></span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                                {/* Aperçu immédiat des zones de légendes même tiroir fermé */}
+                                {(qItem.type === 'labeling' || (qItem.isVirtualMain && isLabelingExercise(activeEx) && qItem.type === 'open')) && !isEditingThis && (
+                                  <div className="grid grid-cols-2 gap-1.5 mt-2">
+                                    {getNormalizedLegendPrompts(qItem.isVirtualMain ? activeEx : qItem, isEnglishSubject(draftEval.subject)).map((lp, lIdx) => (
+                                      <div key={lIdx} className="px-2 py-1 rounded-lg border border-indigo-200 bg-indigo-50/50 text-[11px] text-indigo-900 font-semibold truncate">
+                                        {lIdx + 1}. {lp} : __________
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                               </div>
                             </div>
 
@@ -2169,64 +2230,201 @@ Réponds en JSON strict avec ce format :
                                 {/* Type de réponse */}
                                 <div>
                                   <label className="font-bold text-slate-700 block mb-1">
-                                    Format de réponse :
+                                    Nature / Format de réponse :
                                   </label>
                                   <select
                                     value={qItem.type}
                                     onChange={e => {
-                                      const val = e.target.value as 'open' | 'multiple_choice' | 'true_false';
-                                      const defaultOpts =
-                                        val === 'multiple_choice'
-                                          ? ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D']
-                                          : val === 'true_false'
-                                          ? ['Vrai', 'Faux']
-                                          : undefined;
+                                      const val = e.target.value as ExerciseQuestionNature;
+                                      const isEnSub = isEnglishSubject(draftEval.subject);
                                       if (qItem.isVirtualMain) {
-                                        handleUpdateExerciseField(safeCritIdx, safeExIdx, {
-                                          type: val,
-                                          options: defaultOpts || activeEx.options,
-                                        });
+                                        const updates: Partial<AssessmentExercise> = { type: val };
+                                        if (val === 'multiple_choice') {
+                                          const opts = ensureFourQcmOptions(activeEx.options, undefined, isEnSub);
+                                          updates.options = opts;
+                                          updates.correctAnswer = activeEx.correctAnswer && opts.includes(activeEx.correctAnswer) ? activeEx.correctAnswer : opts[0];
+                                        } else if (val === 'true_false') {
+                                          updates.correctAnswer = activeEx.correctAnswer || (isEnSub ? 'True' : 'Vrai');
+                                        } else if (val === 'labeling') {
+                                          updates.legendPrompts = getNormalizedLegendPrompts(activeEx, isEnSub);
+                                        }
+                                        handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
                                       } else {
-                                        handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, {
-                                          type: val,
-                                          options: defaultOpts || qItem.options,
-                                        });
+                                        const updates: Partial<AssessmentSubQuestion> = { type: val };
+                                        if (val === 'multiple_choice') {
+                                          const opts = ensureFourQcmOptions(qItem.options, activeEx.options, isEnSub);
+                                          updates.options = opts;
+                                          updates.correctAnswer = qItem.correctAnswer && opts.includes(qItem.correctAnswer) ? qItem.correctAnswer : opts[0];
+                                        } else if (val === 'true_false') {
+                                          updates.correctAnswer = qItem.correctAnswer || (isEnSub ? 'True' : 'Vrai');
+                                        } else if (val === 'labeling') {
+                                          updates.legendPrompts = getNormalizedLegendPrompts(qItem, isEnSub);
+                                        }
+                                        handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, updates);
                                       }
                                     }}
                                     className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
                                   >
-                                    <option value="open">📝 Réponse rédigée / Calcul</option>
-                                    <option value="multiple_choice">☑️ QCM (Choix multiples)</option>
+                                    <option value="open">📝 Rédaction libre / Calcul</option>
+                                    <option value="multiple_choice">☑️ QCM (4 choix multiples)</option>
                                     <option value="true_false">⚖️ Vrai / Faux</option>
+                                    <option value="labeling">🏷️ Légender un schéma (zones d'écriture)</option>
                                   </select>
                                 </div>
                               </div>
 
-                              {/* Options QCM si QCM sélectionné */}
-                              {qItem.type === 'multiple_choice' && (
-                                <div className="space-y-1.5 bg-white p-3 rounded-xl border border-slate-200">
-                                  <span className="font-bold text-slate-700 block">Propositions du QCM :</span>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                    {(qItem.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D']).map((opt, oIdx) => (
-                                      <input
-                                        key={oIdx}
-                                        type="text"
-                                        value={opt}
-                                        onChange={e => {
-                                          const nextOpts = [...(qItem.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D'])];
-                                          nextOpts[oIdx] = e.target.value;
+                              {/* Options QCM si QCM sélectionné (4 CHOIX GARANTIS + BONNE RÉPONSE) */}
+                              {qItem.type === 'multiple_choice' && (() => {
+                                const isEnSub = isEnglishSubject(draftEval.subject);
+                                const currentOpts = ensureFourQcmOptions(qItem.options, activeEx.options, isEnSub);
+                                const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                return (
+                                  <div className="space-y-2 bg-white p-3 rounded-xl border border-purple-200">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-purple-900">
+                                        Propositions du QCM (4 choix visibles pour l'élève — cochez la bonne réponse) :
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextOpts = [...currentOpts, `Proposition ${String.fromCharCode(65 + currentOpts.length)}`];
                                           if (qItem.isVirtualMain) {
                                             handleUpdateExerciseField(safeCritIdx, safeExIdx, { options: nextOpts });
                                           } else {
                                             handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { options: nextOpts });
                                           }
                                         }}
-                                        className="p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-semibold"
-                                      />
-                                    ))}
+                                        className="text-[11px] font-black text-purple-700 hover:text-purple-900 bg-purple-50 px-2 py-0.5 rounded-lg border border-purple-200"
+                                      >
+                                        + Ajouter un choix
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      {currentOpts.map((opt, oIdx) => (
+                                        <div key={oIdx} className="flex items-center gap-1.5 bg-slate-50 border border-slate-300 rounded-lg px-2 py-1">
+                                          <input
+                                            type="radio"
+                                            name={`studio_qcm_${safeCritIdx}_${safeExIdx}_${qIdx}`}
+                                            checked={qItem.correctAnswer === opt}
+                                            onChange={() => {
+                                              if (qItem.isVirtualMain) {
+                                                handleUpdateExerciseField(safeCritIdx, safeExIdx, { options: currentOpts, correctAnswer: opt });
+                                              } else {
+                                                handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { options: currentOpts, correctAnswer: opt });
+                                              }
+                                            }}
+                                            title="Définir comme bonne réponse"
+                                            className="text-purple-600"
+                                          />
+                                          <span className="text-[11px] font-black text-purple-700">{letters[oIdx] || oIdx + 1}.</span>
+                                          <input
+                                            type="text"
+                                            value={opt}
+                                            onChange={e => {
+                                              const nextOpts = [...currentOpts];
+                                              const oldVal = nextOpts[oIdx];
+                                              nextOpts[oIdx] = e.target.value;
+                                              const upd: any = { options: nextOpts };
+                                              if (qItem.correctAnswer === oldVal) upd.correctAnswer = e.target.value;
+                                              if (qItem.isVirtualMain) {
+                                                handleUpdateExerciseField(safeCritIdx, safeExIdx, upd);
+                                              } else {
+                                                handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, upd);
+                                              }
+                                            }}
+                                            className="flex-1 bg-transparent text-xs font-semibold text-slate-800 outline-none py-1"
+                                          />
+                                          {currentOpts.length > 4 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const nextOpts = currentOpts.filter((_, i) => i !== oIdx);
+                                                if (qItem.isVirtualMain) {
+                                                  handleUpdateExerciseField(safeCritIdx, safeExIdx, { options: nextOpts });
+                                                } else {
+                                                  handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { options: nextOpts });
+                                                }
+                                              }}
+                                              className="text-slate-400 hover:text-rose-600 text-xs font-bold px-1"
+                                            >
+                                              ✕
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
                                   </div>
-                                </div>
-                              )}
+                                );
+                              })()}
+
+                              {/* Emplacements des légendes si format Légender un schéma */}
+                              {qItem.type === 'labeling' && (() => {
+                                const isEnSub = isEnglishSubject(draftEval.subject);
+                                const prompts = getNormalizedLegendPrompts(qItem.isVirtualMain ? activeEx : qItem, isEnSub);
+                                return (
+                                  <div className="space-y-2 bg-indigo-50/70 p-3 rounded-xl border border-indigo-200">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <span className="font-bold text-indigo-950">
+                                        🏷️ Emplacements de légendes à écrire par l'élève ({prompts.length}) :
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          const nextPrompts = [...prompts, `Légende ${prompts.length + 1}`];
+                                          if (qItem.isVirtualMain) {
+                                            handleUpdateExerciseField(safeCritIdx, safeExIdx, { legendPrompts: nextPrompts });
+                                          } else {
+                                            handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { legendPrompts: nextPrompts });
+                                          }
+                                        }}
+                                        className="text-[11px] font-black text-indigo-700 hover:text-indigo-900 bg-white px-2 py-0.5 rounded-lg border border-indigo-200"
+                                      >
+                                        + Ajouter une légende
+                                      </button>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                      {prompts.map((lp, lIdx) => (
+                                        <div key={lIdx} className="flex items-center gap-1.5 bg-white border border-indigo-200 rounded-lg px-2 py-1">
+                                          <span className="w-5 h-5 rounded bg-indigo-600 text-white text-[10px] font-black flex items-center justify-center flex-shrink-0">
+                                            {lIdx + 1}
+                                          </span>
+                                          <input
+                                            type="text"
+                                            value={lp}
+                                            onChange={e => {
+                                              const nextPrompts = [...prompts];
+                                              nextPrompts[lIdx] = e.target.value;
+                                              if (qItem.isVirtualMain) {
+                                                handleUpdateExerciseField(safeCritIdx, safeExIdx, { legendPrompts: nextPrompts });
+                                              } else {
+                                                handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { legendPrompts: nextPrompts });
+                                              }
+                                            }}
+                                            className="flex-1 bg-transparent text-xs font-semibold text-slate-800 outline-none py-0.5"
+                                            placeholder={`Repère / Légende ${lIdx + 1}`}
+                                          />
+                                          {prompts.length > 2 && (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const nextPrompts = prompts.filter((_, i) => i !== lIdx);
+                                                if (qItem.isVirtualMain) {
+                                                  handleUpdateExerciseField(safeCritIdx, safeExIdx, { legendPrompts: nextPrompts });
+                                                } else {
+                                                  handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, { legendPrompts: nextPrompts });
+                                                }
+                                              }}
+                                              className="text-slate-400 hover:text-rose-600 text-xs font-bold px-1"
+                                            >
+                                              ✕
+                                            </button>
+                                          )}
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </div>
                           )}
                         </div>
@@ -2283,6 +2481,143 @@ Réponds en JSON strict avec ce format :
                     onChange={e => handleUpdateExerciseField(safeCritIdx, safeExIdx, { title: e.target.value })}
                     className="w-full p-2.5 bg-slate-50 border border-slate-300 focus:bg-white focus:border-purple-500 rounded-xl font-bold text-slate-900 outline-none transition"
                   />
+                </div>
+
+                {/* 1B. NATURE DE LA QUESTION (CONSERVE LE MÊME EXERCICE + ASPECTS) */}
+                <div className="bg-purple-50/70 border border-purple-200 rounded-2xl p-3 space-y-2.5">
+                  <div>
+                    <label className="font-black text-purple-950 block mb-1">
+                      Nature de la question (même exercice)
+                    </label>
+                    <p className="text-[10px] text-purple-700 leading-snug">
+                      Changez le format tout en conservant le même exercice, le visuel et les aspects IB.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(
+                      [
+                        { id: 'open', label: '📝 Rédaction' },
+                        { id: 'multiple_choice', label: '☑️ QCM (4 choix)' },
+                        { id: 'true_false', label: '⚖️ Vrai / Faux' },
+                        { id: 'labeling', label: '🏷️ Légendes' },
+                      ] as { id: ExerciseQuestionNature; label: string }[]
+                    ).map(item => {
+                      const currentNature = (activeEx.type || 'open') as ExerciseQuestionNature;
+                      const isActive = currentNature === item.id && !(activeEx.subQuestions && activeEx.subQuestions.length > 0 && item.id === 'open' && activeEx.subQuestions.some(sq => sq.type && sq.type !== 'open'));
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            const isEnSub = isEnglishSubject(draftEval.subject);
+                            const updates: Partial<AssessmentExercise> = { type: item.id };
+                            if (item.id === 'multiple_choice') {
+                              const opts = ensureFourQcmOptions(activeEx.options, undefined, isEnSub);
+                              updates.options = opts;
+                              updates.correctAnswer = activeEx.correctAnswer && opts.includes(activeEx.correctAnswer) ? activeEx.correctAnswer : opts[0];
+                              updates.subQuestions = undefined;
+                              setEditingSubIdx(0);
+                            } else if (item.id === 'true_false') {
+                              updates.correctAnswer = activeEx.correctAnswer || (isEnSub ? 'True' : 'Vrai');
+                              updates.subQuestions = undefined;
+                              setEditingSubIdx(0);
+                            } else if (item.id === 'labeling') {
+                              updates.legendPrompts = getNormalizedLegendPrompts(activeEx, isEnSub);
+                              updates.subQuestions = undefined;
+                              setEditingSubIdx(0);
+                            }
+                            handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
+                          }}
+                          className={`px-2 py-2 rounded-xl border text-[11px] font-black transition text-center ${
+                            isActive
+                              ? 'bg-purple-600 text-white border-purple-700 shadow-2xs'
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-purple-300 hover:bg-purple-50'
+                          }`}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 1C. DEGRÉ DE DIFFICULTÉ (CONSERVE TOUJOURS LES ASPECTS ET SOUS-ASPECTS) */}
+                <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3 space-y-2.5">
+                  <div>
+                    <label className="font-black text-amber-950 block mb-1">
+                      🎯 Degré de difficulté
+                    </label>
+                    <p className="text-[10px] text-amber-800 leading-snug">
+                      Ajustez le niveau d'exigence en conservant toujours les aspects et sous-aspects du critère {activeCrit.criterion}.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(['facile', 'moyen', 'difficile'] as ExerciseDifficultyLevel[]).map(lvl => {
+                      const meta = EXERCISE_DIFFICULTY_META[lvl];
+                      const isSelected = (activeEx.difficulty || 'moyen') === lvl;
+                      return (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => handleUpdateExerciseField(safeCritIdx, safeExIdx, { difficulty: lvl })}
+                          className={`px-1.5 py-2 rounded-xl border text-[10px] font-black transition flex flex-col items-center leading-tight ${
+                            isSelected
+                              ? meta.activeBtnClass
+                              : 'bg-white text-slate-700 border-slate-200 hover:border-amber-300'
+                          }`}
+                        >
+                          <span>{meta.label}</span>
+                          <span className={`text-[9px] mt-0.5 ${isSelected ? 'text-white/90' : 'text-slate-400'}`}>
+                            {meta.ibLevels}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Adaptation intelligente 1-clic par IA (conserve le même exercice et tous les aspects) */}
+                  <button
+                    type="button"
+                    disabled={isAdaptingExerciseAi}
+                    onClick={async () => {
+                      setIsAdaptingExerciseAi(true);
+                      setAdaptAiNotice(null);
+                      try {
+                        const targetType = (activeEx.type || 'open') as ExerciseQuestionNature;
+                        const targetDifficulty = (activeEx.difficulty || 'moyen') as ExerciseDifficultyLevel;
+                        const adapted = await adaptExerciseFormatAndDifficultyWithAI({
+                          exercise: activeEx,
+                          targetType,
+                          targetDifficulty,
+                          subject: draftEval.subject,
+                          grade: draftEval.grade,
+                          criterion: activeCrit.criterion,
+                          criterionName: activeCrit.criterionName,
+                          strands: activeCrit.strands || [],
+                        });
+                        handleUpdateExerciseField(safeCritIdx, safeExIdx, adapted);
+                        setEditingSubIdx(0);
+                        setAdaptAiNotice(
+                          `Exercice adapté (${targetType === 'multiple_choice' ? 'QCM 4 choix' : targetType === 'true_false' ? 'Vrai/Faux' : targetType === 'labeling' ? 'Légendes' : 'Rédaction'} · ${EXERCISE_DIFFICULTY_META[targetDifficulty].label}) — aspects conservés !`
+                        );
+                        setTimeout(() => setAdaptAiNotice(null), 4000);
+                      } finally {
+                        setIsAdaptingExerciseAi(false);
+                      }
+                    }}
+                    className="w-full py-2 px-3 rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white font-black text-[11px] flex items-center justify-center gap-1.5 shadow-2xs disabled:opacity-50 transition"
+                  >
+                    {isAdaptingExerciseAi ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} className="text-amber-300" />}
+                    <span>
+                      {isAdaptingExerciseAi ? 'Adaptation IA en cours...' : 'Adapter par IA (aspects conservés)'}
+                    </span>
+                  </button>
+
+                  {adaptAiNotice && (
+                    <div className="text-[10px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5">
+                      ✓ {adaptAiNotice}
+                    </div>
+                  )}
                 </div>
 
                 {/* 2. Critère(s) concerné(s) (A, B, C, D) */}
@@ -2755,69 +3090,290 @@ Réponds en JSON strict avec ce format :
                             <div className="space-y-4">
                               {(ex.subQuestions || []).map((sub, sIdx) => {
                                 const subKey = `${crit.criterion}_${exIdx}_sub_${sIdx}`;
+                                const subType = (sub.type || ex.type || 'open') as ExerciseQuestionNature;
+                                const isEnPreview = isEnglishSubject(draftEval.subject);
+                                const subAnswer = testAnswers[subKey] || '';
                                 return (
                                   <div key={sub.id || sIdx} className="bg-slate-50/80 border border-slate-200 rounded-2xl p-4 space-y-2.5">
-                                    <div className="flex items-start gap-2.5">
-                                      <span className="font-black text-xs text-white bg-purple-700 px-2.5 py-1 rounded-lg">
-                                        {sub.label || `Q${sIdx + 1}`}
-                                      </span>
-                                      <div className="font-bold text-sm text-slate-900">
-                                        <RichExerciseContent content={sub.content} />
+                                    <div className="flex items-start justify-between gap-2.5">
+                                      <div className="flex items-start gap-2.5">
+                                        <span className="font-black text-xs text-white bg-purple-700 px-2.5 py-1 rounded-lg">
+                                          {sub.label || `Q${sIdx + 1}`}
+                                        </span>
+                                        <div className="font-bold text-sm text-slate-900">
+                                          <RichExerciseContent content={sub.content} />
+                                        </div>
                                       </div>
+                                      <span className="text-[10px] font-bold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200 flex-shrink-0">
+                                        {subType === 'multiple_choice'
+                                          ? '☑️ QCM'
+                                          : subType === 'true_false'
+                                          ? '⚖️ Vrai/Faux'
+                                          : subType === 'labeling'
+                                          ? '🏷️ Légendes'
+                                          : '📝 Rédaction'}
+                                      </span>
                                     </div>
                                     {layout.showStrandBadges !== false && (
                                       <div className="text-[11px] font-bold text-red-700 bg-red-50 px-2.5 py-1 rounded-lg border border-red-200 w-fit">
                                         ● Aspect ({sub.strandIndex || 'i'}) : {sub.strandText}
                                       </div>
                                     )}
+
+                                    {/* Aperçu QCM 4 choix */}
+                                    {subType === 'multiple_choice' && (() => {
+                                      const choices = ensureFourQcmOptions(sub.options, ex.options, isEnPreview);
+                                      const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                      return (
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                                          {choices.map((opt, oIdx) => {
+                                            const isSelected = subAnswer === opt;
+                                            return (
+                                              <button
+                                                type="button"
+                                                key={oIdx}
+                                                onClick={() => setTestAnswers(prev => ({ ...prev, [subKey]: opt }))}
+                                                className={`p-3 rounded-xl border-2 text-left flex items-center gap-2.5 transition ${
+                                                  isSelected
+                                                    ? 'bg-purple-100 border-purple-600 text-purple-950 font-bold'
+                                                    : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
+                                                }`}
+                                              >
+                                                <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black flex-shrink-0 ${
+                                                  isSelected ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 border border-slate-300'
+                                                }`}>
+                                                  {letters[oIdx] || oIdx + 1}
+                                                </span>
+                                                <span className="text-sm flex-1"><InlineMathText text={opt} /></span>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                      );
+                                    })()}
+
+                                    {/* Aperçu Vrai / Faux */}
+                                    {subType === 'true_false' && (
+                                      <div className="grid grid-cols-2 gap-2.5 max-w-xs pt-1">
+                                        {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
+                                          const isSelected = subAnswer === opt;
+                                          return (
+                                            <button
+                                              type="button"
+                                              key={opt}
+                                              onClick={() => setTestAnswers(prev => ({ ...prev, [subKey]: opt }))}
+                                              className={`py-2.5 px-4 rounded-xl font-black text-xs border-2 transition ${
+                                                isSelected
+                                                  ? 'bg-purple-600 border-purple-600 text-white'
+                                                  : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
+                                              }`}
+                                            >
+                                              {opt}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
+
+                                    {/* Aperçu Légendes */}
+                                    {subType === 'labeling' && (() => {
+                                      const prompts = getNormalizedLegendPrompts(sub, isEnPreview);
+                                      const legendMap = parseLegendAnswerMap(subAnswer, prompts);
+                                      return (
+                                        <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3 space-y-2">
+                                          <div className="text-[11px] font-black text-indigo-900 uppercase">
+                                            🏷️ Écrivez vos légendes :
+                                          </div>
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            {prompts.map((lp, lIdx) => (
+                                              <div key={lIdx} className="bg-white border border-indigo-200 rounded-lg p-2 space-y-1">
+                                                <label className="text-[11px] font-bold text-indigo-800 block">{lIdx + 1}. {lp}</label>
+                                                <input
+                                                  type="text"
+                                                  value={legendMap[lIdx] || ''}
+                                                  onChange={e => {
+                                                    const nextMap = { ...legendMap, [lIdx]: e.target.value };
+                                                    setTestAnswers(prev => ({ ...prev, [subKey]: serializeLegendAnswerMap(nextMap, prompts) }));
+                                                  }}
+                                                  placeholder={`Légende ${lIdx + 1}...`}
+                                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs outline-none focus:border-indigo-500"
+                                                />
+                                              </div>
+                                            ))}
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
+
+                                    {/* Aperçu Rédaction */}
+                                    {subType === 'open' && (
+                                      <>
+                                        {layout.showMathToolbar !== false && (
+                                          <MathSymbolsAndBracketsToolbar
+                                            compact
+                                            targetKey={subKey}
+                                            onInsertSymbol={handleInsertTestSymbol}
+                                            onOpenCalculator={layout.showCalculator !== false ? () => setIsCalculatorOpen(true) : undefined}
+                                          />
+                                        )}
+                                        <textarea
+                                          id={`preview_textarea_${subKey}`}
+                                          value={subAnswer}
+                                          onFocus={() => {
+                                            setActiveTextareaKey(subKey);
+                                            setActiveTextareaLabel(`Ex ${exerciseNum} - ${sub.label || `Q${sIdx + 1}`}`);
+                                          }}
+                                          onChange={e => setTestAnswers(prev => ({ ...prev, [subKey]: e.target.value }))}
+                                          rows={sub.expectedLines || layout.answerBoxRows || 3}
+                                          placeholder="Zone de réponse de l'élève (testez la saisie ici)..."
+                                          className="w-full p-3 bg-white border border-slate-300 rounded-xl text-sm font-mono outline-none focus:border-purple-500"
+                                        />
+                                      </>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ) : (() => {
+                            const exType = (ex.type || 'open') as ExerciseQuestionNature;
+                            const isEnPreview = isEnglishSubject(draftEval.subject);
+                            const currentVal = testAnswers[editKey] || '';
+                            const showLegendBox =
+                              exType === 'labeling' ||
+                              (exType === 'open' && isLabelingExercise(ex) && !ex.interactiveModule);
+
+                            return (
+                              <div className="space-y-2.5">
+                                {ex.difficulty && EXERCISE_DIFFICULTY_META[ex.difficulty] && (
+                                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border ${EXERCISE_DIFFICULTY_META[ex.difficulty].badgeClass}`}>
+                                    🎯 Difficulté : {EXERCISE_DIFFICULTY_META[ex.difficulty].label} ({EXERCISE_DIFFICULTY_META[ex.difficulty].ibLevels})
+                                  </span>
+                                )}
+
+                                {/* Aperçu QCM 4 choix */}
+                                {exType === 'multiple_choice' && (() => {
+                                  const choices = ensureFourQcmOptions(ex.options, undefined, isEnPreview);
+                                  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                  return (
+                                    <div className="space-y-2 pt-1">
+                                      <label className="text-xs font-bold text-slate-700 uppercase block">
+                                        {isEnPreview ? 'Select the correct answer (4 choices):' : 'Cochez la bonne réponse parmi les 4 choix :'}
+                                      </label>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        {choices.map((opt, oIdx) => {
+                                          const isSelected = currentVal === opt;
+                                          return (
+                                            <button
+                                              type="button"
+                                              key={oIdx}
+                                              onClick={() => setTestAnswers(prev => ({ ...prev, [editKey]: opt }))}
+                                              className={`p-3.5 rounded-xl border-2 text-left flex items-center gap-3 transition ${
+                                                isSelected
+                                                  ? 'bg-purple-50 border-purple-600 text-purple-950 font-bold shadow-xs'
+                                                  : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
+                                              }`}
+                                            >
+                                              <span className={`w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black flex-shrink-0 ${
+                                                isSelected ? 'bg-purple-600 text-white' : 'bg-slate-100 text-slate-600 border border-slate-300'
+                                              }`}>
+                                                {letters[oIdx] || oIdx + 1}
+                                              </span>
+                                              <span className="text-sm flex-1"><InlineMathText text={opt} /></span>
+                                              {isSelected && <Check size={16} className="text-purple-700 flex-shrink-0" />}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+
+                                {/* Aperçu Vrai / Faux */}
+                                {exType === 'true_false' && (
+                                  <div className="grid grid-cols-2 gap-3 max-w-md pt-1">
+                                    {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
+                                      const isSelected = currentVal === opt;
+                                      return (
+                                        <button
+                                          type="button"
+                                          key={opt}
+                                          onClick={() => setTestAnswers(prev => ({ ...prev, [editKey]: opt }))}
+                                          className={`py-3 px-4 rounded-xl font-bold text-sm border-2 transition ${
+                                            isSelected
+                                              ? 'bg-purple-600 border-purple-600 text-white shadow-md'
+                                              : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
+                                          }`}
+                                        >
+                                          {opt}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+
+                                {/* Aperçu Légendes */}
+                                {showLegendBox && (() => {
+                                  const prompts = getNormalizedLegendPrompts(ex, isEnPreview);
+                                  const legendMap = parseLegendAnswerMap(currentVal, prompts);
+                                  return (
+                                    <div className="bg-indigo-50/60 border-2 border-indigo-200 rounded-2xl p-4 space-y-2.5">
+                                      <div className="text-xs font-black text-indigo-950 uppercase">
+                                        🏷️ Espace réservé aux légendes — Écrivez chaque légende ci-dessous :
+                                      </div>
+                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        {prompts.map((lp, lIdx) => (
+                                          <div key={lIdx} className="bg-white border border-indigo-200 rounded-xl p-2.5 space-y-1">
+                                            <label className="text-xs font-black text-indigo-900 flex items-center gap-1.5">
+                                              <span className="w-5 h-5 rounded-md bg-indigo-600 text-white text-[10px] flex items-center justify-center">
+                                                {lIdx + 1}
+                                              </span>
+                                              <span>{lp}</span>
+                                            </label>
+                                            <input
+                                              type="text"
+                                              value={legendMap[lIdx] || ''}
+                                              onChange={e => {
+                                                const nextMap = { ...legendMap, [lIdx]: e.target.value };
+                                                setTestAnswers(prev => ({ ...prev, [editKey]: serializeLegendAnswerMap(nextMap, prompts) }));
+                                              }}
+                                              placeholder={`Écrivez la légende ${lIdx + 1}...`}
+                                              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm outline-none focus:border-indigo-500"
+                                            />
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+
+                                {/* Aperçu Rédaction */}
+                                {exType === 'open' && !showLegendBox && (
+                                  <>
                                     {layout.showMathToolbar !== false && (
                                       <MathSymbolsAndBracketsToolbar
                                         compact
-                                        targetKey={subKey}
+                                        targetKey={editKey}
                                         onInsertSymbol={handleInsertTestSymbol}
                                         onOpenCalculator={layout.showCalculator !== false ? () => setIsCalculatorOpen(true) : undefined}
                                       />
                                     )}
                                     <textarea
-                                      id={`preview_textarea_${subKey}`}
-                                      value={testAnswers[subKey] || ''}
+                                      id={`preview_textarea_${editKey}`}
+                                      value={currentVal}
                                       onFocus={() => {
-                                        setActiveTextareaKey(subKey);
-                                        setActiveTextareaLabel(`Ex ${exerciseNum} - ${sub.label || `Q${sIdx + 1}`}`);
+                                        setActiveTextareaKey(editKey);
+                                        setActiveTextareaLabel(`Exercice ${exerciseNum}`);
                                       }}
-                                      onChange={e => setTestAnswers(prev => ({ ...prev, [subKey]: e.target.value }))}
-                                      rows={sub.expectedLines || layout.answerBoxRows || 3}
+                                      onChange={e => setTestAnswers(prev => ({ ...prev, [editKey]: e.target.value }))}
+                                      rows={ex.expectedLines || layout.answerBoxRows || 4}
                                       placeholder="Zone de réponse de l'élève (testez la saisie ici)..."
-                                      className="w-full p-3 bg-white border border-slate-300 rounded-xl text-sm font-mono outline-none focus:border-purple-500"
+                                      className="w-full p-3.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-2xl text-sm font-mono outline-none focus:border-purple-500"
                                     />
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          ) : (
-                            <div className="space-y-2">
-                              {layout.showMathToolbar !== false && (
-                                <MathSymbolsAndBracketsToolbar
-                                  compact
-                                  targetKey={editKey}
-                                  onInsertSymbol={handleInsertTestSymbol}
-                                  onOpenCalculator={layout.showCalculator !== false ? () => setIsCalculatorOpen(true) : undefined}
-                                />
-                              )}
-                              <textarea
-                                id={`preview_textarea_${editKey}`}
-                                value={testAnswers[editKey] || ''}
-                                onFocus={() => {
-                                  setActiveTextareaKey(editKey);
-                                  setActiveTextareaLabel(`Exercice ${exerciseNum}`);
-                                }}
-                                onChange={e => setTestAnswers(prev => ({ ...prev, [editKey]: e.target.value }))}
-                                rows={ex.expectedLines || layout.answerBoxRows || 4}
-                                placeholder="Zone de réponse de l'élève (testez la saisie ici)..."
-                                className="w-full p-3.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-2xl text-sm font-mono outline-none focus:border-purple-500"
-                              />
-                            </div>
-                          )}
+                                  </>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </div>
                       );
                     })}

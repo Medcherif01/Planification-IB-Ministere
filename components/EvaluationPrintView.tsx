@@ -4,7 +4,13 @@ import { X, Printer, Award, Clock, Download } from 'lucide-react';
 import { OnlineEvaluation, StudentSubmission, AssessmentSubQuestion, StudentAnswer } from '../types';
 import { isEnglishSubject } from '../services/criterialQuestionGeneratorService';
 import { stripHtmlTags, sanitizeExerciseVisualsForDisplay } from '../services/educationalDiagramService';
-import { formatProfessionalHtml } from '../services/evaluationAiOptimizerService';
+import {
+  formatProfessionalHtml,
+  ensureFourQcmOptions,
+  isLabelingExercise,
+  getNormalizedLegendPrompts,
+  EXERCISE_DIFFICULTY_META,
+} from '../services/evaluationAiOptimizerService';
 import { resolveArtworkOrImage, generateDynamicMuseumArtCard, isMuseumPlaceholderSvg } from '../services/artworkService';
 import { convertGoogleDriveUrl } from '../services/studentRosterService';
 import {
@@ -237,6 +243,15 @@ function parseExerciseContent(
         content: sanitizeText(sq.content),
       })),
     };
+  }
+
+  // Ne jamais découper un QCM, Vrai/Faux ou exercice à légender en sous-questions automatiques
+  if (
+    exercise.type === 'multiple_choice' ||
+    exercise.type === 'true_false' ||
+    exercise.type === 'labeling'
+  ) {
+    return { stimulusText: '', subQuestions: [] };
   }
 
   // Normaliser les sauts de paragraphes HTML en retours à la ligne avant découpage pour ne jamais couper une balise <p>
@@ -1044,11 +1059,16 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                     >
                       {/* Entête de tâche */}
                       <div className="flex items-center justify-between border-b border-slate-200 pb-1.5 avoid-break">
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="px-2 py-0.5 bg-slate-700 text-white font-bold text-[10px] rounded-xs uppercase">
                             {isEn ? `Task ${exIdx + 1}` : `Tâche ${exIdx + 1}`}
                           </span>
                           <span className="font-bold text-slate-900 text-xs">{stripHtmlTags(ex.title)}</span>
+                          {ex.difficulty && EXERCISE_DIFFICULTY_META[ex.difficulty] && (
+                            <span className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${EXERCISE_DIFFICULTY_META[ex.difficulty].badgeClass}`}>
+                              {isEn ? EXERCISE_DIFFICULTY_META[ex.difficulty].labelEn : EXERCISE_DIFFICULTY_META[ex.difficulty].label} ({EXERCISE_DIFFICULTY_META[ex.difficulty].ibLevels})
+                            </span>
+                          )}
                         </div>
 
                         {/* Note de la tâche si corrigé */}
@@ -1136,18 +1156,19 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                                   <span>● {subStrand.fullText}</span>
                                 </div>
 
-                                {/* QCM */}
+                                {/* QCM (4 choix garantis) */}
                                 {sub.type === 'multiple_choice' && (
-                                  <div className="space-y-1 pt-1">
-                                    {(sub.options || ex.options || (isEn ? ['Option A', 'Option B', 'Option C'] : ['Proposition A', 'Proposition B', 'Proposition C'])).map((opt, oIdx) => {
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                                    {ensureFourQcmOptions(sub.options, ex.options, isEn).map((opt, oIdx) => {
                                       const cleanOpt = stripHtmlTags(opt);
                                       const isChosen = subResponseText === cleanOpt || subResponseText === opt;
+                                      const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
                                       return (
                                         <div key={oIdx} className="flex items-center gap-2 text-xs">
-                                          <span className={`w-3.5 h-3.5 rounded border flex items-center justify-center font-bold text-[9px] ${
-                                            isChosen ? 'bg-purple-700 text-white border-purple-700' : 'border-slate-400 bg-white'
+                                          <span className={`w-4 h-4 rounded border flex items-center justify-center font-bold text-[9px] flex-shrink-0 ${
+                                            isChosen ? 'bg-purple-700 text-white border-purple-700' : 'border-slate-400 bg-white text-slate-700'
                                           }`}>
-                                            {isChosen ? '✓' : ''}
+                                            {isChosen ? '✓' : letters[oIdx] || oIdx + 1}
                                           </span>
                                           <span className={isChosen ? 'font-bold text-purple-950' : 'text-slate-700'}>{cleanOpt}</span>
                                         </div>
@@ -1156,8 +1177,25 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                                   </div>
                                 )}
 
+                                {/* Légendes (feuille vierge : lignes numérotées) */}
+                                {sub.type === 'labeling' && !isCorrectedCopy && (
+                                  <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
+                                    <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
+                                      🏷️ {isEn ? 'Write the labels below:' : 'Écrivez les légendes ci-dessous :'}
+                                    </div>
+                                    <div className="grid grid-cols-2 gap-2">
+                                      {getNormalizedLegendPrompts(sub, isEn).map((lp, lIdx) => (
+                                        <div key={lIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                          <span className="font-bold whitespace-nowrap">{lIdx + 1}. {lp} :</span>
+                                          <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                )}
+
                                 {/* Réponse libre */}
-                                {sub.type !== 'multiple_choice' && (
+                                {sub.type !== 'multiple_choice' && !(sub.type === 'labeling' && !isCorrectedCopy) && (
                                   isCorrectedCopy ? (
                                     subResponseText || subDrawing ? (
                                       <div className="mt-1 bg-slate-50 border border-slate-200 rounded p-2 text-xs">
@@ -1252,18 +1290,19 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                             <span>● {strandInfo.fullText}</span>
                           </div>
 
-                          {/* QCM simple */}
+                          {/* QCM simple (4 choix garantis) */}
                           {ex.type === 'multiple_choice' && (
-                            <div className="space-y-1 pt-1">
-                              {(ex.options || (isEn ? ['Option A', 'Option B', 'Option C', 'Option D'] : ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D'])).map((opt, oIdx) => {
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-1">
+                              {ensureFourQcmOptions(ex.options, undefined, isEn).map((opt, oIdx) => {
                                 const cleanOpt = stripHtmlTags(opt);
                                 const isChosen = fullMainResponse === cleanOpt || fullMainResponse === opt || studentAns?.studentResponse === cleanOpt || studentAns?.studentResponse === opt;
+                                const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
                                 return (
                                   <div key={oIdx} className="flex items-center gap-2 text-xs">
-                                    <span className={`w-3.5 h-3.5 rounded border flex items-center justify-center font-bold text-[9px] ${
-                                      isChosen ? 'bg-purple-700 text-white border-purple-700' : 'border-slate-400 bg-white'
+                                    <span className={`w-4 h-4 rounded border flex items-center justify-center font-bold text-[9px] flex-shrink-0 ${
+                                      isChosen ? 'bg-purple-700 text-white border-purple-700' : 'border-slate-400 bg-white text-slate-700'
                                     }`}>
-                                      {isChosen ? '✓' : ''}
+                                      {isChosen ? '✓' : letters[oIdx] || oIdx + 1}
                                     </span>
                                     <span className={isChosen ? 'font-bold text-purple-950' : 'text-slate-700'}>{cleanOpt}</span>
                                   </div>
@@ -1272,8 +1311,25 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                             </div>
                           )}
 
+                          {/* Exercice de légendes (feuille vierge : emplacements numérotés pour écrire les légendes) */}
+                          {(ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy && ex.type !== 'multiple_choice' && (
+                            <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
+                              <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
+                                🏷️ {isEn ? 'Write the diagram labels below:' : 'Espace réservé aux légendes à compléter :'}
+                              </div>
+                              <div className="grid grid-cols-2 gap-2">
+                                {getNormalizedLegendPrompts(ex, isEn).map((lp, lIdx) => (
+                                  <div key={lIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                    <span className="font-bold whitespace-nowrap">{lIdx + 1}. {lp} :</span>
+                                    <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
                           {/* Réponse libre */}
-                          {ex.type !== 'multiple_choice' && (
+                          {ex.type !== 'multiple_choice' && !((ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy) && (
                             isCorrectedCopy ? (
                               fullMainResponse || studentAns?.drawingDataUrl ? (
                                 <div className="mt-1.5 bg-slate-50 border border-slate-200 rounded p-2 text-xs">

@@ -622,14 +622,39 @@ export const InteractiveExerciseWidgets: React.FC<InteractiveExerciseWidgetsProp
                       )}
                     </div>
 
-                    <div className="min-h-[34px] rounded-lg bg-indigo-50/80 border border-indigo-200 px-3 py-1.5 flex items-center justify-between">
-                      {currentPlaced ? (
-                        <>
-                          <span className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
-                            <Check size={13} className="text-emerald-600" />
-                            {currentPlaced}
-                          </span>
-                          {!readOnly && (
+                    <div className="min-h-[38px] rounded-lg bg-indigo-50/80 border border-indigo-200 px-2.5 py-1.5 flex items-center justify-between gap-2">
+                      {!readOnly ? (
+                        <div className="flex items-center gap-1.5 w-full">
+                          {currentPlaced && <Check size={13} className="text-emerald-600 flex-shrink-0" />}
+                          <input
+                            type="text"
+                            value={currentPlaced || ''}
+                            onClick={e => {
+                              if (!selectedLabelForClick) {
+                                e.stopPropagation();
+                              }
+                            }}
+                            onChange={e => {
+                              const next = { ...placedLabels };
+                              if (e.target.value) {
+                                next[zone.id] = e.target.value;
+                              } else {
+                                delete next[zone.id];
+                              }
+                              updatePlacedLabelsAndSync(next);
+                            }}
+                            placeholder={
+                              selectedLabelForClick
+                                ? isEn
+                                  ? `Click here to place "${selectedLabelForClick}" or type...`
+                                  : `Cliquez pour déposer « ${selectedLabelForClick} » ou écrivez la légende...`
+                                : isEn
+                                ? 'Write the label here or drop a tag...'
+                                : 'Écrivez la légende ici ou déposez une étiquette...'
+                            }
+                            className="w-full bg-white border border-indigo-200 focus:border-indigo-500 rounded-md px-2.5 py-1 text-xs font-bold text-indigo-950 outline-none placeholder:font-normal placeholder:italic placeholder:text-indigo-400"
+                          />
+                          {currentPlaced && (
                             <button
                               type="button"
                               onClick={e => {
@@ -638,21 +663,21 @@ export const InteractiveExerciseWidgets: React.FC<InteractiveExerciseWidgetsProp
                                 delete next[zone.id];
                                 updatePlacedLabelsAndSync(next);
                               }}
-                              className="text-[10px] font-bold text-rose-600 hover:text-rose-800"
+                              className="text-[10px] font-bold text-rose-600 hover:text-rose-800 px-1 flex-shrink-0"
+                              title={isEn ? 'Clear' : 'Effacer'}
                             >
                               ✕
                             </button>
                           )}
-                        </>
+                        </div>
+                      ) : currentPlaced ? (
+                        <span className="text-xs font-black text-indigo-950 flex items-center gap-1.5">
+                          <Check size={13} className="text-emerald-600" />
+                          {currentPlaced}
+                        </span>
                       ) : (
                         <span className="text-[11px] italic text-indigo-400">
-                          {selectedLabelForClick
-                            ? isEn
-                              ? `Click here to place "${selectedLabelForClick}"`
-                              : `Cliquez ici pour déposer « ${selectedLabelForClick} »`
-                            : isEn
-                            ? 'Drop label here...'
-                            : 'Déposez une étiquette ici...'}
+                          {isEn ? 'No label entered' : 'Aucune légende saisie'}
                         </span>
                       )}
                     </div>

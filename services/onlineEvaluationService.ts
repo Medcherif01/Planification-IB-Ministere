@@ -1,6 +1,6 @@
 import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentData, AssessmentExercise, AssessmentSubQuestion } from '../types';
 import { sanitizeExerciseVisualsForDisplay, stripHtmlTags } from './educationalDiagramService';
-import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse } from './evaluationAiOptimizerService';
+import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse, ensureFourQcmOptions } from './evaluationAiOptimizerService';
 import { isMuseumPlaceholderSvg } from './artworkService';
 
 export const DESIGN_DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1aIxnSF2DgegT8Ltxl6wQF_YuO4aQJTsp';
@@ -277,13 +277,30 @@ export function normalizeEvaluationForCleanDisplay(
         videoUrl: ex.videoUrl ? ex.videoUrl.trim() : undefined,
         videoCaption: ex.videoCaption ? stripHtmlTags(ex.videoCaption) : undefined,
         answer: ex.answer ? formatProfessionalHtml(ex.answer) : undefined,
-        options: ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined,
+        difficulty: ex.difficulty,
+        options:
+          ex.type === 'multiple_choice'
+            ? ensureFourQcmOptions(ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined)
+            : ex.options
+            ? ex.options.map(o => stripHtmlTags(o))
+            : undefined,
+        legendPrompts: Array.isArray(ex.legendPrompts)
+          ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+          : undefined,
         subQuestions: ex.subQuestions?.map(sq => ({
           ...sq,
           label: stripHtmlTags(sq.label || ''),
           content: formatProfessionalHtml(sq.content || ''),
           strandText: sq.strandText ? stripHtmlTags(sq.strandText) : undefined,
-          options: sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined,
+          options:
+            sq.type === 'multiple_choice'
+              ? ensureFourQcmOptions(sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined)
+              : sq.options
+              ? sq.options.map(o => stripHtmlTags(o))
+              : undefined,
+          legendPrompts: Array.isArray(sq.legendPrompts)
+            ? sq.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+            : undefined,
         })),
       };
     }),

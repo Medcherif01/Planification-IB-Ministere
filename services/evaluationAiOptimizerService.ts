@@ -898,7 +898,11 @@ export function autoStructureExerciseAndInteractiveTypes(
       ? ex.subQuestions.map((sq, sqIdx) => {
           const meta = resolveStrandMeta(sqIdx, sq.strandIndex, sq.strandText);
           const formattedSqContent = formatProfessionalHtml(sq.content || '');
-          const detectedType = isTrueFalseQuestionText(formattedSqContent) ? 'true_false' : (sq.type || 'open');
+          const detectedType = sq.type && sq.type !== 'open'
+            ? sq.type
+            : isTrueFalseQuestionText(formattedSqContent)
+            ? 'true_false'
+            : 'open';
           return {
             ...sq,
             id: sq.id || `sub_${sqIdx + 1}`,
@@ -907,7 +911,14 @@ export function autoStructureExerciseAndInteractiveTypes(
             strandIndex: meta.strandIndex,
             strandText: meta.strandText,
             type: detectedType,
-            options: sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined,
+            options: detectedType === 'multiple_choice'
+              ? ensureFourQcmOptions(sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined, undefined, isEn)
+              : sq.options
+              ? sq.options.map(o => stripHtmlTags(o))
+              : undefined,
+            legendPrompts: Array.isArray(sq.legendPrompts)
+              ? sq.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+              : undefined,
           };
         })
       : undefined;
@@ -925,7 +936,10 @@ export function autoStructureExerciseAndInteractiveTypes(
 
   const subQRegex = /^(?:question\s*\d+\s*[:\.\-\)]|\d+[\)\.]|[a-d][\)\.])\s+(.+)/i;
 
-  if (!subQuestions || subQuestions.length === 0) {
+  const isExplicitNonOpenType =
+    ex.type === 'multiple_choice' || ex.type === 'true_false' || ex.type === 'labeling';
+
+  if ((!subQuestions || subQuestions.length === 0) && !isExplicitNonOpenType) {
     // Vérifier si l'énoncé contient au moins 2 sous-questions numérotées/lettrées (ex: 1) ... 2) ... ou a) ... b) ...)
     const matchingLines = rawLines.filter(l => subQRegex.test(l));
     if (matchingLines.length >= 2) {
@@ -983,12 +997,14 @@ export function autoStructureExerciseAndInteractiveTypes(
   const combinedText = `${ex.title || ''} ${formattedContent} ${allSubText}`;
 
   const detectedMainType =
-    (!subQuestions || subQuestions.length === 0) && isTrueFalseQuestionText(formattedContent)
+    ex.type && ex.type !== 'open'
+      ? ex.type
+      : (!subQuestions || subQuestions.length === 0) && isTrueFalseQuestionText(formattedContent)
       ? 'true_false'
       : ex.type || 'open';
 
   let interactiveModule = ex.interactiveModule;
-  if (!interactiveModule && needsDragLabelsActivity(combinedText)) {
+  if (!interactiveModule && detectedMainType !== 'multiple_choice' && needsDragLabelsActivity(combinedText)) {
     interactiveModule = buildContextualDragLabelsModule(
       { ...ex, content: formattedContent, subQuestions },
       subject,
@@ -1004,6 +1020,13 @@ export function autoStructureExerciseAndInteractiveTypes(
     strandIndex: mainStrandMeta.strandIndex,
     strandText: mainStrandMeta.strandText,
     type: detectedMainType,
+    options:
+      detectedMainType === 'multiple_choice'
+        ? ensureFourQcmOptions(ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined, undefined, isEn)
+        : ex.options,
+    legendPrompts: Array.isArray(ex.legendPrompts)
+      ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+      : undefined,
     interactiveModule,
     subQuestions,
   };
@@ -1194,7 +1217,15 @@ export function sanitizeAndFormatLocalAssessments(
         imageUrl: sanitizedVisual.imageUrl,
         imageCaption: sanitizedVisual.imageCaption,
         answer: ex.answer ? formatProfessionalHtml(ex.answer) : undefined,
-        options: ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined,
+        options:
+          ex.type === 'multiple_choice'
+            ? ensureFourQcmOptions(ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined, undefined, isEn)
+            : ex.options
+            ? ex.options.map(o => stripHtmlTags(o))
+            : undefined,
+        legendPrompts: Array.isArray(ex.legendPrompts)
+          ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+          : undefined,
         subQuestions: ex.subQuestions?.map(sq => {
           const sqStrand = sq.strandIndex || 'i';
           const matchedSqStrand = savedCrit?.strands?.find(s => s.toLowerCase().startsWith(`${sqStrand.toLowerCase()}.`));
@@ -1203,7 +1234,15 @@ export function sanitizeAndFormatLocalAssessments(
             label: stripHtmlTags(sq.label),
             strandText: stripHtmlTags(matchedSqStrand?.replace(/^[ivx]+[\.\)]\s*/i, '') || sq.strandText || ''),
             content: formatProfessionalHtml(sq.content),
-            options: sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined,
+            options:
+              sq.type === 'multiple_choice'
+                ? ensureFourQcmOptions(sq.options ? sq.options.map(o => stripHtmlTags(o)) : undefined, undefined, isEn)
+                : sq.options
+                ? sq.options.map(o => stripHtmlTags(o))
+                : undefined,
+            legendPrompts: Array.isArray(sq.legendPrompts)
+              ? sq.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+              : undefined,
           };
         }),
       });
@@ -1223,4 +1262,327 @@ export function sanitizeAndFormatLocalAssessments(
 
   return autoEnrichAssessmentsWithLabelsAndTrueFalse(cleanedCriteria, subject, unitTitle);
 }
+
+// ═════════════════════════════════════════════════════════════════════════════
+// HELPERS PARTAGÉS : QCM 4 CHOIX, EXERCICES DE LÉGENDES, NATURE & DIFFICULTÉ
+// ═════════════════════════════════════════════════════════════════════════════
+
+export type ExerciseQuestionNature = 'open' | 'multiple_choice' | 'true_false' | 'labeling';
+export type ExerciseDifficultyLevel = 'facile' | 'moyen' | 'difficile';
+
+export const EXERCISE_DIFFICULTY_META: Record<
+  ExerciseDifficultyLevel,
+  {
+    label: string;
+    labelEn: string;
+    ibLevels: string;
+    badgeClass: string;
+    activeBtnClass: string;
+    guidanceFr: string;
+  }
+> = {
+  facile: {
+    label: 'Facile',
+    labelEn: 'Easy',
+    ibLevels: 'Niv. 1–2',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    activeBtnClass: 'bg-emerald-600 text-white border-emerald-600 shadow-xs',
+    guidanceFr:
+      'Niveau accessible (repérage, rappel guidé, consignes simples et structurées, vocabulaire clair, niveaux PEI 1-2/3-4).',
+  },
+  moyen: {
+    label: 'Moyen',
+    labelEn: 'Medium',
+    ibLevels: 'Niv. 3–6',
+    badgeClass: 'bg-amber-50 text-amber-800 border-amber-200',
+    activeBtnClass: 'bg-amber-500 text-white border-amber-500 shadow-xs',
+    guidanceFr:
+      'Niveau intermédiaire standard PEI (application dans un contexte familier, explication structurée et justification, niveaux PEI 3-6).',
+  },
+  difficile: {
+    label: 'Difficile',
+    labelEn: 'Hard',
+    ibLevels: 'Niv. 7–8',
+    badgeClass: 'bg-rose-50 text-rose-800 border-rose-200',
+    activeBtnClass: 'bg-rose-600 text-white border-rose-600 shadow-xs',
+    guidanceFr:
+      'Niveau avancé / approfondissement PEI (situation complexe ou peu familière, analyse critique, synthèse et argumentation rigoureuse, niveaux PEI 7-8).',
+  },
+};
+
+/**
+ * Garantit TOUJOURS exactement au moins 4 choix QCM non-vides (jamais [] ni 0 choix).
+ * Préserve les choix saisis par l'enseignant et complète les emplacements manquants jusqu'à 4.
+ */
+export function ensureFourQcmOptions(
+  options?: string[],
+  fallback?: string[],
+  isEn: boolean = false
+): string[] {
+  const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+  const defaultPrefix = isEn ? 'Option' : 'Proposition';
+  const primary = Array.isArray(options)
+    ? options.map(o => (typeof o === 'string' ? o.trim() : '')).filter(Boolean)
+    : [];
+  const secondary = Array.isArray(fallback)
+    ? fallback.map(o => (typeof o === 'string' ? o.trim() : '')).filter(Boolean)
+    : [];
+
+  const base = primary.length > 0 ? primary : secondary;
+  const result = [...base];
+  while (result.length < 4) {
+    const letter = letters[result.length] || `${result.length + 1}`;
+    result.push(`${defaultPrefix} ${letter}`);
+  }
+  return result;
+}
+
+/**
+ * Détecte si un exercice ou une sous-question demande à l'élève d'écrire des légendes
+ * (soit explicitement via type === 'labeling', soit via legendPrompts, soit via l'intitulé/énoncé).
+ */
+export function isLabelingExercise(item: {
+  type?: string;
+  title?: string;
+  content?: string;
+  legendPrompts?: string[];
+}): boolean {
+  if (!item) return false;
+  if (item.type === 'labeling') return true;
+  if (Array.isArray(item.legendPrompts) && item.legendPrompts.length > 0) return true;
+  const plain = stripHtmlTags(`${item.title || ''} ${item.content || ''}`).toLowerCase();
+  return /(?:l[ée]gend(?:e|es|er|ez)|compl[ée]t(?:er|ez)\s+(?:les\s+)?l[ée]gendes|annot(?:er|ez)\s+(?:le\s+sch[ée]ma|la\s+figure|le\s+diagramme|l['’]image)|nomm(?:er|ez)\s+les\s+(?:parties|[ée]l[ée]ments|structures|organes|rep[èe]res)\s+(?:num[ée]rot[ée]s?|du\s+sch[ée]ma)|label\s+the\s+(?:diagram|figure|parts))/i.test(
+    plain
+  );
+}
+
+/**
+ * Retourne la liste normalisée des emplacements de légendes à écrire par l'élève (minimum 4 par défaut).
+ */
+export function getNormalizedLegendPrompts(
+  item: {
+    legendPrompts?: string[];
+    content?: string;
+    title?: string;
+    interactiveModule?: { dropZones?: { prompt?: string }[] };
+  },
+  isEn: boolean = false
+): string[] {
+  if (Array.isArray(item.legendPrompts) && item.legendPrompts.length > 0) {
+    const cleaned = item.legendPrompts.map(p => stripHtmlTags(p).trim()).filter(Boolean);
+    if (cleaned.length > 0) return cleaned;
+  }
+  if (Array.isArray(item.interactiveModule?.dropZones) && item.interactiveModule!.dropZones!.length > 0) {
+    const fromZones = item.interactiveModule!.dropZones!
+      .map((z, i) => stripHtmlTags(z.prompt || '').trim() || (isEn ? `Label ${i + 1}` : `Légende ${i + 1}`))
+      .filter(Boolean);
+    if (fromZones.length > 0) return fromZones;
+  }
+  // Détection d'indices numérotés (1), (2), (3)... dans le texte
+  const plain = stripHtmlTags(`${item.title || ''} ${item.content || ''}`);
+  const numMatches = plain.match(/(?:n°\s*|rep[èe]re\s*|l[ée]gende\s*|\()([1-8])(?:\)|[\s\.,;:])/gi);
+  const count = numMatches && numMatches.length >= 2 ? Math.min(8, Math.max(4, numMatches.length)) : 4;
+  return Array.from({ length: count }, (_, idx) => (isEn ? `Label ${idx + 1}` : `Légende ${idx + 1}`));
+}
+
+/**
+ * Parse la chaîne de réponse d'un exercice de légendes ("1. ... \n 2. ...") en map { 0: "...", 1: "..." }.
+ */
+export function parseLegendAnswerMap(rawAnswer: string, prompts: string[]): Record<number, string> {
+  const result: Record<number, string> = {};
+  if (!rawAnswer || !rawAnswer.trim()) return result;
+
+  const lines = rawAnswer.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let matchedAnyNumbered = false;
+  lines.forEach(line => {
+    const m = line.match(/^(\d+)\s*[\.\)\:\-]\s*(.*)$/);
+    if (m) {
+      const idx = parseInt(m[1], 10) - 1;
+      if (idx >= 0 && idx < Math.max(prompts.length, 12)) {
+        // Retirer un éventuel préfixe "Légende 1 :"
+        const val = m[2].replace(/^[^:]{1,40}\s*:\s*/, (full) => {
+          const p = (prompts[idx] || '').trim().toLowerCase();
+          return p && full.toLowerCase().includes(p) ? '' : full;
+        });
+        result[idx] = val.trim();
+        matchedAnyNumbered = true;
+      }
+    }
+  });
+
+  if (!matchedAnyNumbered && lines.length > 0) {
+    lines.forEach((line, i) => {
+      if (i < prompts.length) result[i] = line;
+    });
+  }
+  return result;
+}
+
+/**
+ * Sérialise les légendes saisies par l'élève en texte propre et lisible pour la sauvegarde, la correction et l'impression.
+ */
+export function serializeLegendAnswerMap(map: Record<number, string>, prompts: string[]): string {
+  const entries: string[] = [];
+  prompts.forEach((prompt, idx) => {
+    const val = (map[idx] || '').trim();
+    if (val) {
+      entries.push(`${idx + 1}. ${prompt} : ${val}`);
+    }
+  });
+  return entries.join('\n');
+}
+
+/**
+ * Adapte par IA la nature (QCM 4 choix, Vrai/Faux, Légender un schéma, Rédaction)
+ * et/ou le degré de difficulté (Facile, Moyen, Difficile) d'un exercice EXISTANT
+ * tout en conservant STRICTEMENT le même exercice, son support (image/document/audio/vidéo),
+ * son critère IB et TOUS ses aspects et sous-aspects (strandIndex / strandText).
+ */
+export async function adaptExerciseFormatAndDifficultyWithAI(params: {
+  exercise: AssessmentExercise;
+  targetType: ExerciseQuestionNature;
+  targetDifficulty: ExerciseDifficultyLevel;
+  subject: string;
+  grade: string;
+  criterion: string;
+  criterionName: string;
+  strands: string[];
+}): Promise<Partial<AssessmentExercise>> {
+  const { exercise, targetType, targetDifficulty, subject, grade, criterion, criterionName, strands } = params;
+  const isEn = isLanguageAcquisitionSubject(subject) || /english|anglais|acquisition/i.test(subject);
+  const diffMeta = EXERCISE_DIFFICULTY_META[targetDifficulty] || EXERCISE_DIFFICULTY_META.moyen;
+
+  const plainContent = stripHtmlTags(exercise.content || '');
+  const preservedStrandIndex = exercise.strandIndex || 'i';
+  const preservedStrandText =
+    exercise.strandText ||
+    strands.find(s => s.toLowerCase().startsWith(`${preservedStrandIndex.toLowerCase()}.`))?.replace(/^[ivx]+[\.\)]\s*/i, '') ||
+    '';
+
+  const existingSubSummary = Array.isArray(exercise.subQuestions) && exercise.subQuestions.length > 0
+    ? exercise.subQuestions
+        .map((sq, i) => `${sq.label || `${i + 1})`} [Aspect ${sq.strandIndex || 'i'}: ${sq.strandText || ''}] ${stripHtmlTags(sq.content)}`)
+        .join('\n')
+    : '';
+
+  const targetTypeInstructions: Record<ExerciseQuestionNature, string> = {
+    open: 'Format RÉDACTION LIBRE : reformuler clairement l’énoncé du MÊME exercice pour une réponse rédigée / calculée par l’élève.',
+    multiple_choice:
+      'Format QCM (4 CHOIX OBLIGATOIRES) : conserver exactement le MÊME exercice et son thème, formuler une question précise et fournir EXACTEMENT 4 propositions distinctes, réalistes et pédagogiques dans "options" (tableau de 4 chaînes) ainsi que la bonne réponse exacte dans "correctAnswer" (qui doit être identique à l’une des 4 options).',
+    true_false:
+      'Format VRAI OU FAUX : conserver exactement le MÊME exercice et son thème, formuler une affirmation précise et évaluable à juger par Vrai ou Faux (avec demande de brève justification si pertinent) et indiquer "Vrai" ou "Faux" (ou "True"/"False" en anglais) dans "correctAnswer".',
+    labeling:
+      'Format LÉGENDER UN SCHÉMA : conserver exactement le MÊME exercice et son support visuel, demander à l’élève d’écrire les légendes correspondantes et fournir 4 à 6 repères clairs dans "legendPrompts" (ex: ["Repère 1 — ...", "Repère 2 — ...", "Repère 3 — ...", "Repère 4 — ..."]) ainsi que le corrigé dans "answer".',
+  };
+
+  const prompt = `Tu es un expert pédagogique du Programme d'Éducation Intermédiaire (PEI / IB MYP).
+Tu dois ADAPTER UN EXERCICE EXISTANT sans JAMAIS changer son thème, son sujet ni ses critères/aspects IB.
+
+DONNÉES DE L'EXERCICE ACTUEL (À CONSERVER) :
+- Matière : ${subject} | Niveau : ${grade}
+- Critère IB : Critère ${criterion} — ${criterionName}
+- Aspect / Sous-aspect STRICTEMENT À CONSERVER : (${preservedStrandIndex}) ${preservedStrandText}
+- Titre actuel : ${exercise.title}
+- Énoncé actuel : ${plainContent}
+${existingSubSummary ? `- Sous-questions actuelles :\n${existingSubSummary}` : ''}
+
+TRANSFORMATION DEMANDÉE :
+1. NATURE CIBLE : ${targetType}
+   ${targetTypeInstructions[targetType]}
+2. DEGRÉ DE DIFFICULTÉ CIBLE : ${diffMeta.label.toUpperCase()} (${diffMeta.ibLevels})
+   ${diffMeta.guidanceFr}
+3. RÈGLES STRICTES :
+   - Conserve le MÊME exercice, le MÊME contexte et le MÊME objectif pédagogique.
+   - Conserve STRICTEMENT l'aspect (${preservedStrandIndex}) et le sous-aspect associé.
+   - Écris toutes les expressions mathématiques ou scientifiques en notation naturelle propre (ex: x², H₂O, ×, ÷, ≤, ≥, √) sans jamais utiliser de LaTeX ($...$, \\frac) ni de Markdown (**).
+   - Langue de rédaction : ${isEn ? 'English' : 'Français'}.
+
+Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma exact :
+{
+  "content": "Énoncé adapté de l'exercice",
+  "options": ["Choix 1", "Choix 2", "Choix 3", "Choix 4"],
+  "correctAnswer": "Bonne réponse si QCM ou Vrai/Faux",
+  "legendPrompts": ["Repère 1", "Repère 2", "Repère 3", "Repère 4"],
+  "answer": "Corrigé indicatif détaillé"
+}`;
+
+  try {
+    const response = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, task: 'evaluation_optimize' }),
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const rawText: string = data?.text || data?.result || data?.response || '';
+      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        const result: Partial<AssessmentExercise> = {
+          type: targetType,
+          difficulty: targetDifficulty,
+          content: parsed.content ? formatProfessionalHtml(String(parsed.content)) : exercise.content,
+          answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : exercise.answer,
+          // Préservation absolue des aspects & sous-aspects
+          criterionReference: exercise.criterionReference,
+          strandIndex: preservedStrandIndex,
+          strandText: preservedStrandText,
+        };
+
+        if (targetType === 'multiple_choice') {
+          const cleanOpts = ensureFourQcmOptions(
+            Array.isArray(parsed.options) ? parsed.options.map((o: any) => stripHtmlTags(String(o))) : exercise.options,
+            exercise.options,
+            isEn
+          );
+          result.options = cleanOpts;
+          const proposedCorrect = parsed.correctAnswer ? stripHtmlTags(String(parsed.correctAnswer)).trim() : '';
+          result.correctAnswer = cleanOpts.includes(proposedCorrect) ? proposedCorrect : cleanOpts[0];
+          // En QCM exercice unique, ne pas masquer derrière d'anciennes sous-questions
+          result.subQuestions = undefined;
+        } else if (targetType === 'true_false') {
+          const tfPair = isEn ? ['True', 'False'] : ['Vrai', 'Faux'];
+          const rawCorrect = String(parsed.correctAnswer || '').toLowerCase();
+          result.correctAnswer = rawCorrect.includes('faux') || rawCorrect.includes('false') ? tfPair[1] : tfPair[0];
+          result.subQuestions = undefined;
+        } else if (targetType === 'labeling') {
+          const prompts =
+            Array.isArray(parsed.legendPrompts) && parsed.legendPrompts.length > 0
+              ? parsed.legendPrompts.map((p: any) => stripHtmlTags(String(p)).trim()).filter(Boolean)
+              : getNormalizedLegendPrompts(exercise, isEn);
+          result.legendPrompts = prompts;
+          result.subQuestions = undefined;
+        }
+
+        return result;
+      }
+    }
+  } catch (err) {
+    console.warn('Adaptation IA indisponible, application locale de la nature et difficulté:', err);
+  }
+
+  // Fallback local instantané et fiable (garantit toujours les 4 choix QCM ou les légendes et conserve les aspects)
+  const fallback: Partial<AssessmentExercise> = {
+    type: targetType,
+    difficulty: targetDifficulty,
+    criterionReference: exercise.criterionReference,
+    strandIndex: preservedStrandIndex,
+    strandText: preservedStrandText,
+  };
+  if (targetType === 'multiple_choice') {
+    const opts = ensureFourQcmOptions(exercise.options, undefined, isEn);
+    fallback.options = opts;
+    fallback.correctAnswer = exercise.correctAnswer && opts.includes(exercise.correctAnswer) ? exercise.correctAnswer : opts[0];
+    fallback.subQuestions = undefined;
+  } else if (targetType === 'true_false') {
+    fallback.correctAnswer = exercise.correctAnswer || (isEn ? 'True' : 'Vrai');
+    fallback.subQuestions = undefined;
+  } else if (targetType === 'labeling') {
+    fallback.legendPrompts = getNormalizedLegendPrompts(exercise, isEn);
+    fallback.subQuestions = undefined;
+  }
+  return fallback;
+}
+
 

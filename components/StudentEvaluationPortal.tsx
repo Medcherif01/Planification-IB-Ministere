@@ -34,6 +34,14 @@ import {
   resolveMainExerciseResponseText,
   isDesignSubject,
 } from '../services/onlineEvaluationService';
+import {
+  ensureFourQcmOptions,
+  isLabelingExercise,
+  getNormalizedLegendPrompts,
+  parseLegendAnswerMap,
+  serializeLegendAnswerMap,
+  EXERCISE_DIFFICULTY_META,
+} from '../services/evaluationAiOptimizerService';
 
 interface StudentEvaluationPortalProps {
   initialAccessCode?: string;
@@ -507,6 +515,15 @@ function getExerciseSubQuestions(
   // 1. Sous-questions explicites enregistrées
   if (exercise.subQuestions && exercise.subQuestions.length > 0) {
     return exercise.subQuestions;
+  }
+
+  // Ne jamais découper automatiquement un QCM, un Vrai/Faux ou un exercice à légender en sous-questions
+  if (
+    exercise.type === 'multiple_choice' ||
+    exercise.type === 'true_false' ||
+    exercise.type === 'labeling'
+  ) {
+    return [];
   }
 
   // 2. Détection intelligente dans le contenu (ex: lignes commençant par 1) ... 2) ... ou a) ... b) ...)
@@ -3347,7 +3364,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                       </div>
                                     </div>
                                     <span className="text-[11px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded-md border border-slate-200 flex-shrink-0">
-                                      {subQType === 'multiple_choice' ? '☑️ QCM' : subQType === 'true_false' ? '⚖️ Vrai/Faux' : '📝 Rédaction'}
+                                      {subQType === 'multiple_choice'
+                                        ? '☑️ QCM'
+                                        : subQType === 'true_false'
+                                        ? '⚖️ Vrai/Faux'
+                                        : subQType === 'labeling'
+                                        ? '🏷️ Légendes'
+                                        : '📝 Rédaction'}
                                     </span>
                                   </div>
 
@@ -3358,39 +3381,81 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                     </div>
                                   )}
 
-                                  {/* A. QCM */}
-                                  {subQType === 'multiple_choice' && (
-                                    <div className="space-y-2 pt-1">
-                                      <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
-                                        Cochez la bonne réponse :
-                                      </label>
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                        {(sub.options || ex.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D']).map((opt, optIdx) => {
-                                          const isSelected = subAnswer === opt;
-                                          return (
-                                            <div
-                                              key={optIdx}
-                                              onClick={() => handleResponseChange(subKey, opt)}
-                                              className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
-                                                isSelected
-                                                  ? 'bg-purple-100/90 border-purple-600 text-purple-950 font-bold shadow-xs'
-                                                  : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
-                                              }`}
-                                            >
-                                              <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
-                                                isSelected ? 'border-purple-600 bg-purple-600 text-white' : 'border-slate-400 bg-white'
-                                              }`}>
-                                                {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
-                                              </div>
-                                              <span className="text-sm">
-                                                <InlineMathText text={opt} />
-                                              </span>
-                                            </div>
-                                          );
-                                        })}
+                                  {/* A. QCM (TOUJOURS 4 CHOIX GARANTIS A, B, C, D) */}
+                                  {subQType === 'multiple_choice' && (() => {
+                                    const qcmChoices = ensureFourQcmOptions(sub.options, ex.options, isEn);
+                                    const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                                    return (
+                                      <div className="space-y-2 pt-1">
+                                        <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
+                                          {isEn ? 'Choose the correct answer (4 choices):' : 'Choisissez la bonne réponse parmi les 4 choix :'}
+                                        </label>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                          {qcmChoices.map((opt, optIdx) => {
+                                            const isSelected = subAnswer === opt;
+                                            return (
+                                              <button
+                                                type="button"
+                                                key={optIdx}
+                                                onClick={() => handleResponseChange(subKey, opt)}
+                                                className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 text-left ${
+                                                  isSelected
+                                                    ? 'bg-purple-100/90 border-purple-600 text-purple-950 font-bold shadow-xs'
+                                                    : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
+                                                }`}
+                                              >
+                                                <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 text-[11px] font-black ${
+                                                  isSelected ? 'border-purple-600 bg-purple-600 text-white' : 'border-slate-300 bg-slate-50 text-slate-600'
+                                                }`}>
+                                                  {letters[optIdx] || optIdx + 1}
+                                                </div>
+                                                <span className="text-sm flex-1">
+                                                  <InlineMathText text={opt} />
+                                                </span>
+                                                {isSelected && <Check size={16} className="text-purple-700 flex-shrink-0" />}
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
                                       </div>
-                                    </div>
-                                  )}
+                                    );
+                                  })()}
+
+                                  {/* A-BIS. EXERCICE DE LÉGENDES (CHAMPS NUMÉROTÉS POUR ÉCRIRE LES LÉGENDES) */}
+                                  {subQType === 'labeling' && (() => {
+                                    const legendPrompts = getNormalizedLegendPrompts(sub, isEn);
+                                    const legendMap = parseLegendAnswerMap(subAnswer, legendPrompts);
+                                    return (
+                                      <div className="space-y-2.5 pt-1 bg-indigo-50/60 border-2 border-indigo-200 rounded-xl p-3.5">
+                                        <label className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
+                                          <span>🏷️</span>
+                                          <span>{isEn ? 'Write each label in the fields below:' : 'Écrivez vos légendes dans les emplacements prévus ci-dessous :'}</span>
+                                        </label>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                          {legendPrompts.map((promptLabel, lIdx) => (
+                                            <div key={lIdx} className="bg-white border border-indigo-200 rounded-xl p-2.5 space-y-1">
+                                              <label className="text-[11px] font-black text-indigo-800 flex items-center gap-1.5">
+                                                <span className="w-5 h-5 rounded-md bg-indigo-600 text-white flex items-center justify-center text-[10px]">
+                                                  {lIdx + 1}
+                                                </span>
+                                                <span>{promptLabel}</span>
+                                              </label>
+                                              <input
+                                                type="text"
+                                                value={legendMap[lIdx] || ''}
+                                                onChange={e => {
+                                                  const nextMap = { ...legendMap, [lIdx]: e.target.value };
+                                                  handleResponseChange(subKey, serializeLegendAnswerMap(nextMap, legendPrompts));
+                                                }}
+                                                placeholder={isEn ? `Type label ${lIdx + 1}...` : `Écrivez la légende ${lIdx + 1}...`}
+                                                className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-500 rounded-lg text-xs font-semibold text-slate-900 outline-none"
+                                              />
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
 
                                   {/* B. VRAI OU FAUX */}
                                   {subQType === 'true_false' && (
@@ -3553,41 +3618,98 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               </div>
                             )}
 
-                            {/* TYPE QCM */}
-                            {ex.type === 'multiple_choice' && (
-                              <div className="space-y-2.5 pt-1">
-                                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
-                                  Cochez la bonne réponse :
-                                </label>
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                  {(ex.options || ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D']).map((opt, optIdx) => {
-                                    const answerKey = `${activeAssessment.criterion}_${exIdx}`;
-                                    const currentAnswer = answers[answerKey] || '';
-                                    const isSelected = currentAnswer === opt;
-                                    return (
-                                      <div
-                                        key={optIdx}
-                                        onClick={() => handleResponseChange(answerKey, opt)}
-                                        className={`p-3.5 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 ${
-                                          isSelected
-                                            ? 'bg-purple-50 border-purple-600 text-purple-950 font-bold shadow-xs'
-                                            : 'bg-white border-slate-200 hover:border-purple-200 text-slate-700'
-                                        }`}
-                                      >
-                                        <div className={`w-5 h-5 rounded-full border-2 flex items-center justify-center flex-shrink-0 ${
-                                          isSelected ? 'border-purple-600 bg-purple-600 text-white' : 'border-slate-300 bg-white'
-                                        }`}>
-                                          {isSelected && <div className="w-2 h-2 rounded-full bg-white" />}
-                                        </div>
-                                        <span className="text-sm">
-                                          <InlineMathText text={opt} />
-                                        </span>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
+                            {/* Badge de difficulté si défini par l'enseignant */}
+                            {ex.difficulty && EXERCISE_DIFFICULTY_META[ex.difficulty] && (
+                              <div className="flex items-center gap-2">
+                                <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-black border ${EXERCISE_DIFFICULTY_META[ex.difficulty].badgeClass}`}>
+                                  🎯 {isEn ? EXERCISE_DIFFICULTY_META[ex.difficulty].labelEn : `Difficulté : ${EXERCISE_DIFFICULTY_META[ex.difficulty].label}`} ({EXERCISE_DIFFICULTY_META[ex.difficulty].ibLevels})
+                                </span>
                               </div>
                             )}
+
+                            {/* TYPE QCM (TOUJOURS 4 CHOIX GARANTIS A, B, C, D) */}
+                            {ex.type === 'multiple_choice' && (() => {
+                              const answerKey = `${activeAssessment.criterion}_${exIdx}`;
+                              const currentAnswer = answers[answerKey] || '';
+                              const qcmChoices = ensureFourQcmOptions(ex.options, undefined, isEn);
+                              const letters = ['A', 'B', 'C', 'D', 'E', 'F'];
+                              return (
+                                <div className="space-y-2.5 pt-1">
+                                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
+                                    {isEn ? 'Select the correct answer (4 choices):' : 'Cochez la bonne réponse parmi les 4 choix :'}
+                                  </label>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    {qcmChoices.map((opt, optIdx) => {
+                                      const isSelected = currentAnswer === opt;
+                                      return (
+                                        <button
+                                          type="button"
+                                          key={optIdx}
+                                          onClick={() => handleResponseChange(answerKey, opt)}
+                                          className={`p-3.5 rounded-xl border-2 cursor-pointer transition flex items-center gap-3 text-left ${
+                                            isSelected
+                                              ? 'bg-purple-50 border-purple-600 text-purple-950 font-bold shadow-xs'
+                                              : 'bg-white border-slate-200 hover:border-purple-200 text-slate-700'
+                                          }`}
+                                        >
+                                          <div className={`w-6 h-6 rounded-full border-2 flex items-center justify-center flex-shrink-0 text-[11px] font-black ${
+                                            isSelected ? 'border-purple-600 bg-purple-600 text-white' : 'border-slate-300 bg-slate-50 text-slate-600'
+                                          }`}>
+                                            {letters[optIdx] || optIdx + 1}
+                                          </div>
+                                          <span className="text-sm flex-1">
+                                            <InlineMathText text={opt} />
+                                          </span>
+                                          {isSelected && <Check size={16} className="text-purple-700 flex-shrink-0" />}
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+
+                            {/* TYPE LÉGENDER UN SCHÉMA (OU EXERCICE DEMANDANT DES LÉGENDES SANS MODULE INTERACTIF) */}
+                            {(ex.type === 'labeling' || ((!ex.type || ex.type === 'open') && isLabelingExercise(ex) && !ex.interactiveModule)) && (() => {
+                              const answerKey = `${activeAssessment.criterion}_${exIdx}`;
+                              const legendPrompts = getNormalizedLegendPrompts(ex, isEn);
+                              const legendMap = parseLegendAnswerMap(answers[answerKey] || '', legendPrompts);
+                              return (
+                                <div className="space-y-3 pt-1 bg-indigo-50/60 border-2 border-indigo-200 rounded-2xl p-4">
+                                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                                    <label className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
+                                      <span>🏷️</span>
+                                      <span>{isEn ? 'Legend Writing Area — Complete each label:' : 'Espace réservé aux légendes — Écrivez chaque légende ci-dessous :'}</span>
+                                    </label>
+                                    <span className="text-[11px] font-bold text-indigo-700 bg-white px-2.5 py-0.5 rounded-full border border-indigo-200">
+                                      {legendPrompts.length} {isEn ? 'labels' : 'légendes à compléter'}
+                                    </span>
+                                  </div>
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    {legendPrompts.map((promptLabel, lIdx) => (
+                                      <div key={lIdx} className="bg-white border border-indigo-200 rounded-xl p-3 space-y-1.5 shadow-2xs">
+                                        <label className="text-xs font-black text-indigo-900 flex items-center gap-2">
+                                          <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-[11px] flex-shrink-0">
+                                            {lIdx + 1}
+                                          </span>
+                                          <span>{promptLabel}</span>
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={legendMap[lIdx] || ''}
+                                          onChange={e => {
+                                            const nextMap = { ...legendMap, [lIdx]: e.target.value };
+                                            handleResponseChange(answerKey, serializeLegendAnswerMap(nextMap, legendPrompts));
+                                          }}
+                                          placeholder={isEn ? `Write label ${lIdx + 1} here...` : `Écrivez la légende ${lIdx + 1} ici...`}
+                                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none transition"
+                                        />
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              );
+                            })()}
 
                             {/* TYPE VRAI / FAUX */}
                             {ex.type === 'true_false' && (
@@ -3621,7 +3743,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                             )}
 
                             {/* TYPE RÉDACTION LIBRE AVEC PARENTHÈSES (), ACCOLADES {}, CROCHETS [], CALCULATRICE & GÉOMÉTRIE */}
-                            {(!ex.type || ex.type === 'open') && (
+                            {(!ex.type || ex.type === 'open') && !(isLabelingExercise(ex) && !ex.interactiveModule) && (
                               <div className="space-y-2.5">
                                 {showMathToolbar && (
                                   <MathSymbolsAndBracketsToolbar
