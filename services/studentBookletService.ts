@@ -1,8 +1,109 @@
 import { StudentBooklet, StudentSubjectReport, StudentATLSkillRatings, ATLLevel, ClassStudent, OnlineEvaluation, StudentSubmission } from '../types';
 import { getEvaluations, getSubmissionsForEvaluation } from './onlineEvaluationService';
-import { convertGoogleDriveUrl, fetchAllStudents } from './studentRosterService';
+import { convertGoogleDriveUrl, fetchAllStudents, normalizeGradeLabel } from './studentRosterService';
 
 export { convertGoogleDriveUrl };
+
+/** Année scolaire unique en vigueur pour tous les livrets scolaires */
+export const CURRENT_BOOKLET_SCHOOL_YEAR = '2026/2027';
+
+function normalizeMatCompact(val?: string): string {
+  return String(val || '').trim().toUpperCase().replace(/[\s\-_]/g, '');
+}
+
+function normalizeNameCompact(val?: string): string {
+  return String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function normalizeBookletTerm(term?: string): 'Semestre 1' | 'Semestre 2' {
+  const t = String(term || '').trim().toLowerCase();
+  return t.includes('2') || t.includes('3') ? 'Semestre 2' : 'Semestre 1';
+}
+
+function cleanCommentText(text?: string): string {
+  return String(text || '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\*\*/g, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * Extrait un commentaire propre depuis une copie d'élève :
+ * privilégie l'appréciation globale (overallFeedback), sinon regroupe les commentaires
+ * par question saisis par l'enseignant ou générés par l'IA.
+ */
+export function extractCleanCommentFromSubmission(submission: StudentSubmission): string {
+  const overall = cleanCommentText(submission.overallFeedback);
+  if (overall) return overall;
+
+  const perQuestionComments: string[] = [];
+  const seen = new Set<string>();
+  for (const ans of submission.answers || []) {
+    const raw = cleanCommentText(ans.teacherComment || ans.aiFeedback);
+    if (raw && !seen.has(raw.toLowerCase())) {
+      seen.add(raw.toLowerCase());
+      perQuestionComments.push(raw);
+    }
+  }
+  return perQuestionComments.join(' ');
+}
+
+/**
+ * Extrait les notes par critère (A, B, C, D) depuis une copie d'élève.
+ */
+function extractCriteriaScoresFromSubmission(
+  ev: OnlineEvaluation,
+  sub: StudentSubmission
+): Partial<Record<'A' | 'B' | 'C' | 'D', number>> {
+  const scores: Partial<Record<'A' | 'B' | 'C' | 'D', number>> = {};
+
+  if (sub.criteriaScores && Object.keys(sub.criteriaScores).length > 0) {
+    (['A', 'B', 'C', 'D'] as const).forEach(crit => {
+      const sc = Number(sub.criteriaScores?.[crit]);
+      if (!isNaN(sc) && sc > 0) {
+        scores[crit] = Math.min(8, Math.max(1, Math.round(sc)));
+      }
+    });
+  }
+
+  if (Array.isArray(sub.answers) && sub.answers.length > 0) {
+    sub.answers.forEach(ans => {
+      const crit = (ans.criterion || '').trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
+      const sc = Number(ans.score);
+      if (['A', 'B', 'C', 'D'].includes(crit) && !isNaN(sc) && sc > 0) {
+        const clamped = Math.min(8, Math.max(1, Math.round(sc)));
+        if (scores[crit] === undefined) {
+          scores[crit] = clamped;
+        }
+      }
+    });
+  }
+
+  if (ev.criterionLetter) {
+    const c = ev.criterionLetter.trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
+    const totalSc = Number(sub.totalScore);
+    if (['A', 'B', 'C', 'D'].includes(c) && scores[c] === undefined && !isNaN(totalSc) && totalSc > 0) {
+      scores[c] = Math.min(8, Math.max(1, Math.round(totalSc)));
+    }
+  }
+
+  return scores;
+}
+
+function evaluationMatchesTerm(ev: OnlineEvaluation, targetTerm: 'Semestre 1' | 'Semestre 2'): boolean {
+  const evSem = (ev.semester || '').trim().toLowerCase();
+  const evTitle = (ev.title || '').toLowerCase();
+  const isEvSem2 = evSem.includes('2') || evTitle.includes('semestre 2');
+  return targetTerm === 'Semestre 2' ? isEvSem2 : !isEvSem2;
+}
 
 export const BOOKLET_SUBJECTS = [
   'Langue et littérature (Français)',
@@ -239,13 +340,13 @@ export function matchBookletSubject(subjectName: string): string {
 export function createDefaultBooklet(
   student: ClassStudent,
   grade: string,
-  schoolYear: string = '2026/2027',
+  _schoolYear: string = CURRENT_BOOKLET_SCHOOL_YEAR,
   term: string = 'Semestre 1',
   defaultTeachers: Record<string, string> = {}
 ): StudentBooklet {
-  const normGrade = grade.trim();
-  const cleanSchoolYear = schoolYear === '2025/2026' ? '2026/2027' : schoolYear;
-  const cleanTerm = term.includes('2') ? 'Semestre 2' : 'Semestre 1';
+  const normGrade = normalizeGradeLabel(grade);
+  const cleanSchoolYear = CURRENT_BOOKLET_SCHOOL_YEAR;
+  const cleanTerm = normalizeBookletTerm(term);
   const id = `booklet_${normGrade.replace(/\s+/g, '')}_${cleanSchoolYear.replace(/\//g, '_')}_${cleanTerm.replace(/\s+/g, '')}_${student.id}`;
 
   const defaultAtl: Record<string, StudentATLSkillRatings> = {};
@@ -344,23 +445,26 @@ export async function updateStudentInBooklets(
  */
 export async function fetchBooklets(
   grade: string,
-  schoolYear: string = '2026/2027',
+  _schoolYear: string = CURRENT_BOOKLET_SCHOOL_YEAR,
   term: string = 'Semestre 1'
 ): Promise<StudentBooklet[]> {
-  const normGrade = grade.trim();
-  const cleanSchoolYear = schoolYear === '2025/2026' ? '2026/2027' : schoolYear;
-  const cleanTerm = term.includes('2') ? 'Semestre 2' : 'Semestre 1';
+  const normGrade = normalizeGradeLabel(grade);
+  const cleanSchoolYear = CURRENT_BOOKLET_SCHOOL_YEAR;
+  const cleanTerm = normalizeBookletTerm(term);
 
   const localStore = loadLocalBooklets();
-  const localList = Object.values(localStore).filter(
-    b => b.grade?.toLowerCase() === normGrade.toLowerCase() &&
-         (b.schoolYear === cleanSchoolYear || b.schoolYear === '2025/2026') &&
-         (b.term === cleanTerm || (cleanTerm === 'Semestre 1' && b.term === '1er trimestre') || (cleanTerm === 'Semestre 2' && (b.term === '2e trimestre' || b.term === '3e trimestre')))
-  ).map(b => ({
-    ...b,
-    schoolYear: b.schoolYear === '2025/2026' ? '2026/2027' : b.schoolYear,
-    term: b.term === '1er trimestre' ? 'Semestre 1' : (b.term === '2e trimestre' || b.term === '3e trimestre') ? 'Semestre 2' : b.term,
-  }));
+  const localList = Object.values(localStore)
+    .filter(
+      b =>
+        normalizeGradeLabel(b.grade || '').toLowerCase() === normGrade.toLowerCase() &&
+        normalizeBookletTerm(b.term) === cleanTerm
+    )
+    .map(b => ({
+      ...b,
+      grade: normGrade,
+      schoolYear: cleanSchoolYear,
+      term: cleanTerm,
+    }));
 
   try {
     const url = `/api/student-booklets?grade=${encodeURIComponent(normGrade)}&schoolYear=${encodeURIComponent(cleanSchoolYear)}&term=${encodeURIComponent(cleanTerm)}`;
@@ -368,21 +472,19 @@ export async function fetchBooklets(
     if (res.ok) {
       const serverList: StudentBooklet[] = await res.json();
       if (Array.isArray(serverList) && serverList.length > 0) {
-        // Sync to local
-        serverList.forEach(b => {
+        const normalizedServer = serverList.map(b => ({
+          ...b,
+          grade: normalizeGradeLabel(b.grade || normGrade),
+          schoolYear: cleanSchoolYear,
+          term: normalizeBookletTerm(b.term || cleanTerm),
+        }));
+        normalizedServer.forEach(b => {
           if (b && b.id) {
-            if (b.schoolYear === '2025/2026') b.schoolYear = '2026/2027';
-            if (b.term === '1er trimestre') b.term = 'Semestre 1';
-            if (b.term === '2e trimestre' || b.term === '3e trimestre') b.term = 'Semestre 2';
             localStore[b.id] = b;
           }
         });
         saveLocalBooklets(localStore);
-        return serverList.map(b => ({
-          ...b,
-          schoolYear: b.schoolYear === '2025/2026' ? '2026/2027' : b.schoolYear,
-          term: b.term === '1er trimestre' ? 'Semestre 1' : (b.term === '2e trimestre' || b.term === '3e trimestre') ? 'Semestre 2' : b.term,
-        }));
+        return normalizedServer;
       }
     }
   } catch (err) {
@@ -393,14 +495,16 @@ export async function fetchBooklets(
 }
 
 /**
- * Sauvegarde un livret d'élève
+ * Sauvegarde un livret d'élève (toujours sur l'année scolaire en cours 2026/2027)
  */
 export async function saveBooklet(booklet: StudentBooklet): Promise<StudentBooklet> {
-  const cleanSchoolYear = booklet.schoolYear === '2025/2026' ? '2026/2027' : booklet.schoolYear;
-  const cleanTerm = booklet.term === '1er trimestre' ? 'Semestre 1' : (booklet.term === '2e trimestre' || booklet.term === '3e trimestre') ? 'Semestre 2' : booklet.term;
+  const normGrade = normalizeGradeLabel(booklet.grade || 'PEI 1');
+  const cleanSchoolYear = CURRENT_BOOKLET_SCHOOL_YEAR;
+  const cleanTerm = normalizeBookletTerm(booklet.term);
 
   const updated: StudentBooklet = {
     ...booklet,
+    grade: normGrade,
     schoolYear: cleanSchoolYear,
     term: cleanTerm,
     photoUrl: convertGoogleDriveUrl(booklet.photoUrl || ''),
@@ -421,7 +525,17 @@ export async function saveBooklet(booklet: StudentBooklet): Promise<StudentBookl
     });
     if (res.ok) {
       const data = await res.json();
-      if (data?.booklet) return data.booklet;
+      if (data?.booklet) {
+        const saved = {
+          ...data.booklet,
+          grade: normGrade,
+          schoolYear: cleanSchoolYear,
+          term: cleanTerm,
+        };
+        localStore[saved.id] = saved;
+        saveLocalBooklets(localStore);
+        return saved;
+      }
     }
   } catch (err) {
     console.warn('Erreur synchronisation serveur livret:', err);
@@ -441,33 +555,40 @@ export async function importStudentScoresFromOnlineEvaluations(
   subject: string,
   studentNumber: string,
   studentName: string,
-  targetSemester: string = 'Semestre 1'
+  targetSemester: string = 'Semestre 1',
+  overrideSubmission?: { evaluation: OnlineEvaluation; submission: StudentSubmission }
 ): Promise<{
   criteria: { A?: number; B?: number; C?: number; D?: number };
   seuil32: number;
   finalGrade: number;
   extractedComments: string[];
+  combinedObservation: string;
+  teacherName: string;
   evalCount: number;
   unitDetails: { unitTitle: string; unitNumber?: number | string; criteriaScores: Record<string, number> }[];
 }> {
   const allEvals = await getEvaluations();
-  const normGrade = grade.trim().toLowerCase();
+  const normGrade = normalizeGradeLabel(grade).toLowerCase();
   const targetSubject = matchBookletSubject(subject);
-  const isSem2 = targetSemester.includes('2');
+  const cleanTerm = normalizeBookletTerm(targetSemester);
+  const targetMat = normalizeMatCompact(studentNumber);
+  const targetName = normalizeNameCompact(studentName);
 
   // Filtrer les évaluations correspondantes
   const matchedEvals = allEvals.filter(ev => {
-    const evGrade = (ev.grade || '').trim().toLowerCase();
+    const evGrade = normalizeGradeLabel(ev.grade || '').toLowerCase();
     const evSub = matchBookletSubject(ev.subject || '');
     if (evGrade !== normGrade || evSub !== targetSubject) return false;
-
-    const evSem = (ev.semester || '').trim().toLowerCase();
-    if (isSem2) {
-      return evSem.includes('2') || ev.title?.toLowerCase().includes('semestre 2');
-    } else {
-      return !evSem.includes('2') && !ev.title?.toLowerCase().includes('semestre 2');
-    }
+    return evaluationMatchesTerm(ev, cleanTerm);
   });
+
+  // Inclure l'évaluation passée en override si elle n'était pas encore dans la liste
+  if (
+    overrideSubmission?.evaluation &&
+    !matchedEvals.some(ev => ev.id === overrideSubmission.evaluation.id)
+  ) {
+    matchedEvals.push(overrideSubmission.evaluation);
+  }
 
   const criteriaScoresAccumulator: Record<'A' | 'B' | 'C' | 'D', number[]> = {
     A: [],
@@ -475,87 +596,118 @@ export async function importStudentScoresFromOnlineEvaluations(
     C: [],
     D: [],
   };
-  const comments: string[] = [];
+  const commentsEntries: { label: string; text: string; timestamp: number }[] = [];
   const unitDetails: { unitTitle: string; unitNumber?: number | string; criteriaScores: Record<string, number> }[] = [];
   let matchingSubmissionsCount = 0;
+  let detectedTeacherName = '';
 
-  for (const ev of matchedEvals) {
-    try {
-      const subs = await getSubmissionsForEvaluation(ev.id);
-      const studentSub = subs.find(s => {
-        const matMatch = studentNumber && s.studentNumber && s.studentNumber.trim().toUpperCase() === studentNumber.trim().toUpperCase();
-        const nameMatch = studentName && s.studentName && s.studentName.trim().toLowerCase() === studentName.trim().toLowerCase();
+  const subsByEval = await Promise.all(
+    matchedEvals.map(async ev => {
+      try {
+        const subs = await getSubmissionsForEvaluation(ev.id);
+        return { ev, subs };
+      } catch {
+        return { ev, subs: [] as StudentSubmission[] };
+      }
+    })
+  );
+
+  for (const { ev, subs } of subsByEval) {
+    let studentSub: StudentSubmission | undefined;
+
+    // Utiliser la copie fraîchement modifiée si c'est l'évaluation en cours de correction
+    if (overrideSubmission && ev.id === overrideSubmission.evaluation.id) {
+      studentSub = overrideSubmission.submission;
+    } else {
+      studentSub = subs.find(s => {
+        const sMat = normalizeMatCompact(s.studentNumber);
+        const sName = normalizeNameCompact(s.studentName);
+        const matMatch = Boolean(targetMat && sMat && sMat === targetMat);
+        const nameMatch = Boolean(targetName && sName && sName === targetName);
         return matMatch || nameMatch;
       });
+    }
 
-      if (studentSub) {
-        matchingSubmissionsCount++;
-        const currentEvalScores: Record<string, number> = {};
+    if (!studentSub) continue;
 
-        // Extraire notes par critère (depuis criteriaScores, ou calculé depuis answers)
-        if (studentSub.criteriaScores && Object.keys(studentSub.criteriaScores).length > 0) {
-          (['A', 'B', 'C', 'D'] as const).forEach(crit => {
-            const sc = studentSub.criteriaScores?.[crit];
-            if (typeof sc === 'number' && !isNaN(sc) && sc > 0) {
-              criteriaScoresAccumulator[crit].push(sc);
-              currentEvalScores[crit] = sc;
-            }
-          });
-        } else if (studentSub.answers && studentSub.answers.length > 0) {
-          studentSub.answers.forEach(ans => {
-            const crit = (ans.criterion || '').trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
-            if (['A', 'B', 'C', 'D'].includes(crit) && typeof ans.score === 'number' && ans.score > 0) {
-              currentEvalScores[crit] = Math.max(currentEvalScores[crit] || 0, ans.score);
-            }
-          });
-          (['A', 'B', 'C', 'D'] as const).forEach(crit => {
-            if (currentEvalScores[crit]) {
-              criteriaScoresAccumulator[crit].push(currentEvalScores[crit]);
-            }
-          });
-        }
+    const currentEvalScores = extractCriteriaScoresFromSubmission(ev, studentSub);
+    const extractedComment = extractCleanCommentFromSubmission(studentSub);
+    const hasScores = Object.keys(currentEvalScores).length > 0;
+    const isRelevant = hasScores || Boolean(extractedComment) || studentSub.status === 'graded';
+    if (!isRelevant) continue;
 
-        if (ev.criterionLetter) {
-          const c = ev.criterionLetter.toUpperCase() as 'A' | 'B' | 'C' | 'D';
-          if (['A', 'B', 'C', 'D'].includes(c) && !currentEvalScores[c] && studentSub.totalScore && studentSub.totalScore > 0) {
-            const sc = Math.min(8, studentSub.totalScore);
-            currentEvalScores[c] = sc;
-            criteriaScoresAccumulator[c].push(sc);
-          }
-        }
+    matchingSubmissionsCount++;
 
-        unitDetails.push({
-          unitTitle: ev.unitTitle || ev.title,
-          unitNumber: ev.unitNumber || (ev.title.match(/unit[ée]?\s*(\d+)/i)?.[1] || undefined),
-          criteriaScores: currentEvalScores,
-        });
-
-        // Commentaires éventuels
-        if (studentSub.overallFeedback && studentSub.overallFeedback.trim()) {
-          comments.push(`[${ev.unitTitle || ev.title}] : ${studentSub.overallFeedback.trim()}`);
-        }
+    (['A', 'B', 'C', 'D'] as const).forEach(crit => {
+      const sc = currentEvalScores[crit];
+      if (typeof sc === 'number' && sc > 0) {
+        criteriaScoresAccumulator[crit].push(sc);
       }
-    } catch {}
+    });
+
+    if (!detectedTeacherName) {
+      detectedTeacherName = (studentSub.gradedBy || ev.teacherName || '').replace(/\s*\(IA\)\s*/gi, '').trim();
+    }
+
+    unitDetails.push({
+      unitTitle: ev.unitTitle || ev.title,
+      unitNumber: ev.unitNumber || (ev.title.match(/unit[ée]?\s*(\d+)/i)?.[1] || undefined),
+      criteriaScores: currentEvalScores as Record<string, number>,
+    });
+
+    if (extractedComment) {
+      const ts =
+        Date.parse(studentSub.gradedAt || studentSub.submittedAt || '') ||
+        Date.now();
+      commentsEntries.push({
+        label: ev.unitTitle || ev.title || targetSubject,
+        text: extractedComment,
+        timestamp: ts,
+      });
+    }
   }
 
   const computedCriteria: { A?: number; B?: number; C?: number; D?: number } = {};
   (['A', 'B', 'C', 'D'] as const).forEach(crit => {
     const list = criteriaScoresAccumulator[crit];
     if (list.length > 0) {
-      // 🏆 Conserver la MEILLEURE note pour ce critère sur le semestre (Ex: meilleur note entre Unité 1 et Unité 2)
+      // 🏆 Conserver la MEILLEURE note pour ce critère sur le semestre
       const bestScore = Math.max(...list);
       computedCriteria[crit] = Math.min(8, Math.max(1, bestScore));
     }
   });
 
-  const total = (computedCriteria.A || 0) + (computedCriteria.B || 0) + (computedCriteria.C || 0) + (computedCriteria.D || 0);
+  const total =
+    (computedCriteria.A || 0) +
+    (computedCriteria.B || 0) +
+    (computedCriteria.C || 0) +
+    (computedCriteria.D || 0);
   const finalGrade = calculateIBFinalGrade(total);
+
+  // Trier par date décroissante (commentaire le plus récent en premier) et dédupliquer
+  commentsEntries.sort((a, b) => b.timestamp - a.timestamp);
+  const uniqueComments: { label: string; text: string }[] = [];
+  const seenCommentKeys = new Set<string>();
+  for (const entry of commentsEntries) {
+    const key = entry.text.toLowerCase();
+    if (!seenCommentKeys.has(key)) {
+      seenCommentKeys.add(key);
+      uniqueComments.push({ label: entry.label, text: entry.text });
+    }
+  }
+
+  const extractedComments = uniqueComments.map(c =>
+    uniqueComments.length > 1 ? `[${c.label}] : ${c.text}` : c.text
+  );
+  const combinedObservation = extractedComments.join('\n\n');
 
   return {
     criteria: computedCriteria,
     seuil32: total,
     finalGrade,
-    extractedComments: comments,
+    extractedComments,
+    combinedObservation,
+    teacherName: detectedTeacherName,
     evalCount: matchingSubmissionsCount,
     unitDetails,
   };
@@ -683,8 +835,8 @@ export function setGlobalIbLogo(url: string): void {
 }
 
 /**
- * Transmet automatiquement la note et l'appréciation d'une copie corrigée (par IA ou manuellement)
- * directement vers le Livret Scolaire officiel de l'élève pour la matière et le semestre concernés.
+ * Transmet automatiquement la note ET les commentaires d'une copie corrigée (par IA ou manuellement)
+ * directement vers le Livret Scolaire officiel 2026/2027 de l'élève pour la matière et le semestre concernés.
  */
 export async function syncEvaluationGradeToStudentBooklet(
   evaluation: OnlineEvaluation,
@@ -694,34 +846,30 @@ export async function syncEvaluationGradeToStudentBooklet(
   if (!evaluation || !submission) return false;
 
   try {
-    const grade = (evaluation.grade || 'PEI 1').trim();
-    const targetTerm =
-      (evaluation.semester || '').includes('2') || (evaluation.title || '').toLowerCase().includes('semestre 2')
-        ? 'Semestre 2'
-        : 'Semestre 1';
+    const grade = normalizeGradeLabel(evaluation.grade || 'PEI 1');
+    const targetTerm = evaluationMatchesTerm(evaluation, 'Semestre 2') ? 'Semestre 2' : 'Semestre 1';
     const isSem2 = targetTerm === 'Semestre 2';
     const bookletSubject = matchBookletSubject(evaluation.subject || '');
 
-    const normMat = (v?: string) => String(v || '').trim().toUpperCase().replace(/[\s\-_]/g, '');
-    const subMat = normMat(submission.studentNumber);
-    const subName = (submission.studentName || '').trim().toLowerCase();
+    const subMat = normalizeMatCompact(submission.studentNumber);
+    const subName = normalizeNameCompact(submission.studentName);
 
-    // 1. Rechercher le livret existant de l'élève pour ce semestre
-    const existingBooklets = await fetchBooklets(grade, '2026/2027', targetTerm);
+    // 1. Rechercher le livret existant de l'élève pour l'année 2026/2027 et ce semestre
+    const existingBooklets = await fetchBooklets(grade, CURRENT_BOOKLET_SCHOOL_YEAR, targetTerm);
     let targetBooklet = existingBooklets.find(b => {
-      const bMat = normMat(b.studentNumber);
-      const bName = (b.studentName || '').trim().toLowerCase();
+      const bMat = normalizeMatCompact(b.studentNumber);
+      const bName = normalizeNameCompact(b.studentName);
       return (subMat && bMat && subMat === bMat) || (subName && bName && subName === bName);
     });
 
-    // 2. Si le livret n'existe pas encore, le créer à partir de la liste officielle de la classe ou des infos de la copie
+    // 2. Si le livret n'existe pas encore, le créer avec le bon grade + année 2026/2027 + semestre
     if (!targetBooklet) {
       let matchedStudent: ClassStudent | undefined;
       try {
         const roster = await fetchAllStudents(grade);
         matchedStudent = roster.find(st => {
-          const stMat = normMat(st.studentNumber);
-          const stName = (st.name || '').trim().toLowerCase();
+          const stMat = normalizeMatCompact(st.studentNumber);
+          const stName = normalizeNameCompact(st.name);
           return (subMat && stMat && subMat === stMat) || (subName && stName && subName === stName);
         });
       } catch {}
@@ -735,16 +883,18 @@ export async function syncEvaluationGradeToStudentBooklet(
         photoUrl: '',
       };
 
-      targetBooklet = createDefaultBooklet(studentRecord, '2026/2027', targetTerm);
+      targetBooklet = createDefaultBooklet(studentRecord, grade, CURRENT_BOOKLET_SCHOOL_YEAR, targetTerm);
     }
 
-    // 3. Calculer les meilleures notes par critère sur l'ensemble des évaluations du semestre + la copie actuelle
+    // 3. Recalculer les meilleures notes par critère + commentaires sur toutes les évaluations du semestre
+    //    en intégrant la copie fraîchement enregistrée
     const imported = await importStudentScoresFromOnlineEvaluations(
       grade,
       bookletSubject,
       submission.studentNumber || '',
       submission.studentName || '',
-      targetTerm
+      targetTerm,
+      { evaluation, submission }
     );
 
     const bestCriteria: Record<'A' | 'B' | 'C' | 'D', number | null> = {
@@ -753,33 +903,6 @@ export async function syncEvaluationGradeToStudentBooklet(
       C: imported.criteria.C ?? null,
       D: imported.criteria.D ?? null,
     };
-
-    // Fusionner avec les notes par critère de la copie qui vient d'être corrigée
-    if (submission.criteriaScores) {
-      (['A', 'B', 'C', 'D'] as const).forEach(c => {
-        const val = submission.criteriaScores?.[c];
-        if (typeof val === 'number' && !isNaN(val) && val > 0) {
-          const clamped = Math.min(8, Math.max(1, Math.round(val)));
-          bestCriteria[c] = bestCriteria[c] ? Math.max(bestCriteria[c]!, clamped) : clamped;
-        }
-      });
-    }
-
-    // Vérifier aussi les scores stockés dans submission.answers
-    if (Array.isArray(submission.answers)) {
-      const answerMaxByCrit: Partial<Record<'A' | 'B' | 'C' | 'D', number>> = {};
-      submission.answers.forEach(ans => {
-        const c = (ans.criterion || '').trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
-        if (['A', 'B', 'C', 'D'].includes(c) && typeof ans.score === 'number' && ans.score > 0) {
-          answerMaxByCrit[c] = Math.max(answerMaxByCrit[c] || 0, Math.min(8, Math.round(ans.score)));
-        }
-      });
-      (['A', 'B', 'C', 'D'] as const).forEach(c => {
-        if (answerMaxByCrit[c]) {
-          bestCriteria[c] = bestCriteria[c] ? Math.max(bestCriteria[c]!, answerMaxByCrit[c]!) : answerMaxByCrit[c]!;
-        }
-      });
-    }
 
     // 4. Mettre à jour la matière dans le livret
     const criteriaMeta = SUBJECT_CRITERIA_NAMES[bookletSubject] || {
@@ -808,9 +931,9 @@ export async function syncEvaluationGradeToStudentBooklet(
       const prev = updatedCriteria[c] || { name: criteriaMeta[c], t1: null, t2: null, final: null };
       const bestNew = bestCriteria[c];
       if (bestNew !== null && bestNew > 0) {
-        const t1Val = !isSem2 ? Math.max(prev.t1 || 0, bestNew) : prev.t1;
-        const t2Val = isSem2 ? Math.max(prev.t2 || 0, bestNew) : prev.t2;
-        const finalVal = Math.max(prev.final || 0, t1Val || 0, t2Val || 0, bestNew);
+        const t1Val = !isSem2 ? bestNew : prev.t1;
+        const t2Val = isSem2 ? bestNew : prev.t2;
+        const finalVal = isSem2 ? (t2Val ?? t1Val ?? bestNew) : (t1Val ?? t2Val ?? bestNew);
         updatedCriteria[c] = {
           ...prev,
           name: prev.name || criteriaMeta[c],
@@ -831,26 +954,39 @@ export async function syncEvaluationGradeToStudentBooklet(
       c => typeof updatedCriteria[c]?.final === 'number' && updatedCriteria[c]!.final! > 0
     );
 
-    const computedFinalGrade = hasAnyCriterionScore ? calculateIBFinalGrade(totalSeuil32) : existingSubReport.finalGrade;
+    const computedFinalGrade = hasAnyCriterionScore
+      ? calculateIBFinalGrade(totalSeuil32)
+      : existingSubReport.finalGrade;
 
-    const cleanFeedback = (submission.overallFeedback || '')
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/\*\*/g, '')
-      .replace(/\s+/g, ' ')
+    // Transfert automatique des commentaires (appréciation globale ou commentaires par question)
+    const directSubmissionComment = extractCleanCommentFromSubmission(submission);
+    const updatedObservations =
+      imported.combinedObservation ||
+      directSubmissionComment ||
+      existingSubReport.observations ||
+      '';
+
+    const cleanTeacher = (
+      existingSubReport.teacherName ||
+      teacherNameOverride ||
+      imported.teacherName ||
+      evaluation.teacherName ||
+      ''
+    )
+      .replace(/\s*\(IA\)\s*/gi, '')
       .trim();
-
-    const updatedObservations = cleanFeedback
-      ? cleanFeedback
-      : existingSubReport.observations || (imported.extractedComments.length > 0 ? imported.extractedComments.join(' | ') : '');
 
     const updatedBooklet: StudentBooklet = {
       ...targetBooklet,
+      grade,
+      schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
+      term: targetTerm,
       subjects: {
         ...(targetBooklet.subjects || {}),
         [bookletSubject]: {
           ...existingSubReport,
           subject: bookletSubject,
-          teacherName: existingSubReport.teacherName || teacherNameOverride || evaluation.teacherName || '',
+          teacherName: cleanTeacher,
           criteria: updatedCriteria,
           seuil32: hasAnyCriterionScore ? totalSeuil32 : existingSubReport.seuil32,
           finalGrade: computedFinalGrade,
@@ -866,6 +1002,257 @@ export async function syncEvaluationGradeToStudentBooklet(
     console.warn('[StudentBookletSync] Erreur lors de la transmission automatique au livret:', err);
     return false;
   }
+}
+
+/**
+ * Synchronise automatiquement toutes les notes et commentaires des évaluations électroniques
+ * corrigées vers les livrets scolaires 2026/2027 d'une classe et d'un semestre donnés.
+ * Appelé automatiquement à l'ouverture des Livrets pour garantir qu'aucune note ni commentaire
+ * ne manque (même pour les évaluations corrigées précédemment).
+ */
+export async function autoSyncGradedEvaluationsToBooklets(
+  grade: string,
+  term: string,
+  students: ClassStudent[],
+  bookletsMap: Record<string, StudentBooklet>
+): Promise<{ booklets: Record<string, StudentBooklet>; syncedCount: number }> {
+  const normGrade = normalizeGradeLabel(grade);
+  const cleanTerm = normalizeBookletTerm(term);
+  const isSem2 = cleanTerm === 'Semestre 2';
+
+  const resultMap: Record<string, StudentBooklet> = { ...bookletsMap };
+  let syncedCount = 0;
+
+  try {
+    const allEvals = await getEvaluations();
+    const matchedEvals = allEvals.filter(ev => {
+      const evGrade = normalizeGradeLabel(ev.grade || '').toLowerCase();
+      return evGrade === normGrade.toLowerCase() && evaluationMatchesTerm(ev, cleanTerm);
+    });
+
+    if (matchedEvals.length === 0) {
+      return { booklets: resultMap, syncedCount: 0 };
+    }
+
+    // Charger toutes les copies des évaluations de cette classe/semestre en parallèle
+    const evalSubsPairs = await Promise.all(
+      matchedEvals.map(async ev => {
+        try {
+          const subs = await getSubmissionsForEvaluation(ev.id);
+          return { ev, subs };
+        } catch {
+          return { ev, subs: [] as StudentSubmission[] };
+        }
+      })
+    );
+
+    // Indexer les élèves par matricule et par nom normalisé
+    const studentByMat = new Map<string, ClassStudent>();
+    const studentByName = new Map<string, ClassStudent>();
+    students.forEach(st => {
+      const m = normalizeMatCompact(st.studentNumber);
+      const n = normalizeNameCompact(st.name);
+      if (m) studentByMat.set(m, st);
+      if (n) studentByName.set(n, st);
+    });
+
+    // Agréger par (studentId -> subject -> critères & commentaires)
+    interface AggregatedSubjectData {
+      criteria: Record<'A' | 'B' | 'C' | 'D', number[]>;
+      comments: { label: string; text: string; timestamp: number }[];
+      teacherName: string;
+    }
+    const aggByStudent = new Map<string, Record<string, AggregatedSubjectData>>();
+
+    for (const { ev, subs } of evalSubsPairs) {
+      const bookletSubject = matchBookletSubject(ev.subject || '');
+      if (!bookletSubject) continue;
+
+      for (const sub of subs) {
+        const scores = extractCriteriaScoresFromSubmission(ev, sub);
+        const comment = extractCleanCommentFromSubmission(sub);
+        const hasScores = Object.keys(scores).length > 0;
+        if (!hasScores && !comment) continue;
+
+        const sMat = normalizeMatCompact(sub.studentNumber);
+        const sName = normalizeNameCompact(sub.studentName);
+        const matchedStudent =
+          (sMat && studentByMat.get(sMat)) ||
+          (sName && studentByName.get(sName));
+
+        if (!matchedStudent) continue;
+
+        let stuMap = aggByStudent.get(matchedStudent.id);
+        if (!stuMap) {
+          stuMap = {};
+          aggByStudent.set(matchedStudent.id, stuMap);
+        }
+
+        let subAgg = stuMap[bookletSubject];
+        if (!subAgg) {
+          subAgg = {
+            criteria: { A: [], B: [], C: [], D: [] },
+            comments: [],
+            teacherName: '',
+          };
+          stuMap[bookletSubject] = subAgg;
+        }
+
+        (['A', 'B', 'C', 'D'] as const).forEach(c => {
+          if (typeof scores[c] === 'number' && scores[c]! > 0) {
+            subAgg.criteria[c].push(scores[c]!);
+          }
+        });
+
+        if (comment) {
+          const ts = Date.parse(sub.gradedAt || sub.submittedAt || '') || 0;
+          subAgg.comments.push({
+            label: ev.unitTitle || ev.title || bookletSubject,
+            text: comment,
+            timestamp: ts,
+          });
+        }
+
+        if (!subAgg.teacherName) {
+          subAgg.teacherName = (sub.gradedBy || ev.teacherName || '').replace(/\s*\(IA\)\s*/gi, '').trim();
+        }
+      }
+    }
+
+    const bookletsToPersist: StudentBooklet[] = [];
+
+    for (const [studentId, subjectsAgg] of aggByStudent.entries()) {
+      const stu = students.find(s => s.id === studentId);
+      if (!stu) continue;
+
+      const baseBooklet =
+        resultMap[studentId] || createDefaultBooklet(stu, normGrade, CURRENT_BOOKLET_SCHOOL_YEAR, cleanTerm);
+      let bookletModified = false;
+      const nextSubjects = { ...(baseBooklet.subjects || {}) };
+
+      for (const [bookletSubject, agg] of Object.entries(subjectsAgg)) {
+        const criteriaMeta = SUBJECT_CRITERIA_NAMES[bookletSubject] || {
+          A: 'Connaissances et compréhension',
+          B: 'Recherche et développement',
+          C: 'Communication',
+          D: 'Pensée critique',
+        };
+
+        const existingSub: StudentSubjectReport = nextSubjects[bookletSubject] || {
+          subject: bookletSubject,
+          teacherName: agg.teacherName || '',
+          criteria: {
+            A: { name: criteriaMeta.A, t1: null, t2: null, final: null },
+            B: { name: criteriaMeta.B, t1: null, t2: null, final: null },
+            C: { name: criteriaMeta.C, t1: null, t2: null, final: null },
+            D: { name: criteriaMeta.D, t1: null, t2: null, final: null },
+          },
+          seuil32: null,
+          finalGrade: null,
+          observations: '',
+        };
+
+        const updatedCriteria = { ...existingSub.criteria };
+        let subChanged = false;
+
+        (['A', 'B', 'C', 'D'] as const).forEach(c => {
+          if (agg.criteria[c].length > 0) {
+            const best = Math.min(8, Math.max(1, Math.max(...agg.criteria[c])));
+            const prev = updatedCriteria[c] || { name: criteriaMeta[c], t1: null, t2: null, final: null };
+            const targetField = isSem2 ? 't2' : 't1';
+            const prevVal = prev[targetField];
+            if (prevVal !== best || prev.final !== best) {
+              updatedCriteria[c] = {
+                ...prev,
+                name: prev.name || criteriaMeta[c],
+                [targetField]: best,
+                final: best,
+              };
+              subChanged = true;
+            }
+          }
+        });
+
+        const totalSeuil32 =
+          (updatedCriteria.A?.final || 0) +
+          (updatedCriteria.B?.final || 0) +
+          (updatedCriteria.C?.final || 0) +
+          (updatedCriteria.D?.final || 0);
+        const hasAnyScore = (['A', 'B', 'C', 'D'] as const).some(
+          c => typeof updatedCriteria[c]?.final === 'number' && updatedCriteria[c]!.final! > 0
+        );
+        const computedFinal = hasAnyScore ? calculateIBFinalGrade(totalSeuil32) : existingSub.finalGrade;
+
+        if (hasAnyScore && (existingSub.seuil32 !== totalSeuil32 || existingSub.finalGrade !== computedFinal)) {
+          subChanged = true;
+        }
+
+        // Construire les commentaires consolidés
+        let nextObservations = existingSub.observations || '';
+        if (agg.comments.length > 0) {
+          agg.comments.sort((a, b) => b.timestamp - a.timestamp);
+          const unique: { label: string; text: string }[] = [];
+          const seen = new Set<string>();
+          for (const entry of agg.comments) {
+            const k = entry.text.toLowerCase();
+            if (!seen.has(k)) {
+              seen.add(k);
+              unique.push({ label: entry.label, text: entry.text });
+            }
+          }
+          const combined = unique
+            .map(c => (unique.length > 1 ? `[${c.label}] : ${c.text}` : c.text))
+            .join('\n\n');
+
+          if (combined && !nextObservations.trim()) {
+            nextObservations = combined;
+            subChanged = true;
+          }
+        }
+
+        const nextTeacher = existingSub.teacherName || agg.teacherName || '';
+        if (nextTeacher !== existingSub.teacherName) {
+          subChanged = true;
+        }
+
+        if (subChanged) {
+          nextSubjects[bookletSubject] = {
+            ...existingSub,
+            subject: bookletSubject,
+            teacherName: nextTeacher,
+            criteria: updatedCriteria,
+            seuil32: hasAnyScore ? totalSeuil32 : existingSub.seuil32,
+            finalGrade: computedFinal,
+            observations: nextObservations,
+          };
+          bookletModified = true;
+        }
+      }
+
+      if (bookletModified) {
+        const updatedBooklet: StudentBooklet = {
+          ...baseBooklet,
+          grade: normGrade,
+          schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
+          term: cleanTerm,
+          subjects: nextSubjects,
+          updatedAt: new Date().toISOString(),
+        };
+        resultMap[studentId] = updatedBooklet;
+        bookletsToPersist.push(updatedBooklet);
+        syncedCount++;
+      }
+    }
+
+    // Persister les livrets mis à jour automatiquement (en arrière-plan sans bloquer l'affichage)
+    if (bookletsToPersist.length > 0) {
+      Promise.all(bookletsToPersist.map(b => saveBooklet(b).catch(() => b))).catch(() => {});
+    }
+  } catch (err) {
+    console.warn('[AutoSyncBooklets] Synchronisation automatique ignorée:', err);
+  }
+
+  return { booklets: resultMap, syncedCount };
 }
 
 

@@ -10,6 +10,8 @@ let connectingPromise: Promise<MongoClient | null> | null = null;
 let mongoRetryAfter = 0;
 const inMemoryBooklets = new Map<string, any>();
 
+const CURRENT_BOOKLET_SCHOOL_YEAR = '2026/2027';
+
 function normalizeMatStrict(val: any): string {
   return String(val || '').trim().toUpperCase().replace(/[\s\-_]/g, '');
 }
@@ -18,8 +20,58 @@ function normalizeMatDisplay(val: any): string {
   return String(val || '').trim().toUpperCase();
 }
 
+function normalizeGradeServer(grade: any): string {
+  const raw = String(grade || '').trim();
+  const m = raw.match(/PEI\s*([1-5])/i);
+  if (m) return `PEI ${m[1]}`;
+  return raw;
+}
+
+function normalizeTermServer(term: any): string {
+  const raw = String(term || '').trim().toLowerCase();
+  if (raw.includes('2') || raw.includes('3')) return 'Semestre 2';
+  return 'Semestre 1';
+}
+
 function escapeRegex(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildGradeRegex(grade: string): RegExp {
+  const m = grade.match(/PEI\s*([1-5])/i);
+  if (m) {
+    return new RegExp(`^PEI\\s*${m[1]}(\\b|$|\\s*\\()`, 'i');
+  }
+  return new RegExp(`^${escapeRegex(grade.trim())}$`, 'i');
+}
+
+function normalizeBookletDoc(doc: any): any {
+  if (!doc || typeof doc !== 'object') return doc;
+  return {
+    ...doc,
+    grade: normalizeGradeServer(doc.grade),
+    schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
+    term: normalizeTermServer(doc.term),
+  };
+}
+
+function deduplicateBookletsByStudent(list: any[]): any[] {
+  const byKey = new Map<string, any>();
+  for (const raw of list) {
+    const item = normalizeBookletDoc(raw);
+    const key = `${item.grade}__${item.term}__${item.studentId || normalizeMatStrict(item.studentNumber) || item.id}`;
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, item);
+    } else {
+      const prevTime = Date.parse(prev.updatedAt || prev.createdAt || '') || 0;
+      const curTime = Date.parse(item.updatedAt || item.createdAt || '') || 0;
+      if (curTime >= prevTime) {
+        byKey.set(key, item);
+      }
+    }
+  }
+  return Array.from(byKey.values());
 }
 
 async function connectToDatabase(): Promise<MongoClient | null> {
@@ -98,23 +150,22 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       res.setHeader('X-Storage-Mode', 'in-memory');
 
       if (req.method === 'GET') {
-        const { grade, schoolYear, term, studentId } = req.query;
-        let list = Array.from(inMemoryBooklets.values());
+        const { grade, term, studentId } = req.query;
+        let list = Array.from(inMemoryBooklets.values()).map(normalizeBookletDoc);
 
         if (grade) {
-          list = list.filter(b => b.grade?.toLowerCase() === String(grade).toLowerCase());
-        }
-        if (schoolYear) {
-          list = list.filter(b => b.schoolYear === String(schoolYear));
+          const targetGrade = normalizeGradeServer(grade);
+          list = list.filter(b => normalizeGradeServer(b.grade).toLowerCase() === targetGrade.toLowerCase());
         }
         if (term) {
-          list = list.filter(b => b.term === String(term));
+          const targetTerm = normalizeTermServer(term);
+          list = list.filter(b => normalizeTermServer(b.term) === targetTerm);
         }
         if (studentId) {
           list = list.filter(b => b.studentId === String(studentId));
         }
 
-        return res.status(200).json(list);
+        return res.status(200).json(deduplicateBookletsByStudent(list));
       }
 
       if (req.method === 'POST' && action === 'replace_matricules') {
@@ -134,6 +185,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             if (matchId || matchOld) {
               inMemoryBooklets.set(key, {
                 ...b,
+                schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
                 studentNumber: newDisplay,
                 studentName: rep?.studentName?.trim() || b.studentName,
                 updatedAt: new Date().toISOString(),
@@ -151,10 +203,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           return res.status(400).json({ error: 'grade et studentId sont requis' });
         }
 
-        const id = booklet.id || `booklet_${booklet.grade}_${booklet.schoolYear || '2026_2027'}_${booklet.term || 'Semestre1'}_${booklet.studentId}`;
+        const normGrade = normalizeGradeServer(booklet.grade);
+        const normTerm = normalizeTermServer(booklet.term);
+        const id =
+          booklet.id ||
+          `booklet_${normGrade.replace(/\s+/g, '')}_${CURRENT_BOOKLET_SCHOOL_YEAR.replace(/\//g, '_')}_${normTerm.replace(/\s+/g, '')}_${booklet.studentId}`;
         const updated = {
           ...booklet,
           id,
+          grade: normGrade,
+          schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
+          term: normTerm,
           updatedAt: new Date().toISOString(),
           createdAt: booklet.createdAt || new Date().toISOString(),
           lastUpdatedBy: callerUsername || 'user',
@@ -180,29 +239,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const collection = db.collection(COLLECTION);
 
     if (req.method === 'GET') {
-      const { grade, schoolYear, term, studentId, id } = req.query;
+      const { grade, term, studentId, id } = req.query;
 
       if (id) {
         const doc = await collection.findOne({ id: String(id) });
-        return res.status(200).json(doc ? [doc] : []);
+        return res.status(200).json(doc ? [normalizeBookletDoc(doc)] : []);
       }
 
       const query: Record<string, any> = {};
       if (grade) {
-        query.grade = { $regex: new RegExp(`^${escapeRegex(String(grade).trim())}$`, 'i') };
-      }
-      if (schoolYear) {
-        query.schoolYear = String(schoolYear).trim();
+        query.grade = { $regex: buildGradeRegex(String(grade).trim()) };
       }
       if (term) {
-        query.term = String(term).trim();
+        const targetTerm = normalizeTermServer(term);
+        query.term =
+          targetTerm === 'Semestre 2'
+            ? { $in: ['Semestre 2', '2e trimestre', '3e trimestre'] }
+            : { $in: ['Semestre 1', '1er trimestre'] };
       }
       if (studentId) {
         query.studentId = String(studentId).trim();
       }
 
       const list = await collection.find(query).toArray();
-      return res.status(200).json(list);
+      return res.status(200).json(deduplicateBookletsByStudent(list));
     }
 
     if (req.method === 'POST' && action === 'replace_matricules') {
@@ -228,6 +288,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           { $or: orClauses },
           {
             $set: {
+              schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
               studentNumber: newDisplay,
               ...(rep?.studentName?.trim() ? { studentName: rep.studentName.trim() } : {}),
               updatedAt: new Date().toISOString(),
@@ -245,12 +306,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         return res.status(400).json({ error: 'grade et studentId sont requis' });
       }
 
-      const id = booklet.id || `booklet_${booklet.grade.replace(/\s+/g, '')}_${(booklet.schoolYear || '2026_2027').replace(/\//g, '_')}_${(booklet.term || 'Semestre1').replace(/\s+/g, '')}_${booklet.studentId}`;
+      const normGrade = normalizeGradeServer(booklet.grade);
+      const normTerm = normalizeTermServer(booklet.term);
+      const id =
+        booklet.id ||
+        `booklet_${normGrade.replace(/\s+/g, '')}_${CURRENT_BOOKLET_SCHOOL_YEAR.replace(/\//g, '_')}_${normTerm.replace(/\s+/g, '')}_${booklet.studentId}`;
       const now = new Date().toISOString();
 
       const docToSave = {
         ...booklet,
         id,
+        grade: normGrade,
+        schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
+        term: normTerm,
         updatedAt: now,
         lastUpdatedBy: callerUsername || callerRole || 'user',
       };

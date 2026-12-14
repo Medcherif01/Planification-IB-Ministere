@@ -7,6 +7,7 @@ import {
 import type { AppUser } from '../services/authService';
 import {
   BOOKLET_SUBJECTS,
+  CURRENT_BOOKLET_SCHOOL_YEAR,
   SUBJECT_CRITERIA_NAMES,
   ATL_DESCRIPTORS,
   calculateIBFinalGrade,
@@ -14,6 +15,7 @@ import {
   fetchBooklets,
   saveBooklet,
   importStudentScoresFromOnlineEvaluations,
+  autoSyncGradedEvaluationsToBooklets,
   generateBookletObservationWithAI,
   matchBookletSubject,
   updateStudentInBooklets,
@@ -72,9 +74,9 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
     return (currentUser?.subjects || []).map(s => matchBookletSubject(s));
   }, [isAdmin, currentUser]);
 
-  // Selected class, school year, term
+  // Selected class and term (année scolaire unique en cours : 2026/2027)
   const [selectedGrade, setSelectedGrade] = useState<string>(initialGrade);
-  const [schoolYear, setSchoolYear] = useState<string>('2026/2027');
+  const schoolYear = CURRENT_BOOKLET_SCHOOL_YEAR;
   const [term, setTerm] = useState<string>('Semestre 1');
 
   // Selected subject for teacher contribution
@@ -217,10 +219,24 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
         }
       });
 
-      setBooklets(bookletsMap);
+      // Synchronisation automatique des notes et commentaires depuis les évaluations électroniques corrigées
+      const syncedResult = await autoSyncGradedEvaluationsToBooklets(
+        selectedGrade,
+        term,
+        roster,
+        bookletsMap
+      );
 
-      // Select first student if none selected
-      if (roster.length > 0 && !selectedStudentId) {
+      setBooklets(syncedResult.booklets);
+      if (syncedResult.syncedCount > 0) {
+        setImportNotice(
+          `✅ Transfert automatique effectué : notes et commentaires synchronisés pour ${syncedResult.syncedCount} livret(s) (${schoolYear}).`
+        );
+        setTimeout(() => setImportNotice(''), 5000);
+      }
+
+      // Select first student if none selected or not in current class
+      if (roster.length > 0 && (!selectedStudentId || !roster.some(s => s.id === selectedStudentId))) {
         setSelectedStudentId(roster[0].id);
       }
     } catch (e) {
@@ -232,7 +248,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
 
   useEffect(() => {
     loadData();
-  }, [selectedGrade, schoolYear, term]);
+  }, [selectedGrade, term]);
 
   // Selected student and booklet
   const currentStudent = students.find(s => s.id === selectedStudentId) || students[0];
@@ -446,8 +462,10 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
       const finalGrade = res.finalGrade;
 
       let observation = currentSubjectReport.observations;
-      if (res.extractedComments.length > 0 && !observation) {
-        observation = res.extractedComments.join('\n');
+      if (res.combinedObservation) {
+        observation = res.combinedObservation;
+      } else if (res.extractedComments.length > 0) {
+        observation = res.extractedComments.join('\n\n');
       }
 
       const updatedReport = {
@@ -456,20 +474,22 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
         seuil32: total,
         finalGrade,
         observations: observation,
-        teacherName: currentSubjectReport.teacherName || currentUser?.displayName || '',
+        teacherName: currentSubjectReport.teacherName || res.teacherName || currentUser?.displayName || '',
       };
 
       const updatedBooklet: StudentBooklet = {
         ...currentBooklet,
+        schoolYear: CURRENT_BOOKLET_SCHOOL_YEAR,
         subjects: {
           ...currentBooklet.subjects,
           [selectedSubject]: updatedReport,
         },
       };
 
-      setBooklets(prev => ({ ...prev, [currentStudent.id]: updatedBooklet }));
+      const persisted = await saveBooklet(updatedBooklet);
+      setBooklets(prev => ({ ...prev, [currentStudent.id]: persisted }));
       setImportNotice(
-        `✅ Notes ${term} importées depuis ${res.evalCount} évaluation(s) ! Règle IB appliquée : la meilleure note par critère parmi les unités a été accordée. Seuil /32 : ${total}, Note finale : ${finalGrade}/8.`
+        `✅ Notes et commentaires (${term}) transférés depuis ${res.evalCount} évaluation(s) et enregistrés dans le livret ${schoolYear} ! Seuil /32 : ${total}, Note finale : ${finalGrade}/7.`
       );
       setTimeout(() => setImportNotice(''), 6000);
     } catch (e: any) {
@@ -559,17 +579,11 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
               </select>
             </div>
 
-            {/* School Year */}
-            <div className="flex items-center gap-1 bg-white/15 px-2.5 py-1 rounded-lg text-xs font-semibold">
+            {/* School Year (unique année en cours : 2026/2027) */}
+            <div className="flex items-center gap-1.5 bg-white/15 px-3 py-1.5 rounded-lg text-xs font-semibold border border-white/20">
+              <Calendar size={13} className="text-sky-200" />
               <span>Année :</span>
-              <select
-                value={schoolYear}
-                onChange={e => setSchoolYear(e.target.value)}
-                className="bg-slate-900/40 text-white rounded px-2 py-0.5 outline-none border border-white/20 font-bold"
-              >
-                <option value="2026/2027" className="bg-slate-800 text-white">2026/2027</option>
-                <option value="2027/2028" className="bg-slate-800 text-white">2027/2028</option>
-              </select>
+              <span className="font-extrabold text-white">{schoolYear}</span>
             </div>
 
             {/* Semester */}
@@ -884,11 +898,11 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       Notes par Critère IB & Note Finale ({selectedSubject})
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Saisissez les notes /8 manuellement ou importez-les directement depuis les évaluations électroniques corrigées.
+                      Les notes /8 et commentaires des évaluations électroniques corrigées sont transférés automatiquement dans ce livret ({schoolYear}). Vous pouvez les ajuster librement si besoin.
                     </p>
                   </div>
 
-                  {/* Bouton Import Evals */}
+                  {/* Bouton Resynchronisation manuelle si besoin */}
                   <button
                     onClick={handleImportElectronicScores}
                     disabled={isImportingEvals}
@@ -899,7 +913,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                     ) : (
                       <Sparkles size={14} />
                     )}
-                    Importer depuis les Évals en ligne
+                    Actualiser depuis les Évals en ligne
                   </button>
                 </div>
 

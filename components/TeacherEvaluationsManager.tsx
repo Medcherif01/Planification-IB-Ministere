@@ -3668,7 +3668,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                 <div className="text-xs">
                   {saveGradeSuccess && (
                     <span className="flex items-center gap-1.5 text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-xl font-bold shadow-2xs">
-                      <CheckCircle size={15} className="text-emerald-600" /> Correction enregistrée automatiquement & Note transmise au Livret Scolaire !
+                      <CheckCircle size={15} className="text-emerald-600" /> Correction enregistrée — Notes et commentaires transférés automatiquement au Livret Scolaire 2026/2027 !
                     </span>
                   )}
                 </div>

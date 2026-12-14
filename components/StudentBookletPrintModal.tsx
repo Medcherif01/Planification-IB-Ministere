@@ -228,7 +228,7 @@ export function generateBookletPrintHtml(
           <!-- Année scolaire -->
           <div style="text-align: center; margin: 20px 0;">
             <h2 style="font-size: 17px; font-weight: bold; color: #1e293b; letter-spacing: 0.5px; margin: 0;">
-              Année scolaire : ${escapeHtml((booklet.schoolYear && booklet.schoolYear !== '2025/2026') ? booklet.schoolYear : '2026/2027')}
+              Année scolaire : 2026/2027
             </h2>
           </div>
 
@@ -741,7 +741,7 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
               </span>
             </h2>
             <p className="text-xs text-slate-400">
-              {currentBooklet.studentName} ({currentBooklet.grade} • {currentBooklet.schoolYear} • {currentBooklet.term})
+              {currentBooklet.studentName} ({currentBooklet.grade} • 2026/2027 • {currentBooklet.term})
             </p>
           </div>
         </div>
@@ -1084,7 +1084,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
           {/* Année scolaire */}
           <div className="text-center my-6">
             <h2 className="text-lg font-bold text-slate-800 tracking-wide">
-              Année scolaire : {(booklet.schoolYear && booklet.schoolYear !== '2025/2026') ? booklet.schoolYear : '2026/2027'}
+              Année scolaire : 2026/2027
             </h2>
           </div>
 
