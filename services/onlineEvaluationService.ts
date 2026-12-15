@@ -1,7 +1,8 @@
-import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentData, AssessmentExercise, AssessmentSubQuestion } from '../types';
+import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentData, AssessmentExercise, AssessmentSubQuestion, CriterionRubricAssessment } from '../types';
 import { sanitizeExerciseVisualsForDisplay, stripHtmlTags } from './educationalDiagramService';
 import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse, ensureFourQcmOptions } from './evaluationAiOptimizerService';
 import { isMuseumPlaceholderSvg } from './artworkService';
+import { getCriteriaSync, createFallbackAssessmentForCriterion } from './ibCriteriaService';
 
 export const DESIGN_DRIVE_FOLDER_URL = 'https://drive.google.com/drive/folders/1aIxnSF2DgegT8Ltxl6wQF_YuO4aQJTsp';
 
@@ -1219,6 +1220,7 @@ export async function gradeSubmission(
   submissionId: string,
   gradingData: {
     criteriaScores: Record<string, number>;
+    criteriaDescriptors?: Record<string, CriterionRubricAssessment>;
     totalScore: number;
     overallFeedback: string;
     answers: StudentAnswer[];
@@ -1267,10 +1269,160 @@ export async function gradeSubmission(
   throw new Error('Soumission non trouvée pour correction');
 }
 
+// ── Utilitaires Officiels IB PEI : Grille Niveau / Descripteur de réalisation ─
+
+export function scoreToRubricBand(score: number): '0' | '1–2' | '3–4' | '5–6' | '7–8' {
+  const s = Math.max(0, Math.min(8, Math.round(Number(score) || 0)));
+  if (s <= 0) return '0';
+  if (s <= 2) return '1–2';
+  if (s <= 4) return '3–4';
+  if (s <= 6) return '5–6';
+  return '7–8';
+}
+
+export function parseRubricBandRange(levelStr: string): [number, number] {
+  const nums = String(levelStr || '').match(/\d+/g);
+  if (!nums || nums.length === 0) return [0, 0];
+  const min = parseInt(nums[0], 10);
+  const max = nums.length >= 2 ? parseInt(nums[1], 10) : min;
+  return [Math.min(min, max), Math.max(min, max)];
+}
+
+/**
+ * Retourne la grille complète officielle `Niveau | Descripteur de réalisation` (0, 1–2, 3–4, 5–6, 7–8)
+ * pour un critère donné, en combinant :
+ *  1) la grille embarquée dans l'évaluation (`assessment.rubricRows`),
+ *  2) les objectifs/rubriques IB personnalisés enregistrés par l'enseignant (`ibCriteriaService`),
+ *  3) les descripteurs standards PEI de la matière.
+ */
+export function getEffectiveRubricRowsForCriterion(
+  assessment: AssessmentData | undefined,
+  subject?: string,
+  grade?: string
+): { level: string; descriptor: string }[] {
+  const isEn = isEnglishEvaluationSubject(subject);
+  const zeroDescriptor = isEn
+    ? 'The student does not reach a standard described by any of the descriptors below.'
+    : "L'élève n'atteint aucun des niveaux décrits par les descripteurs ci-dessous.";
+
+  let baseRows: { level: string; descriptor: string }[] = [];
+
+  if (assessment?.rubricRows && assessment.rubricRows.length > 0) {
+    baseRows = assessment.rubricRows
+      .filter(r => r && (r.level || r.descriptor))
+      .map(r => ({
+        level: stripHtmlTags(r.level || '').replace(/-/g, '–').trim(),
+        descriptor: stripHtmlTags(r.descriptor || '').trim(),
+      }));
+  }
+
+  // Compléter depuis la configuration IB officielle sauvegardée par l'enseignant si absente
+  if (baseRows.length === 0 && subject && grade && assessment?.criterion) {
+    const critLetter = normalizeCriterionCode(assessment.criterion) as 'A' | 'B' | 'C' | 'D';
+    const savedConfig = getCriteriaSync(subject, grade);
+    const savedCrit = savedConfig?.criteria?.find(c => normalizeCriterionCode(c.criterion) === critLetter);
+    if (savedCrit?.rubricRows && savedCrit.rubricRows.length > 0) {
+      baseRows = savedCrit.rubricRows.map(r => ({
+        level: stripHtmlTags(r.level || '').replace(/-/g, '–').trim(),
+        descriptor: stripHtmlTags(r.descriptor || '').trim(),
+      }));
+    }
+  }
+
+  // Repli standard PEI de la matière
+  if (baseRows.length === 0) {
+    const critLetter = (normalizeCriterionCode(assessment?.criterion) || 'A') as 'A' | 'B' | 'C' | 'D';
+    const fallbackAssessment = createFallbackAssessmentForCriterion(
+      ['A', 'B', 'C', 'D'].includes(critLetter) ? critLetter : 'A',
+      subject || '',
+      grade || '',
+      '',
+      '',
+      assessment?.criterionName
+    );
+    baseRows = (fallbackAssessment.rubricRows || []).map(r => ({
+      level: stripHtmlTags(r.level || '').replace(/-/g, '–').trim(),
+      descriptor: stripHtmlTags(r.descriptor || '').trim(),
+    }));
+  }
+
+  // Toujours garantir la présence du Niveau 0 en tête de grille
+  const hasZero = baseRows.some(r => {
+    const [min, max] = parseRubricBandRange(r.level);
+    return min === 0 && max === 0;
+  });
+
+  const normalized = hasZero ? [...baseRows] : [{ level: '0', descriptor: zeroDescriptor }, ...baseRows];
+  return normalized.sort((a, b) => parseRubricBandRange(a.level)[0] - parseRubricBandRange(b.level)[0]);
+}
+
+/**
+ * Trouve exactement la ligne `Niveau | Descripteur de réalisation` correspondant à un niveau chiffré (0 à 8).
+ */
+export function findRubricRowForScore(
+  rubricRows: { level: string; descriptor: string }[],
+  score: number,
+  isEn = false
+): { levelBand: string; descriptor: string } {
+  const s = Math.max(0, Math.min(8, Math.round(Number(score) || 0)));
+  const band = scoreToRubricBand(s);
+
+  const exact = (rubricRows || []).find(r => {
+    const [min, max] = parseRubricBandRange(r.level);
+    return s >= min && s <= max;
+  });
+
+  if (exact && exact.descriptor) {
+    return {
+      levelBand: exact.level || band,
+      descriptor: stripHtmlTags(exact.descriptor),
+    };
+  }
+
+  const defaultDescriptorsFr: Record<string, string> = {
+    '0': "L'élève n'atteint aucun des niveaux décrits par les descripteurs ci-dessous.",
+    '1–2': "L'élève démontre une maîtrise limitée des aspects du critère et nécessite un accompagnement soutenu.",
+    '3–4': "L'élève démontre une maîtrise de base / partielle des aspects du critère dans des situations simples.",
+    '5–6': "L'élève démontre une bonne maîtrise des aspects du critère avec une démarche structurée et pertinente.",
+    '7–8': "L'élève démontre une maîtrise approfondie, rigoureuse et complète de l'ensemble des aspects du critère.",
+  };
+  const defaultDescriptorsEn: Record<string, string> = {
+    '0': 'The student does not reach a standard described by any of the descriptors below.',
+    '1–2': 'The student demonstrates limited understanding and application of the criterion aspects.',
+    '3–4': 'The student demonstrates basic / partial understanding of the criterion aspects in simple contexts.',
+    '5–6': 'The student demonstrates good, clear understanding and accurate application of the criterion aspects.',
+    '7–8': 'The student demonstrates thorough, rigorous, and perceptive mastery of all criterion aspects.',
+  };
+
+  return {
+    levelBand: band,
+    descriptor: (isEn ? defaultDescriptorsEn : defaultDescriptorsFr)[band] || '',
+  };
+}
+
+/**
+ * Calcule le niveau de réalisation d'un critère sur 0–8 selon l'approche IB « meilleur ajustement » (best-fit)
+ * à partir des niveaux obtenus sur les questions de CE critère uniquement (jamais divisé entre critères).
+ */
+export function computeBestFitCriterionLevel(questionScores: number[], maxPoints = 8): number {
+  const valid = (questionScores || [])
+    .map(n => Number(n))
+    .filter(n => !Number.isNaN(n) && n >= 0);
+  if (valid.length === 0) return 0;
+  // Si toutes les questions du critère sont au niveau 0 (non traitées ou aucun descripteur atteint) -> Niveau 0
+  if (valid.every(v => v <= 0)) return 0;
+
+  // Meilleur ajustement IB : moyenne pondérée équilibrée des niveaux atteints sur les tâches du critère,
+  // bornée strictement sur la pleine échelle 0–maxPoints (jamais divisée par le nombre de critères).
+  const avg = valid.reduce((acc, v) => acc + v, 0) / valid.length;
+  return Math.max(0, Math.min(maxPoints || 8, Math.round(avg)));
+}
+
 // ── AI Automatic Grading (Gemini + Repli Intelligent Local PEI) ───────────────
 
 export interface AIGradingResult {
   criteriaScores: Record<string, number>;
+  criteriaDescriptors: Record<string, CriterionRubricAssessment>;
   totalScore: number;
   overallFeedback: string;
   strengths: string[];
@@ -1278,7 +1430,9 @@ export interface AIGradingResult {
   answersGrading: {
     criterion: string;
     exerciseIndex: number;
-    suggestedScore: number; // 1-8
+    suggestedScore: number; // 0-8 (selon le Descripteur de réalisation exact de la question)
+    levelBand: string; // "0" | "1–2" | "3–4" | "5–6" | "7–8"
+    matchedDescriptor: string; // Descripteur de réalisation correspondant à cette question
     comment: string;
   }[];
 }
@@ -1305,139 +1459,262 @@ function extractFullStudentResponseText(ans: StudentAnswer): string {
   return parts.join('\n').trim();
 }
 
+function normalizeAnswerComparisonText(raw?: string): string {
+  return stripHtmlTags(String(raw || ''))
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
 /**
- * Moteur de correction critériée PEI locale intelligente (fallback instantané si le serveur IA répond 504 ou est hors-ligne).
- * Évalue chaque question selon la nature de l'exercice (QCM, Vrai/Faux, Rédaction/Calculs, Sous-questions) et le barème IB 1-8.
+ * Moteur de correction critériée PEI locale intelligente (fallback instantané si le serveur IA est indisponible).
+ * Évalue CHAQUE question séparément sur sa grille `Niveau | Descripteur de réalisation` (0 à 8)
+ * et détermine chaque critère indépendamment sur 0–8 (sans jamais diviser la note entre critères).
  */
 function generateSmartLocalIBGrading(
   evaluation: OnlineEvaluation,
   submission: StudentSubmission
 ): AIGradingResult {
+  const isEn = isEnglishEvaluationSubject(evaluation.subject);
   const answersGrading: AIGradingResult['answersGrading'] = [];
   const scoresByCriterion: Record<string, number[]> = {};
   let answeredCount = 0;
   let totalQuestions = 0;
 
+  const rubricCache: Record<string, { level: string; descriptor: string }[]> = {};
+  (evaluation.assessments || []).forEach(a => {
+    const key = normalizeCriterionCode(a.criterion) || a.criterion;
+    rubricCache[key] = getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
+  });
+
   (submission.answers || []).forEach((ans, idx) => {
     totalQuestions++;
-    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const critKey = normalizeCriterionCode(ans.criterion) || ans.criterion;
+    const critObj = (evaluation.assessments || []).find(
+      a => normalizeCriterionCode(a.criterion) === critKey
+    );
     const exObj = critObj?.exercises?.[ans.exerciseIndex];
+    const rubricRows =
+      rubricCache[critKey] || getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
     const fullStudentText = extractFullStudentResponseText(ans);
     const cleanTitle = stripHtmlTags(ans.exerciseTitle || exObj?.title || `Question ${idx + 1}`);
+    const hasDrawing = answerHasDrawing(ans);
 
-    if (!scoresByCriterion[ans.criterion]) {
-      scoresByCriterion[ans.criterion] = [];
+    if (!scoresByCriterion[critKey]) {
+      scoresByCriterion[critKey] = [];
     }
 
-    if (!fullStudentText || fullStudentText === '(Aucune réponse fournie)') {
-      const hasDrawing = Boolean(
-        ans.drawingDataUrl ||
-        (ans.subAnswers && Object.values(ans.subAnswers).some(sa => Boolean(sa?.drawingDataUrl)))
-      );
-      if (hasDrawing) {
-        answeredCount++;
-        const score = 5;
-        scoresByCriterion[ans.criterion].push(score);
-        answersGrading.push({
-          criterion: ans.criterion,
-          exerciseIndex: ans.exerciseIndex,
-          suggestedScore: score,
-          comment: `Tracé / schéma fourni pour « ${cleanTitle} ». Pensez à accompagner votre figure d'une justification écrite détaillant votre démarche (Critère ${ans.criterion}).`,
-        });
-        return;
-      }
-
-      scoresByCriterion[ans.criterion].push(1);
+    // Cas 0 : Aucune réponse fournie ni dessin -> Niveau 0 selon le descripteur officiel IB
+    if ((!fullStudentText || fullStudentText === '(Aucune réponse fournie)' || fullStudentText === '(Sans réponse)') && !hasDrawing) {
+      const matched = findRubricRowForScore(rubricRows, 0, isEn);
+      scoresByCriterion[critKey].push(0);
       answersGrading.push({
         criterion: ans.criterion,
         exerciseIndex: ans.exerciseIndex,
-        suggestedScore: 1,
-        comment: `Aucune réponse rédigée pour « ${cleanTitle} ». Veillez à traiter chaque aspect du Critère ${ans.criterion} en mobilisant les notions du cours.`,
+        suggestedScore: 0,
+        levelBand: matched.levelBand,
+        matchedDescriptor: matched.descriptor,
+        comment: isEn
+          ? `Level 0/8 (Band ${matched.levelBand}) — No answer provided for "${cleanTitle}". Descriptor: "${matched.descriptor}" Be sure to address every required aspect of Criterion ${critKey}.`
+          : `Niveau 0/8 (Bande ${matched.levelBand}) — Aucune réponse fournie pour « ${cleanTitle} ». Descripteur correspondant : « ${matched.descriptor} ». Veillez à traiter chaque aspect du Critère ${critKey}.`,
       });
       return;
     }
 
     answeredCount++;
 
-    // Cas 1 : QCM ou Vrai/Faux avec réponse attendue connue
-    if ((exObj?.type === 'multiple_choice' || exObj?.type === 'true_false') && exObj.correctAnswer) {
-      const expected = stripHtmlTags(exObj.correctAnswer).trim().toLowerCase();
-      const given = stripHtmlTags(fullStudentText).trim().toLowerCase();
-      const isCorrect = given === expected || given.includes(expected) || expected.includes(given);
-      const score = isCorrect ? 8 : 2;
-      scoresByCriterion[ans.criterion].push(score);
+    // Cas 0b : Dessin / figure seul sans texte
+    if ((!fullStudentText || fullStudentText === '(Aucune réponse fournie)') && hasDrawing) {
+      const score = exObj?.type === 'drawing' ? 6 : 5;
+      const matched = findRubricRowForScore(rubricRows, score, isEn);
+      scoresByCriterion[critKey].push(score);
       answersGrading.push({
         criterion: ans.criterion,
         exerciseIndex: ans.exerciseIndex,
         suggestedScore: score,
-        comment: isCorrect
-          ? `Excellente réponse pour « ${cleanTitle} » (« ${fullStudentText} »). La notion évaluée au Critère ${ans.criterion} est parfaitement maîtrisée.`
-          : `Réponse incorrecte (« ${fullStudentText} »). La proposition attendue était « ${stripHtmlTags(exObj.correctAnswer)} ». Revoyez la définition correspondante du cours.`,
+        levelBand: matched.levelBand,
+        matchedDescriptor: matched.descriptor,
+        comment: isEn
+          ? `Level ${score}/8 (Band ${matched.levelBand}) — Diagram/sketch provided for "${cleanTitle}". Matches descriptor: "${matched.descriptor}" Add written annotations or justification to reach level 7–8.`
+          : `Niveau ${score}/8 (Bande ${matched.levelBand}) — Tracé / croquis fourni pour « ${cleanTitle} ». Correspond au descripteur : « ${matched.descriptor} ». Pensez à annoter et justifier votre figure par écrit pour viser le niveau 7–8.`,
       });
       return;
     }
 
-    // Cas 2 : Question ouverte ou sous-questions — évaluation multicritère de la richesse, structure et précision
-    const wordCount = fullStudentText.split(/\s+/).filter(Boolean).length;
-    const hasNumbersOrMath = /[0-9=+\-*/^√%()]/.test(fullStudentText);
-    const hasReasoningConnectors = /\b(car|parce que|donc|ainsi|or|puisque|on sait que|d'après|selon|permet|implique|conséquence|effet|en effet|conclusion|because|therefore|thus|since|however)\b/i.test(fullStudentText);
+    // Cas 1 : QCM ou Vrai/Faux avec réponse attendue connue
+    if ((exObj?.type === 'multiple_choice' || exObj?.type === 'true_false') && exObj.correctAnswer) {
+      const expected = normalizeAnswerComparisonText(exObj.correctAnswer);
+      const given = normalizeAnswerComparisonText(fullStudentText);
+      const isCorrect =
+        Boolean(expected) &&
+        (given === expected ||
+          given.includes(expected) ||
+          (given.length >= 2 && expected.includes(given)));
+      const score = isCorrect ? 8 : 1;
+      const matched = findRubricRowForScore(rubricRows, score, isEn);
+      scoresByCriterion[critKey].push(score);
+      answersGrading.push({
+        criterion: ans.criterion,
+        exerciseIndex: ans.exerciseIndex,
+        suggestedScore: score,
+        levelBand: matched.levelBand,
+        matchedDescriptor: matched.descriptor,
+        comment: isCorrect
+          ? isEn
+            ? `Level ${score}/8 (Band ${matched.levelBand}) — Exact answer ("${fullStudentText}") for "${cleanTitle}". Meets descriptor: "${matched.descriptor}".`
+            : `Niveau ${score}/8 (Bande ${matched.levelBand}) — Réponse exacte (« ${fullStudentText} ») pour « ${cleanTitle} ». Correspond au descripteur : « ${matched.descriptor} ».`
+          : isEn
+          ? `Level ${score}/8 (Band ${matched.levelBand}) — Incorrect choice ("${fullStudentText}"); expected "${stripHtmlTags(exObj.correctAnswer)}". Descriptor: "${matched.descriptor}".`
+          : `Niveau ${score}/8 (Bande ${matched.levelBand}) — Réponse incorrecte (« ${fullStudentText} ») ; la réponse attendue était « ${stripHtmlTags(exObj.correctAnswer)} ». Descripteur : « ${matched.descriptor} ».`,
+      });
+      return;
+    }
 
-    // Vérification de correspondance avec le corrigé type s'il existe
-    let keywordOverlapBoost = 0;
-    if (exObj?.answer) {
-      const expectedWords = stripHtmlTags(exObj.answer)
-        .toLowerCase()
-        .split(/[^a-zàâçéèêëîïôûùüÿñæœ0-9]+/i)
+    // Cas 2 : Exercice avec sous-questions disposant de corrigés individuels
+    if (exObj?.subQuestions && exObj.subQuestions.length > 0) {
+      const totalSubs = exObj.subQuestions.length;
+      let answeredSubs = 0;
+      let subScoreSum = 0;
+      let gradedSubs = 0;
+
+      exObj.subQuestions.forEach((sq, sIdx) => {
+        const resSub = resolveSubQuestionResponse(ans, sq, sIdx, totalSubs);
+        const subText = (resSub.response || '').trim();
+        if (!subText && !resSub.drawingDataUrl) {
+          gradedSubs++;
+          subScoreSum += 0;
+          return;
+        }
+        answeredSubs++;
+        gradedSubs++;
+
+        if ((sq.type === 'multiple_choice' || sq.type === 'true_false') && sq.correctAnswer) {
+          const exp = normalizeAnswerComparisonText(sq.correctAnswer);
+          const giv = normalizeAnswerComparisonText(subText);
+          const ok = Boolean(exp) && (giv === exp || giv.includes(exp) || (giv.length >= 2 && exp.includes(giv)));
+          subScoreSum += ok ? 8 : 1;
+        } else if (sq.answer || sq.correctAnswer) {
+          const expectedTokens = normalizeAnswerComparisonText(sq.correctAnswer || sq.answer)
+            .split(/\s+/)
+            .filter(w => w.length >= 3);
+          const givNorm = normalizeAnswerComparisonText(subText);
+          const matchedTokens = expectedTokens.filter(w => givNorm.includes(w));
+          const overlap = expectedTokens.length > 0 ? matchedTokens.length / expectedTokens.length : 0;
+          if (overlap >= 0.55) subScoreSum += 8;
+          else if (overlap >= 0.35) subScoreSum += 6;
+          else if (overlap >= 0.18) subScoreSum += 4;
+          else subScoreSum += subText.split(/\s+/).length >= 8 ? 3 : 2;
+        } else {
+          const wc = subText.split(/\s+/).filter(Boolean).length;
+          if (wc >= 18) subScoreSum += 7;
+          else if (wc >= 9) subScoreSum += 5;
+          else if (wc >= 3) subScoreSum += 3;
+          else subScoreSum += 2;
+        }
+      });
+
+      const suggestedScore = gradedSubs > 0 ? Math.max(0, Math.min(8, Math.round(subScoreSum / gradedSubs))) : 0;
+      const matched = findRubricRowForScore(rubricRows, suggestedScore, isEn);
+      scoresByCriterion[critKey].push(suggestedScore);
+
+      answersGrading.push({
+        criterion: ans.criterion,
+        exerciseIndex: ans.exerciseIndex,
+        suggestedScore,
+        levelBand: matched.levelBand,
+        matchedDescriptor: matched.descriptor,
+        comment: isEn
+          ? `Level ${suggestedScore}/8 (Band ${matched.levelBand}) — ${answeredSubs}/${totalSubs} sub-question(s) answered on "${cleanTitle}". Matched descriptor: "${matched.descriptor}".`
+          : `Niveau ${suggestedScore}/8 (Bande ${matched.levelBand}) — ${answeredSubs}/${totalSubs} sous-question(s) traitée(s) pour « ${cleanTitle} ». Descripteur correspondant : « ${matched.descriptor} ».`,
+      });
+      return;
+    }
+
+    // Cas 3 : Question ouverte / légendes / texte à trous — évaluation selon le corrigé et les descripteurs PEI (0-8)
+    const wordCount = fullStudentText.split(/\s+/).filter(Boolean).length;
+    const hasNumbersOrMath = /[0-9=+\-*/^√%()×÷≤≥≠]/.test(fullStudentText);
+    const hasReasoningConnectors =
+      /\b(car|parce que|donc|ainsi|or|puisque|on sait que|d'après|selon|permet|implique|conséquence|effet|en effet|conclusion|because|therefore|thus|since|however)\b/i.test(
+        fullStudentText
+      );
+
+    let keywordRatio = -1;
+    const referenceText = exObj?.correctAnswer || exObj?.answer || '';
+    if (referenceText) {
+      const expectedWords = normalizeAnswerComparisonText(referenceText)
+        .split(/\s+/)
         .filter(w => w.length >= 4);
       if (expectedWords.length > 0) {
-        const lowerStudent = fullStudentText.toLowerCase();
-        const matched = expectedWords.filter(w => lowerStudent.includes(w));
-        const ratio = matched.length / expectedWords.length;
-        if (ratio >= 0.45) keywordOverlapBoost = 2;
-        else if (ratio >= 0.2) keywordOverlapBoost = 1;
+        const lowerStudent = normalizeAnswerComparisonText(fullStudentText);
+        const matchedW = expectedWords.filter(w => lowerStudent.includes(w));
+        keywordRatio = matchedW.length / expectedWords.length;
       }
     }
 
-    let suggestedScore = 4;
-    if (wordCount >= 28 && (hasReasoningConnectors || hasNumbersOrMath)) {
-      suggestedScore = 7 + Math.min(1, keywordOverlapBoost);
-    } else if (wordCount >= 14 || (wordCount >= 6 && hasNumbersOrMath)) {
-      suggestedScore = Math.min(8, 5 + keywordOverlapBoost);
-    } else if (wordCount >= 5) {
-      suggestedScore = Math.min(6, 4 + keywordOverlapBoost);
+    let suggestedScore = 3;
+    if (keywordRatio >= 0) {
+      if (keywordRatio >= 0.55 && (wordCount >= 12 || hasNumbersOrMath)) suggestedScore = 8;
+      else if (keywordRatio >= 0.42) suggestedScore = 7;
+      else if (keywordRatio >= 0.28) suggestedScore = 6;
+      else if (keywordRatio >= 0.16) suggestedScore = 5;
+      else if (keywordRatio >= 0.08) suggestedScore = 3;
+      else suggestedScore = wordCount >= 10 ? 2 : 1;
     } else {
-      suggestedScore = 3;
+      if (wordCount >= 30 && (hasReasoningConnectors || hasNumbersOrMath)) suggestedScore = 7;
+      else if (wordCount >= 16 || (wordCount >= 8 && hasNumbersOrMath)) suggestedScore = 5;
+      else if (wordCount >= 6) suggestedScore = 4;
+      else suggestedScore = 2;
     }
 
-    scoresByCriterion[ans.criterion].push(suggestedScore);
+    const matched = findRubricRowForScore(rubricRows, suggestedScore, isEn);
+    scoresByCriterion[critKey].push(suggestedScore);
 
-    let comment = '';
-    if (suggestedScore >= 7) {
-      comment = `Très bonne maîtrise sur « ${cleanTitle} » (Niveau ${suggestedScore}/8). Le raisonnement est structuré, précis et répond aux attentes du Critère ${ans.criterion}.`;
-    } else if (suggestedScore >= 5) {
-      comment = `Réponse pertinente et satisfaisante pour « ${cleanTitle} » (Niveau ${suggestedScore}/8). Les éléments essentiels sont présents ; développez davantage la justification ou la terminologie disciplinaire pour viser le niveau 7-8.`;
-    } else {
-      comment = `Éléments de réponse partiels pour « ${cleanTitle} » (Niveau ${suggestedScore}/8). Votre proposition (« ${fullStudentText.slice(0, 80)}${fullStudentText.length > 80 ? '…' : ''} ») doit être approfondie et justifiée étape par étape.`;
-    }
+    const comment = isEn
+      ? `Level ${suggestedScore}/8 (Band ${matched.levelBand}) on "${cleanTitle}". Matched descriptor: "${matched.descriptor}" ${
+          suggestedScore >= 7
+            ? 'Clear, rigorous, and well-justified response.'
+            : suggestedScore >= 5
+            ? 'Relevant response; deepen precision and justification to reach level 7–8.'
+            : 'Partial or limited elements; review the key concepts and justify each step clearly.'
+        }`
+      : `Niveau ${suggestedScore}/8 (Bande ${matched.levelBand}) pour « ${cleanTitle} ». Descripteur correspondant : « ${matched.descriptor} » ${
+          suggestedScore >= 7
+            ? 'Raisonnement structuré, précis et conforme aux exigences du critère.'
+            : suggestedScore >= 5
+            ? "Les éléments essentiels sont présents ; approfondissez la justification et la terminologie pour atteindre le niveau 7–8."
+            : 'Éléments encore partiels ou insuffisants ; reprenez les notions clés et justifiez chaque étape de votre démarche.'
+        }`;
 
     answersGrading.push({
       criterion: ans.criterion,
       exerciseIndex: ans.exerciseIndex,
       suggestedScore,
+      levelBand: matched.levelBand,
+      matchedDescriptor: matched.descriptor,
       comment,
     });
   });
 
+  // Calcul indépendant de chaque critère sur 0–8 (JAMAIS divisé entre critères) + descripteur atteint
   const criteriaScores: Record<string, number> = {};
+  const criteriaDescriptors: Record<string, CriterionRubricAssessment> = {};
   (evaluation.assessments || []).forEach(a => {
     const critKey = normalizeCriterionCode(a.criterion) || a.criterion;
-    const arr = scoresByCriterion[a.criterion] || scoresByCriterion[critKey] || [];
-    if (arr.length > 0) {
-      const avg = arr.reduce((acc, v) => acc + v, 0) / arr.length;
-      criteriaScores[critKey] = Math.max(1, Math.min(a.maxPoints || 8, Math.round(avg)));
-    } else {
-      criteriaScores[critKey] = 1;
-    }
+    const rubricRows = rubricCache[critKey] || getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
+    const arr = scoresByCriterion[critKey] || [];
+    const finalCritScore = computeBestFitCriterionLevel(arr, a.maxPoints || 8);
+    criteriaScores[critKey] = finalCritScore;
+
+    const matchedCritRow = findRubricRowForScore(rubricRows, finalCritScore, isEn);
+    criteriaDescriptors[critKey] = {
+      levelBand: matchedCritRow.levelBand,
+      descriptor: matchedCritRow.descriptor,
+      justification: isEn
+        ? `Best-fit level ${finalCritScore}/8 (Band ${matchedCritRow.levelBand}) evaluated independently on Criterion ${critKey}.`
+        : `Niveau ${finalCritScore}/8 (Bande ${matchedCritRow.levelBand}) attribué par meilleur ajustement indépendant sur le Critère ${critKey}.`,
+    };
   });
 
   const critEntries = Object.entries(criteriaScores);
@@ -1447,39 +1724,82 @@ function generateSmartLocalIBGrading(
       : 0;
   const totalScore = Object.values(criteriaScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
   const criteriaSummaryLabel = critEntries
-    .map(([c, v]) => `Critère ${c} : ${v}/8`)
+    .map(([c, v]) => (isEn ? `Criterion ${c}: ${v}/8 (${scoreToRubricBand(v)})` : `Critère ${c} : ${v}/8 (Niveau ${scoreToRubricBand(v)})`))
     .join(' · ');
 
   const strengths: string[] = [];
   const areasForImprovement: string[] = [];
 
   if (answeredCount === totalQuestions && totalQuestions > 0) {
-    strengths.push("L'ensemble des tâches de l'évaluation a été traité avec sérieux.");
+    strengths.push(
+      isEn
+        ? 'All tasks in the assessment were attempted thoughtfully.'
+        : "L'ensemble des tâches de l'évaluation a été traité avec sérieux."
+    );
   } else if (answeredCount > 0) {
-    strengths.push(`Implication démontrée sur ${answeredCount} tâche(s) traitée(s).`);
-    areasForImprovement.push("Veiller à gérer le temps afin de répondre à la totalité des questions posées.");
+    strengths.push(
+      isEn
+        ? `Engagement demonstrated across ${answeredCount} completed task(s).`
+        : `Implication démontrée sur ${answeredCount} tâche(s) traitée(s).`
+    );
+    areasForImprovement.push(
+      isEn
+        ? 'Manage time carefully to answer every question in each criterion.'
+        : 'Veiller à répondre à la totalité des questions posées dans chaque critère.'
+    );
   }
 
   if (avgRatio >= 0.7) {
-    strengths.push("Bonne maîtrise des concepts clés et de la démarche attendue au PEI.");
-    areasForImprovement.push("Poursuivre la précision du vocabulaire technique et l'argumentation détaillée pour consolider l'excellence (niveau 7-8).");
+    strengths.push(
+      isEn
+        ? 'Strong command of the evaluated MYP achievement descriptors.'
+        : 'Très bonne maîtrise des descripteurs de réalisation PEI évalués.'
+    );
+    areasForImprovement.push(
+      isEn
+        ? 'Maintain precise disciplinary vocabulary and thorough justifications to consistently reach level 7–8.'
+        : "Poursuivre la précision du vocabulaire disciplinaire et l'argumentation détaillée pour consolider le niveau 7–8."
+    );
   } else if (avgRatio >= 0.45) {
-    strengths.push("Compréhension globale des notions fondamentales de l'unité.");
-    areasForImprovement.push("Structurer chaque réponse en explicitant toutes les étapes du raisonnement et en justifiant à l'aide des données de l'énoncé.");
+    strengths.push(
+      isEn
+        ? 'Core unit concepts are understood.'
+        : "Compréhension globale des notions fondamentales de l'unité."
+    );
+    areasForImprovement.push(
+      isEn
+        ? 'Align each answer closely with the rubric descriptors by justifying every step.'
+        : 'Aligner davantage chaque réponse sur les descripteurs de réalisation en explicitant toutes les étapes du raisonnement.'
+    );
   } else {
-    strengths.push("Participation à l'épreuve et prise de contact avec les objectifs du critère.");
-    areasForImprovement.push("Revoir les notions fondamentales de l'unité et s'entraîner à rédiger des réponses complètes et justifiées.");
+    strengths.push(
+      isEn
+        ? 'Initial engagement with the assessment criteria.'
+        : 'Prise de contact avec les objectifs évalués.'
+    );
+    areasForImprovement.push(
+      isEn
+        ? 'Review foundational concepts and use the criterion descriptors to structure complete answers.'
+        : "Revoir les notions fondamentales de l'unité et s'appuyer sur les descripteurs de réalisation pour rédiger des réponses complètes."
+    );
   }
 
-  const overallFeedback =
-    avgRatio >= 0.7
-      ? `Très bon travail d'ensemble de ${submission.studentName} (${criteriaSummaryLabel}). Les compétences évaluées dans « ${stripHtmlTags(evaluation.title)} » sont bien acquises et les réponses témoignent d'une réflexion solide conforme aux exigences du PEI.`
+  const cleanEvalTitle = stripHtmlTags(evaluation.title);
+  const overallFeedback = isEn
+    ? avgRatio >= 0.7
+      ? `Strong work by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". Each criterion was evaluated independently on /8 against its official MYP achievement descriptors.`
       : avgRatio >= 0.45
-      ? `Ensemble encourageant de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${stripHtmlTags(evaluation.title)} ». Les bases sont comprises ; un effort supplémentaire dans la justification détaillée et la rigueur du vocabulaire permettra d'atteindre les niveaux supérieurs.`
-      : `Travail encore fragile pour ${submission.studentName} (${criteriaSummaryLabel}) sur « ${stripHtmlTags(evaluation.title)} ». Il est important de reprendre les exercices travaillés en classe et de détailler systématiquement vos démarches pour progresser.`;
+      ? `Encouraging work by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". Foundations are understood; developing deeper justifications aligned with each criterion's descriptors will unlock higher levels.`
+      : `Developing work by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". Revisiting the core lessons and addressing every question thoroughly will support clear progress.`
+    : avgRatio >= 0.7
+    ? `Très bon travail d'ensemble de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Chaque critère a été évalué indépendamment sur 8 selon ses descripteurs de réalisation officiels du PEI.`
+    : avgRatio >= 0.45
+    ? `Ensemble encourageant de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Les bases sont comprises ; un effort supplémentaire dans la justification détaillée conformément aux descripteurs de réalisation permettra d'atteindre les niveaux supérieurs.`
+    : `Travail encore fragile pour ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Il est important de reprendre les notions clés de l'unité et de répondre de manière complète et justifiée à chaque question pour progresser.`;
 
   return {
     criteriaScores,
+    criteriaDescriptors,
     totalScore,
     overallFeedback,
     strengths,
@@ -1511,20 +1831,31 @@ function answerHasDrawing(ans: StudentAnswer): boolean {
 }
 
 /**
- * Aligne de manière résiliente les commentaires renvoyés par l'IA sur les questions exactes de la copie
- * (tolère "Critère A" vs "A", index 0-based vs 1-based, ou oubli d'une question par le modèle).
+ * Aligne de manière résiliente les notes (0–8), descripteurs de niveau et commentaires renvoyés par l'IA
+ * sur les questions exactes de la copie (tolère "Critère A" vs "A", index 0-based vs 1-based, et préserve strictement le Niveau 0).
  */
 function alignAnswersGradingToSubmission(
+  evaluation: OnlineEvaluation,
   submissionAnswers: StudentAnswer[],
-  rawAnswersGrading: Array<{ criterion?: string; exerciseIndex?: number | string; suggestedScore?: number; comment?: string }>,
+  rawAnswersGrading: Array<{
+    criterion?: string;
+    exerciseIndex?: number | string;
+    suggestedScore?: number | string;
+    levelBand?: string;
+    matchedDescriptor?: string;
+    comment?: string;
+  }>,
   fallbackAnswersGrading: AIGradingResult['answersGrading']
 ): AIGradingResult['answersGrading'] {
+  const isEn = isEnglishEvaluationSubject(evaluation.subject);
   const rawList = Array.isArray(rawAnswersGrading) ? rawAnswersGrading : [];
   const usedRawIndices = new Set<number>();
 
   return submissionAnswers.map((ans, idx) => {
     const targetCrit = normalizeCriterionCode(ans.criterion);
     const targetExIdx = Number(ans.exerciseIndex);
+    const critObj = (evaluation.assessments || []).find(a => normalizeCriterionCode(a.criterion) === targetCrit);
+    const rubricRows = getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
 
     // 1. Correspondance exacte (critère + exerciseIndex 0-based)
     let matchedIdx = rawList.findIndex(
@@ -1532,7 +1863,7 @@ function alignAnswersGradingToSubmission(
         !usedRawIndices.has(i) &&
         normalizeCriterionCode(g?.criterion) === targetCrit &&
         Number(g?.exerciseIndex) === targetExIdx &&
-        Boolean(String(g?.comment || '').trim())
+        (Boolean(String(g?.comment || '').trim()) || g?.suggestedScore !== undefined)
     );
 
     // 2. Correspondance 1-based si le modèle a numéroté à partir de 1
@@ -1542,7 +1873,7 @@ function alignAnswersGradingToSubmission(
           !usedRawIndices.has(i) &&
           normalizeCriterionCode(g?.criterion) === targetCrit &&
           Number(g?.exerciseIndex) === targetExIdx + 1 &&
-          Boolean(String(g?.comment || '').trim())
+          (Boolean(String(g?.comment || '').trim()) || g?.suggestedScore !== undefined)
       );
     }
 
@@ -1550,7 +1881,7 @@ function alignAnswersGradingToSubmission(
     if (matchedIdx === -1 && rawList[idx] && !usedRawIndices.has(idx)) {
       const candidate = rawList[idx];
       const candCrit = normalizeCriterionCode(candidate?.criterion);
-      if ((!candCrit || candCrit === targetCrit) && Boolean(String(candidate?.comment || '').trim())) {
+      if ((!candCrit || candCrit === targetCrit) && (Boolean(String(candidate?.comment || '').trim()) || candidate?.suggestedScore !== undefined)) {
         matchedIdx = idx;
       }
     }
@@ -1563,21 +1894,42 @@ function alignAnswersGradingToSubmission(
     if (matchedIdx !== -1) {
       usedRawIndices.add(matchedIdx);
       const matched = rawList[matchedIdx];
+      const parsedScore = matched.suggestedScore !== undefined && matched.suggestedScore !== null && matched.suggestedScore !== ''
+        ? Number(matched.suggestedScore)
+        : NaN;
+      const finalScore = !Number.isNaN(parsedScore)
+        ? Math.max(0, Math.min(critObj?.maxPoints || 8, Math.round(parsedScore)))
+        : (fallback?.suggestedScore ?? 0);
+
+      // Toujours aligner levelBand et matchedDescriptor sur la grille officielle du critère pour ce niveau
+      const rubricMatch = findRubricRowForScore(rubricRows, finalScore, isEn);
+      const finalDescriptor =
+        String(matched.matchedDescriptor || '').trim() || rubricMatch.descriptor;
+
       return {
         criterion: ans.criterion,
         exerciseIndex: ans.exerciseIndex,
-        suggestedScore: Number(matched.suggestedScore) || fallback?.suggestedScore || 4,
-        comment: String(matched.comment || '').trim(),
+        suggestedScore: finalScore,
+        levelBand: rubricMatch.levelBand,
+        matchedDescriptor: finalDescriptor,
+        comment:
+          String(matched.comment || '').trim() ||
+          fallback?.comment ||
+          `Niveau ${finalScore}/8 (${rubricMatch.levelBand}) — ${rubricMatch.descriptor}`,
       };
     }
 
+    const fbScore = fallback?.suggestedScore ?? 0;
+    const fbRubric = findRubricRowForScore(rubricRows, fbScore, isEn);
     return {
       criterion: ans.criterion,
       exerciseIndex: ans.exerciseIndex,
-      suggestedScore: fallback?.suggestedScore || 4,
+      suggestedScore: fbScore,
+      levelBand: fallback?.levelBand || fbRubric.levelBand,
+      matchedDescriptor: fallback?.matchedDescriptor || fbRubric.descriptor,
       comment:
         fallback?.comment ||
-        `Travail analysé pour cette question (Critère ${ans.criterion}). Veillez à bien justifier votre démarche selon les attentes du PEI.`,
+        `Niveau ${fbScore}/8 (${fbRubric.levelBand}) — ${fbRubric.descriptor}`,
     };
   });
 }
@@ -1598,51 +1950,47 @@ function buildScoreAwareFallbackComments(
 
   (submission.answers || []).forEach((ans, idx) => {
     const key = `${ans.criterion}_${ans.exerciseIndex}`;
-    const critScore = Number(currentCriteriaScores[ans.criterion]);
+    const critKey = normalizeCriterionCode(ans.criterion) || ans.criterion;
+    const critObj = (evaluation.assessments || []).find(a => normalizeCriterionCode(a.criterion) === critKey);
+    const rubricRows = getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
+    const qScore =
+      ans.score !== undefined && !Number.isNaN(Number(ans.score))
+        ? Number(ans.score)
+        : currentCriteriaScores[ans.criterion] ?? currentCriteriaScores[critKey];
+
     const localItem =
       localBase.answersGrading.find(
-        g => normalizeCriterionCode(g.criterion) === normalizeCriterionCode(ans.criterion) && g.exerciseIndex === ans.exerciseIndex
+        g => normalizeCriterionCode(g.criterion) === critKey && g.exerciseIndex === ans.exerciseIndex
       ) || localBase.answersGrading[idx];
 
-    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
     const exObj = critObj?.exercises?.[ans.exerciseIndex];
-    const cleanTitle = stripHtmlTags(ans.exerciseTitle || exObj?.title || (isEn ? `Question ${idx + 1}` : `Question ${idx + 1}`));
+    const cleanTitle = stripHtmlTags(ans.exerciseTitle || exObj?.title || `Question ${idx + 1}`);
     const fullText = extractFullStudentResponseText(ans);
     const hasDraw = answerHasDrawing(ans);
 
-    if (!Number.isNaN(critScore) && critScore > 0) {
+    if (qScore !== undefined && !Number.isNaN(Number(qScore)) && Number(qScore) >= 0) {
+      const nScore = Math.max(0, Math.min(8, Math.round(Number(qScore))));
+      const matched = findRubricRowForScore(rubricRows, nScore, isEn);
       if (!fullText && !hasDraw) {
         questionComments[key] = isEn
-          ? `No answer provided for "${cleanTitle}". Make sure to address all parts of Criterion ${ans.criterion} using course concepts.`
-          : `Aucune réponse rédigée pour « ${cleanTitle} ». Pensez à traiter chaque consigne du Critère ${ans.criterion} en mobilisant les notions vues en classe.`;
-      } else if (critScore >= 7) {
-        questionComments[key] = isEn
-          ? `Excellent work on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Clear, accurate reasoning and strong command of the subject terminology.`
-          : `Très bonne maîtrise sur « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). La réponse est structurée, précise et répond pleinement aux exigences du PEI.`;
-      } else if (critScore >= 5) {
-        questionComments[key] = isEn
-          ? `Solid and relevant response for "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Key elements are present; deepen your justification to reach level 7–8.`
-          : `Réponse pertinente et satisfaisante pour « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). L'essentiel est maîtrisé ; approfondissez la justification et la précision du vocabulaire pour atteindre le niveau 7-8.`;
-      } else if (critScore >= 3) {
-        questionComments[key] = isEn
-          ? `Partial understanding shown on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Review the core concepts and explain each step of your reasoning more clearly.`
-          : `Réponse partielle pour « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). Des éléments intéressants apparaissent, mais la démarche doit être complétée et justifiée étape par étape.`;
+          ? `Level 0/8 (Band 0) — No answer provided for "${cleanTitle}". Descriptor: "${matched.descriptor}"`
+          : `Niveau 0/8 (Bande 0) — Aucune réponse rédigée pour « ${cleanTitle} ». Descripteur : « ${matched.descriptor} »`;
       } else {
         questionComments[key] = isEn
-          ? `Limited response on "${cleanTitle}" (Criterion ${ans.criterion} — Level ${critScore}/8). Revisit the lesson fundamentals and practice structuring complete justified answers.`
-          : `Maîtrise encore fragile sur « ${cleanTitle} » (Critère ${ans.criterion} — Niveau ${critScore}/8). Reprenez les notions de base de l'unité et entraînez-vous à justifier chaque réponse.`;
+          ? `Level ${nScore}/8 (Band ${matched.levelBand}) on "${cleanTitle}". Matched descriptor: "${matched.descriptor}"`
+          : `Niveau ${nScore}/8 (Bande ${matched.levelBand}) pour « ${cleanTitle} ». Descripteur de réalisation correspondant : « ${matched.descriptor} »`;
       }
     } else {
       questionComments[key] = localItem?.comment || '';
     }
   });
 
-  // Calcul du bilan global par critère séparément (jamais de somme cumulée des critères)
+  // Calcul du bilan global par critère séparément (jamais de somme cumulée ni de division)
   const effectiveScores: Record<string, number> = { ...localBase.criteriaScores };
   Object.entries(currentCriteriaScores || {}).forEach(([k, v]) => {
     const n = Number(v);
     const cleanKey = normalizeCriterionCode(k) || k;
-    if (!Number.isNaN(n) && n > 0) effectiveScores[cleanKey] = n;
+    if (!Number.isNaN(n) && n >= 0) effectiveScores[cleanKey] = n;
   });
 
   const effectiveEntries = Object.entries(effectiveScores);
@@ -1651,13 +1999,13 @@ function buildScoreAwareFallbackComments(
       ? effectiveEntries.reduce((acc, [, v]) => acc + (Number(v) || 0) / 8, 0) / effectiveEntries.length
       : 0;
   const criteriaSummaryLabel = effectiveEntries
-    .map(([c, v]) => (isEn ? `Criterion ${c}: ${v}/8` : `Critère ${c} : ${v}/8`))
+    .map(([c, v]) => (isEn ? `Criterion ${c}: ${v}/8 (${scoreToRubricBand(v)})` : `Critère ${c} : ${v}/8 (Niveau ${scoreToRubricBand(v)})`))
     .join(' · ');
   const cleanEvalTitle = stripHtmlTags(evaluation.title);
 
   const strengths = isEn
     ? ratio >= 0.7
-      ? ['Strong grasp of key MYP concepts and clear argumentation.', 'Consistent rigor across the evaluated criteria.']
+      ? ['Strong grasp of key MYP concepts and clear argumentation.', 'Consistent alignment with the top achievement descriptors.']
       : ratio >= 0.45
       ? ['Good understanding of core concepts.', 'Encouraging engagement with the assessment tasks.']
       : ['Attempted the assessment tasks and engaged with the subject.', 'Initial familiarity with key vocabulary.']
@@ -1700,10 +2048,8 @@ export interface GeneratedCommentsResult {
 
 /**
  * Génère par IA (Gemini côté serveur) les commentaires pédagogiques détaillés lors de la correction :
- * - soit pour toute la copie (toutes les questions + appréciation générale),
- * - soit pour une question précise (`targetQuestionKey`),
- * - soit uniquement pour l'appréciation générale (`onlyOverall`).
- * Respecte strictement les notes déjà saisies par l'enseignant sans jamais les modifier.
+ * - s'appuie explicitement sur la table `Niveau | Descripteur de réalisation` de chaque critère ;
+ * - respecte strictement les notes déjà saisies par l'enseignant sans jamais les modifier.
  */
 export async function generateGradingCommentsWithAI(
   evaluation: OnlineEvaluation,
@@ -1719,34 +2065,44 @@ export async function generateGradingCommentsWithAI(
   const langLabel = isEn ? 'anglais' : 'français';
   const fallback = buildScoreAwareFallbackComments(evaluation, submission, currentCriteriaScores);
 
-  const criteriaSummary = (evaluation.assessments || []).map(a => ({
-    criterion: a.criterion,
-    name: stripHtmlTags(a.criterionName),
-    maxPoints: a.maxPoints || 8,
-    teacherSelectedLevel: currentCriteriaScores[a.criterion] ?? null,
-    rubric: (a.rubricRows || []).map(r => ({
-      level: stripHtmlTags(r.level),
-      descriptor: stripHtmlTags(r.descriptor),
-    })),
-  }));
+  const criteriaSummary = (evaluation.assessments || []).map(a => {
+    const critKey = normalizeCriterionCode(a.criterion) || a.criterion;
+    const rubric = getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
+    const teacherLevel = currentCriteriaScores[a.criterion] ?? currentCriteriaScores[critKey] ?? null;
+    return {
+      criterion: critKey,
+      name: stripHtmlTags(a.criterionName),
+      maxPoints: a.maxPoints || 8,
+      strands: (a.strands || []).map(s => stripHtmlTags(s)),
+      teacherSelectedLevel: teacherLevel,
+      matchedCriterionDescriptor:
+        teacherLevel !== null ? findRubricRowForScore(rubric, teacherLevel, isEn) : null,
+      rubric,
+    };
+  });
 
   const allStudentResponses = (submission.answers || []).map((ans, idx) => {
-    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const critKey = normalizeCriterionCode(ans.criterion) || ans.criterion;
+    const critObj = (evaluation.assessments || []).find(a => normalizeCriterionCode(a.criterion) === critKey);
     const exObj = critObj?.exercises?.[ans.exerciseIndex];
     const key = `${ans.criterion}_${ans.exerciseIndex}`;
     const fullText = extractFullStudentResponseText(ans);
     const hasDraw = answerHasDrawing(ans);
+    const rubric = getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
     return {
       key,
       questionIndex: idx + 1,
-      criterion: ans.criterion,
+      criterion: critKey,
       exerciseIndex: ans.exerciseIndex,
       exerciseTitle: stripHtmlTags(ans.exerciseTitle || exObj?.title || `Exercice ${idx + 1}`),
-      strandReference: stripHtmlTags(ans.criterionReference || ''),
-      questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 500),
-      expectedAnswer: exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 260) : undefined),
+      strandReference: stripHtmlTags(ans.criterionReference || exObj?.criterionReference || ''),
+      questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 900),
+      expectedAnswer: exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 500) : undefined),
       studentText: fullText || (hasDraw ? '(Figure / schéma géométrique ou artistique fourni par l’élève)' : '(Aucune réponse fournie)'),
       hasDrawing: hasDraw,
+      questionLevel: ans.score !== undefined ? ans.score : null,
+      questionMatchedDescriptor:
+        ans.score !== undefined ? findRubricRowForScore(rubric, ans.score, isEn) : null,
       existingComment: options?.existingComments?.[key] || ans.teacherComment || '',
     };
   });
@@ -1761,29 +2117,30 @@ export async function generateGradingCommentsWithAI(
 
     const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI / MYP) de l'IB.
 Rédige un commentaire pédagogique précis, concret et constructif en ${langLabel} pour UNE question précise d'une copie d'élève.
-- Analyse la réponse réelle de l'élève par rapport à l'énoncé et au corrigé attendu.
-- Pointe ce qui est réussi, explique clairement l'erreur éventuelle ou ce qui manque, et donne un conseil concret d'amélioration.
-- Reste cohérent avec le niveau de critère sélectionné par l'enseignant s'il est fourni.
-- Concis mais complet (2 à 4 phrases). Réponds UNIQUEMENT en JSON valide : { "comment": "..." }.`;
+- Appuie-toi explicitement sur le tableau « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8) du critère concerné.
+- Analyse la réponse réelle de l'élève par rapport à l'énoncé, au corrigé attendu et au descripteur de niveau correspondant.
+- Explique ce qui est réussi, identifie clairement l'erreur ou l'élément manquant, et indique comment progresser vers le niveau supérieur du descripteur.
+- Ne jamais additionner ni diviser les notes entre plusieurs critères.
+- Concis mais précis (2 à 4 phrases). Réponds UNIQUEMENT en JSON valide : { "comment": "..." }.`;
 
     const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
 ÉLÈVE : ${submission.studentName}
-CRITÈRE CONCERNÉ : ${JSON.stringify(targetCrit || { criterion: targetItem.criterion })}
+CRITÈRE ET GRILLE NIVEAU / DESCRIPTEUR DE RÉALISATION : ${JSON.stringify(targetCrit || { criterion: targetItem.criterion })}
 QUESTION ET RÉPONSE DE L'ÉLÈVE :
 ${JSON.stringify(targetItem)}
 
-Retourne UNIQUEMENT le JSON : { "comment": "<Commentaire détaillé en ${langLabel}>" }`;
+Retourne UNIQUEMENT le JSON : { "comment": "<Commentaire détaillé relié au Descripteur de réalisation en ${langLabel}>" }`;
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 18000);
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: prompt,
           systemInstruction,
-          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
         }),
         signal: controller.signal,
       });
@@ -1814,37 +2171,39 @@ Retourne UNIQUEMENT le JSON : { "comment": "<Commentaire détaillé en ${langLab
   // ── Mode 2 : Uniquement l'appréciation générale ──
   if (options?.onlyOverall) {
     const systemInstruction = `Tu es un examinateur expert et bienveillant du PEI (IB).
-Rédige en ${langLabel} l'appréciation générale de fin de copie d'un élève, en t'appuyant sur ses réponses, les commentaires par question et les niveaux de critères attribués par l'enseignant.
+Rédige en ${langLabel} l'appréciation générale de fin de copie d'un élève, en t'appuyant sur ses réponses, les niveaux séparés (/8) de chaque critère et leur « Descripteur de réalisation » officiel.
+INTERDICTION ABSOLUE d'additionner ou de diviser les notes entre plusieurs critères : cite toujours chaque critère séparément sur 8 (ex: Critère A : 6/8, Critère B : 7/8).
 Réponds UNIQUEMENT en JSON valide avec les champs "overallFeedback", "strengths" (tableau de 2 points forts) et "areasForImprovement" (tableau de 2 axes de progrès).`;
 
     const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
 ÉLÈVE : ${submission.studentName}
-NIVEAUX ATTRIBUÉS PAR L'ENSEIGNANT : ${JSON.stringify(criteriaSummary)}
+CRITÈRES, NIVEAUX ET DESCRIPTEURS DE RÉALISATION : ${JSON.stringify(criteriaSummary)}
 SYNTHÈSE DES RÉPONSES ET COMMENTAIRES :
 ${JSON.stringify(allStudentResponses.map(r => ({
   title: r.exerciseTitle,
   criterion: r.criterion,
-  studentText: r.studentText.slice(0, 220),
-  comment: r.existingComment.slice(0, 220),
+  questionLevel: r.questionLevel,
+  studentText: r.studentText.slice(0, 260),
+  comment: r.existingComment.slice(0, 260),
 })))}
 
 Retourne UNIQUEMENT le JSON :
 {
-  "overallFeedback": "<Appréciation générale complète, bienveillante et personnalisée en ${langLabel}>",
+  "overallFeedback": "<Appréciation générale complète, bienveillante et personnalisée en ${langLabel} (sans jamais additionner les critères)>",
   "strengths": ["<Point fort 1>", "<Point fort 2>"],
   "areasForImprovement": ["<Axe de progrès 1>", "<Axe de progrès 2>"]
 }`;
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 18000);
+      const timeoutId = setTimeout(() => controller.abort(), 22000);
       const res = await fetch('/api/generate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           contents: prompt,
           systemInstruction,
-          generationConfig: { temperature: 0.3, responseMimeType: 'application/json' },
+          generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
         }),
         signal: controller.signal,
       });
@@ -1877,14 +2236,15 @@ Retourne UNIQUEMENT le JSON :
   const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI / MYP) du Baccalauréat International.
 Ta mission est de générer les COMMENTAIRES PÉDAGOGIQUES complets pour la correction de la copie d'un élève en ${langLabel}.
 RÈGLES IMPÉRATIVES :
-1. Rédige un commentaire individuel, précis et personnalisé pour CHAQUE question dans "answersGrading" (analyse la réponse réelle de l'élève, valorise ce qui est exact, explique l'erreur ou l'élément manquant, donne un conseil concret).
-2. Respecte la cohérence avec les notes par critère déjà attribuées par l'enseignant (si renseignées).
-3. Rédige une appréciation générale ("overallFeedback") chaleureuse et structurée, accompagnée de "strengths" et "areasForImprovement".
-4. Réponds UNIQUEMENT en JSON valide strict.`;
+1. Rédige un commentaire individuel, précis et personnalisé pour CHAQUE question dans "answersGrading" en t'appuyant sur le tableau « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8) du critère correspondant.
+2. Analyse la réponse réelle de l'élève par rapport à l'énoncé et au corrigé attendu : valorise les éléments justes, explique clairement les erreurs ou manques, et cite le niveau/descripteur de réalisation correspondant.
+3. Ne JAMAIS additionner ni diviser les notes entre plusieurs critères : chaque critère est évalué séparément sur 8.
+4. Rédige une appréciation générale ("overallFeedback") chaleureuse et structurée par critère, accompagnée de "strengths" et "areasForImprovement".
+5. Réponds UNIQUEMENT en JSON valide strict.`;
 
   const prompt = `ÉVALUATION : ${stripHtmlTags(evaluation.title)} (${evaluation.subject} — ${evaluation.grade})
-ÉLÈVE : ${submission.studentName} (Matricule : ${submission.studentNumber})
-CRITÈRES ET NIVEAUX DE L'ENSEIGNANT :
+ÉLÈVE : ${submission.studentName}
+CRITÈRES, NIVEAUX ET GRILLES NIVEAU / DESCRIPTEUR DE RÉALISATION :
 ${JSON.stringify(criteriaSummary)}
 
 RÉPONSES DE L'ÉLÈVE :
@@ -1892,7 +2252,7 @@ ${JSON.stringify(allStudentResponses)}
 
 Réponds en JSON STRICT :
 {
-  "overallFeedback": "<Appréciation générale complète et bienveillante en ${langLabel}>",
+  "overallFeedback": "<Appréciation générale complète et bienveillante en ${langLabel} présentant chaque critère séparément sur 8>",
   "strengths": ["<Point fort 1>", "<Point fort 2>"],
   "areasForImprovement": ["<Axe de progrès 1>", "<Axe de progrès 2>"],
   "answersGrading": [
@@ -1901,7 +2261,7 @@ Réponds en JSON STRICT :
         (r, i) => `{
       "criterion": "${r.criterion}",
       "exerciseIndex": ${r.exerciseIndex},
-      "comment": "<Commentaire précis et personnalisé en ${langLabel} pour la question ${i + 1} (${r.exerciseTitle})>"
+      "comment": "<Commentaire précis et personnalisé en ${langLabel} relié au Descripteur de réalisation pour la question ${i + 1} (${r.exerciseTitle})>"
     }`
       )
       .join(',\n    ')}
@@ -1910,14 +2270,14 @@ Réponds en JSON STRICT :
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 24000);
+    const timeoutId = setTimeout(() => controller.abort(), 28000);
     const res = await fetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: prompt,
         systemInstruction,
-        generationConfig: { temperature: 0.25, responseMimeType: 'application/json' },
+        generationConfig: { temperature: 0.2, responseMimeType: 'application/json' },
       }),
       signal: controller.signal,
     });
@@ -1931,14 +2291,25 @@ Réponds en JSON STRICT :
       if (fb !== -1 && lb > fb) text = text.slice(fb, lb + 1);
       const parsed = JSON.parse(text);
 
-      const fallbackGrading = (submission.answers || []).map(ans => ({
-        criterion: ans.criterion,
-        exerciseIndex: ans.exerciseIndex,
-        suggestedScore: Number(currentCriteriaScores[ans.criterion]) || 4,
-        comment: fallback.questionComments[`${ans.criterion}_${ans.exerciseIndex}`] || '',
-      }));
+      const fallbackGrading = (submission.answers || []).map((ans, idx) => {
+        const critObj = (evaluation.assessments || []).find(
+          a => normalizeCriterionCode(a.criterion) === normalizeCriterionCode(ans.criterion)
+        );
+        const rubric = getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
+        const s = ans.score !== undefined ? Number(ans.score) : Number(currentCriteriaScores[ans.criterion] ?? 0);
+        const rm = findRubricRowForScore(rubric, s, isEn);
+        return {
+          criterion: ans.criterion,
+          exerciseIndex: ans.exerciseIndex,
+          suggestedScore: s,
+          levelBand: rm.levelBand,
+          matchedDescriptor: rm.descriptor,
+          comment: fallback.questionComments[`${ans.criterion}_${ans.exerciseIndex}`] || `Question ${idx + 1}`,
+        };
+      });
 
       const aligned = alignAnswersGradingToSubmission(
+        evaluation,
         submission.answers || [],
         Array.isArray(parsed?.answersGrading) ? parsed.answersGrading : [],
         fallbackGrading
@@ -1974,62 +2345,112 @@ export async function generateAIGradingWithGemini(
   const langLabel = isEn ? 'anglais' : 'français';
   const localFallback = generateSmartLocalIBGrading(evaluation, submission);
 
-  const criteriaData = (evaluation.assessments || []).map(a => ({
-    criterion: a.criterion,
-    name: stripHtmlTags(a.criterionName),
-    maxPoints: a.maxPoints || 8,
-    strands: (a.strands || []).map(s => stripHtmlTags(s)),
-    rubric: (a.rubricRows || []).map(r => ({
-      level: stripHtmlTags(r.level),
-      descriptor: stripHtmlTags(r.descriptor),
-    })),
-  }));
+  const criteriaData = (evaluation.assessments || []).map(a => {
+    const critKey = normalizeCriterionCode(a.criterion) || a.criterion;
+    return {
+      criterion: critKey,
+      name: stripHtmlTags(a.criterionName),
+      maxPoints: a.maxPoints || 8,
+      strands: (a.strands || []).map(s => stripHtmlTags(s)),
+      rubricTable_Niveau_DescripteurDeRealisation: getEffectiveRubricRowsForCriterion(
+        a,
+        evaluation.subject,
+        evaluation.grade
+      ),
+    };
+  });
 
   const studentResponses = (submission.answers || []).map((ans, idx) => {
-    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const critKey = normalizeCriterionCode(ans.criterion) || ans.criterion;
+    const critObj = (evaluation.assessments || []).find(a => normalizeCriterionCode(a.criterion) === critKey);
     const exObj = critObj?.exercises?.[ans.exerciseIndex];
     const fullText = extractFullStudentResponseText(ans);
     const hasDraw = answerHasDrawing(ans);
+
+    // Détail des sous-questions (énoncé + aspect + corrigé + réponse exacte de l'élève)
+    const subQuestionsDetail =
+      exObj?.subQuestions && exObj.subQuestions.length > 0
+        ? exObj.subQuestions.map((sq, sIdx) => {
+            const resSub = resolveSubQuestionResponse(ans, sq, sIdx, exObj.subQuestions?.length || 1);
+            return {
+              label: sq.label || `${sIdx + 1})`,
+              strand: sq.strandIndex ? `${sq.strandIndex}. ${stripHtmlTags(sq.strandText || '')}`.trim() : undefined,
+              type: sq.type || 'open',
+              question: stripHtmlTags(sq.content || '').slice(0, 450),
+              expectedAnswer: sq.correctAnswer || (sq.answer ? stripHtmlTags(sq.answer).slice(0, 300) : undefined),
+              studentAnswer:
+                resSub.response ||
+                (resSub.drawingDataUrl ? '(Figure / schéma dessiné par l’élève)' : '(Aucune réponse)'),
+            };
+          })
+        : undefined;
+
     return {
       questionIndex: idx + 1,
-      criterion: ans.criterion,
+      criterion: critKey,
       exerciseIndex: ans.exerciseIndex,
       exerciseTitle: stripHtmlTags(ans.exerciseTitle || exObj?.title || `Exercice ${idx + 1}`),
-      strandReference: stripHtmlTags(ans.criterionReference || ''),
-      questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 600),
-      expectedAnswer: exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 300) : undefined),
-      studentText: fullText || (hasDraw ? '(Figure / schéma géométrique ou artistique fourni par l’élève)' : '(Aucune réponse fournie)'),
+      questionType: ans.questionType || exObj?.type || 'open',
+      difficulty: exObj?.difficulty || undefined,
+      strandIndex: ans.strandIndex || exObj?.strandIndex || undefined,
+      strandText: stripHtmlTags(ans.strandText || exObj?.strandText || ''),
+      strandReference: stripHtmlTags(ans.criterionReference || exObj?.criterionReference || ''),
+      questionText: stripHtmlTags(ans.questionContent || exObj?.content || '').slice(0, 1200),
+      expectedAnswer:
+        exObj?.correctAnswer || (exObj?.answer ? stripHtmlTags(exObj.answer).slice(0, 800) : undefined),
+      subQuestions: subQuestionsDetail,
+      studentText:
+        fullText.slice(0, 2000) ||
+        (hasDraw ? '(Figure / schéma géométrique ou artistique fourni par l’élève)' : '(Aucune réponse fournie)'),
       hasDrawing: hasDraw,
     };
   });
 
-  const systemInstruction = `Tu es un examinateur expert et bienveillant du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International (IB).
-Ta mission est d'évaluer la copie d'un élève pour une évaluation critériée PEI et de rédiger tous les commentaires en ${langLabel}.
+  const systemInstruction = `Tu es un examinateur officiel expert et rigoureux du Programme d'Éducation Intermédiaire (PEI / MYP) du Baccalauréat International (IB).
+Ta mission est de corriger avec une PRÉCISION ABSOLUE la copie d'un élève en ${langLabel}, en appliquant strictement les grilles officielles « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8) de l'IB.
 
-RÈGLES D'ÉVALUATION IB PEI IMPÉRATIVES :
-1. NOTATION SÉPARÉE PAR CRITÈRE (JAMAIS DE SOMME) :
-   - Chaque critère présent dans l'évaluation (A, B, C, D) DOIT être évalué SÉPARÉMENT et INDÉPENDAMMENT sur l'échelle officielle discrète de 1 à 8 (niveaux 1-2, 3-4, 5-6, 7-8) en analysant uniquement les exercices de ce critère.
-   - INTERDICTION ABSOLUE D'ADDITIONNER LES CRITÈRES : ne donne JAMAIS une note cumulée / somme (ex: ne jamais écrire 13/16, 18/24 ou 25/32) dans "overallFeedback" ni dans aucun commentaire. Cite toujours chaque critère séparément sur 8 (ex: Critère A : 6/8, Critère B : 7/8).
-2. EXIGENCE MAJEURE - COMMENTAIRE POUR CHAQUE QUESTION SÉPARÉMENT :
-   - Tu DOIS impérativement rédiger un commentaire précis, constructif et pédagogique en ${langLabel} pour CHAQUE question individuelle (champ "comment" dans "answersGrading").
-   - Ne donne JAMAIS de commentaire générique ou vide. Analyse la réponse exacte de l'élève, pointe les réussites, explique les erreurs de raisonnement ou de calcul, et formule le conseil direct d'amélioration selon le descripteur du critère.
-3. EXIGENCE MAJEURE - APPRÉCIATION GÉNÉRALE EN FIN DE CORRECTION :
-   - Rédige une appréciation générale complète, chaleureuse et motivante en ${langLabel} (champ "overallFeedback") qui fait le bilan par critère (sans additionner les notes), met en avant l'engagement de l'élève, et synthétise les points forts ("strengths") et les axes de progrès ("areasForImprovement").
-4. Sois équitable, rigoureux selon les rubriques PEI et valorisant pour l'élève.
+RÈGLES FONDAMENTALES ET NON NÉGOCIABLES :
 
-IMPORTANT : Tu DOIS répondre UNIQUEMENT en format JSON valide, sans aucun texte autour, selon le schéma demandé.`;
+1. NE JAMAIS DIVISER UNE NOTE ENTRE PLUSIEURS CRITÈRES (NI FAIRE DE SOMME) :
+   - S'il y a 2, 3 ou 4 critères dans l'évaluation (ex: Critères A, B et C), NE DIVISE JAMAIS une note (comme /8 ou /20) entre ces critères (ex: INTERDIT de répartir 8 points en 3 + 3 + 2 ou de réduire le barème d'un critère).
+   - CHAQUE critère présent dans l'évaluation (A, B, C, D) est évalué de manière 100 % INDÉPENDANTE sur la TOTALITÉ de l'échelle officielle de **0 à 8** selon sa PROPRE table « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8).
+   - Par exemple, un élève qui maîtrise excellemment les 3 critères peut obtenir Critère A = 8/8, Critère B = 7/8, Critère C = 8/8 ; un élève qui n'a pas traité le Critère B mais a très bien réussi le Critère A obtient Critère A = 7/8 et Critère B = 0/8.
+   - INTERDICTION ABSOLUE d'afficher ou mentionner une somme cumulée (jamais 13/16, 18/24 ou 25/32). Cite toujours chaque critère séparément sur /8.
 
-  const prompt = `Voici l'évaluation critériée PEI et les réponses de l'élève à corriger :
+2. CORRECTION PRÉCISE QUESTION PAR QUESTION SELON LE DESCRIPTEUR DE NIVEAU QUI LUI CONVIENT :
+   - Pour CHAQUE question/exercice individuellement (chaque entrée de "answersGrading") :
+     a) Vérifie avec rigueur le contenu exact de la réponse de l'élève (justesse des calculs, exactitude du choix QCM / Vrai-Faux, complétude des sous-questions, précision des légendes, qualité du raisonnement et du vocabulaire disciplinaire).
+     b) Confronte directement la réponse de l'élève aux lignes du tableau « Niveau | Descripteur de réalisation » du critère concerné (0, 1–2, 3–4, 5–6, 7–8).
+     c) Choisis le niveau exact de **0 à 8** ("suggestedScore") qui correspond au descripteur réellement atteint par l'élève sur CETTE question :
+        - **0** : aucune réponse, hors-sujet total, ou ne satisfait aucun descripteur.
+        - **1 ou 2** : correspond au descripteur de la bande 1–2 (1 = tout juste ébauché / très lacunaire ; 2 = atteint le haut de la bande 1–2).
+        - **3 ou 4** : correspond au descripteur de la bande 3–4 (3 = début de la bande ; 4 = maîtrise complète de la bande 3–4).
+        - **5 ou 6** : correspond au descripteur de la bande 5–6 (5 = satisfaisant ; 6 = solide, proche du niveau supérieur).
+        - **7 ou 8** : correspond au descripteur de la bande 7–8 (7 = très rigoureux avec nuance mineure ; 8 = maîtrise complète et irréprochable de tous les attendus).
+     d) Indique la bande exacte ("levelBand" : "0", "1–2", "3–4", "5–6", "7–8").
+     e) Recopie ou cite fidèlement dans "matchedDescriptor" le **Descripteur de réalisation** de la table du critère qui convient à cette réponse.
+     f) Rédige un "comment" précis, constructif et personnalisé qui justifie ce niveau en citant les éléments réels (réussis, incomplets ou erronés) de la réponse de l'élève par rapport au descripteur et aux sous-aspects (i, ii, iii, iv).
+
+3. NIVEAU FINAL DE CHAQUE CRITÈRE PAR MEILLEUR AJUSTEMENT (BEST-FIT IB) :
+   - Pour chaque critère présent dans "criteriaData", examine l'ensemble des questions de CE critère uniquement et attribue le niveau final entier de **0 à 8** dans "criteriaScores" selon le principe officiel du « meilleur ajustement » (best-fit) de la grille « Niveau | Descripteur de réalisation » de ce critère.
+   - Renseigne "criteriaDescriptors" pour CHAQUE critère avec la bande ("levelBand"), le "descriptor" exact de la table atteint par l'élève, et une courte "justification" de ce niveau.
+
+4. APPRÉCIATION GÉNÉRALE :
+   - Rédige "overallFeedback" en ${langLabel} en présentant le bilan de chaque critère séparément sur 8 (sans jamais faire de somme ni de division), accompagné de "strengths" (2 points forts concrets) et "areasForImprovement" (2 axes d'amélioration concrets).
+
+IMPORTANT : Réponds UNIQUEMENT en JSON valide strict, sans aucun texte ni balise autour.`;
+
+  const prompt = `Voici l'évaluation critériée PEI, les tables officielles « Niveau | Descripteur de réalisation » de chaque critère, et la copie complète de l'élève à corriger :
 
 TITRE : ${stripHtmlTags(evaluation.title)}
 MATIÈRE : ${evaluation.subject}
 NIVEAU : ${evaluation.grade}
 ÉNONCÉ DE RECHERCHE : ${stripHtmlTags(evaluation.statementOfInquiry || 'Non spécifié')}
 
-CRITÈRES ET RUBRIQUES OFFICIELLES DU PEI :
+CRITÈRES ET TABLES OFFICIELLES « NIVEAU | DESCRIPTEUR DE RÉALISATION » (CHAQUE CRITÈRE EST NOTÉ SÉPARÉMENT DE 0 À 8 — NE JAMAIS DIVISER) :
 ${JSON.stringify(criteriaData)}
 
-COPIE DE L'ÉLÈVE (${submission.studentName} - Matricule : ${submission.studentNumber}) :
+COPIE COMPLÈTE DE L'ÉLÈVE (${submission.studentName}) :
 ${JSON.stringify(studentResponses)}
 
 Réponds en JSON STRICT avec la structure exacte suivante :
@@ -2037,28 +2458,45 @@ Réponds en JSON STRICT avec la structure exacte suivante :
   "criteriaScores": {
     ${criteriaData.map(c => `"${c.criterion}": 6`).join(', ')}
   },
-  "overallFeedback": "<Bilan général et appréciation générale complète, détaillée et bienveillante en ${langLabel} à la fin de la copie>",
+  "criteriaDescriptors": {
+    ${criteriaData
+      .map(
+        c => `"${c.criterion}": {
+      "levelBand": "5–6",
+      "descriptor": "<Descripteur de réalisation exact de la table du Critère ${c.criterion} correspondant au niveau attribué>",
+      "justification": "<Justification concise en 1 phrase expliquant pourquoi la copie pour le Critère ${c.criterion} correspond à ce descripteur>"
+    }`
+      )
+      .join(',\n    ')}
+  },
+  "overallFeedback": "<Bilan général complet et bienveillant en ${langLabel} citant chaque critère séparément sur /8 sans jamais les additionner>",
   "strengths": [
     "<Point fort 1 constaté dans la copie>",
     "<Point fort 2 constaté dans la copie>"
   ],
   "areasForImprovement": [
-    "<Axe de progrès 1 pour la prochaine évaluation>",
-    "<Axe de progrès 2 pour la prochaine évaluation>"
+    "<Axe de progrès 1 relié aux descripteurs PEI>",
+    "<Axe de progrès 2 relié aux descripteurs PEI>"
   ],
   "answersGrading": [
-    ${studentResponses.map((r, i) => `{
+    ${studentResponses
+      .map(
+        (r, i) => `{
       "criterion": "${r.criterion}",
       "exerciseIndex": ${r.exerciseIndex},
       "suggestedScore": 6,
-      "comment": "<Commentaire spécifique, personnalisé et détaillé en ${langLabel} pour cette question ${i + 1} (${r.exerciseTitle}) analysant la réponse de l'élève>"
-    }`).join(',\n    ')}
+      "levelBand": "5–6",
+      "matchedDescriptor": "<Descripteur de réalisation exact de la grille du Critère ${r.criterion} convenant à cette question>",
+      "comment": "<Commentaire précis et détaillé en ${langLabel} pour la question ${i + 1} (${r.exerciseTitle}) justifiant ce niveau selon la réponse réelle de l'élève et le descripteur>"
+    }`
+      )
+      .join(',\n    ')}
   ]
 }`;
 
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 24000);
+    const timeoutId = setTimeout(() => controller.abort(), 35000);
 
     const res = await fetch('/api/generate', {
       method: 'POST',
@@ -2067,7 +2505,7 @@ Réponds en JSON STRICT avec la structure exacte suivante :
         contents: prompt,
         systemInstruction,
         generationConfig: {
-          temperature: 0.2,
+          temperature: 0.15,
           responseMimeType: 'application/json',
         },
       }),
@@ -2088,31 +2526,60 @@ Réponds en JSON STRICT avec la structure exacte suivante :
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       text = text.slice(firstBrace, lastBrace + 1);
     }
-    const parsed = JSON.parse(text) as AIGradingResult;
+    const parsed = JSON.parse(text) as Partial<AIGradingResult>;
 
-    // Normaliser les clés de criteriaScores (ex: "Critère A" -> "A") et compléter tout critère manquant séparément (/8)
-    const normalizedScores: Record<string, number> = {};
-    const rawScores = parsed.criteriaScores || {};
-    (evaluation.assessments || []).forEach(a => {
-      const targetCrit = normalizeCriterionCode(a.criterion) || a.criterion;
-      const matchingKey = Object.keys(rawScores).find(k => normalizeCriterionCode(k) === targetCrit);
-      const rawVal = matchingKey !== undefined ? Number(rawScores[matchingKey]) : NaN;
-      const fallbackVal = localFallback.criteriaScores[targetCrit] ?? localFallback.criteriaScores[a.criterion] ?? 4;
-      normalizedScores[targetCrit] =
-        !Number.isNaN(rawVal) && rawVal >= 1 ? Math.min(a.maxPoints || 8, Math.round(rawVal)) : fallbackVal;
-    });
-
-    const total = Object.values(normalizedScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
-
-    // Garantir un commentaire aligné et non-vide pour CHAQUE question individuelle
+    // 1. Aligner d'abord les corrections question par question (0–8 + levelBand + matchedDescriptor + comment)
     const alignedAnswersGrading = alignAnswersGradingToSubmission(
+      evaluation,
       submission.answers || [],
       Array.isArray(parsed.answersGrading) ? parsed.answersGrading : [],
       localFallback.answersGrading
     );
 
+    // 2. Normaliser les scores par critère (0–8 indépendamment, JAMAIS divisés) + associer leur Descripteur de réalisation officiel
+    const normalizedScores: Record<string, number> = {};
+    const normalizedDescriptors: Record<string, CriterionRubricAssessment> = {};
+    const rawScores = parsed.criteriaScores || {};
+    const rawDescs = parsed.criteriaDescriptors || {};
+
+    (evaluation.assessments || []).forEach(a => {
+      const targetCrit = normalizeCriterionCode(a.criterion) || a.criterion;
+      const rubricRows = getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
+      const matchingKey = Object.keys(rawScores).find(k => normalizeCriterionCode(k) === targetCrit);
+      const rawVal = matchingKey !== undefined ? Number(rawScores[matchingKey]) : NaN;
+
+      // Calcul best-fit des questions de ce critère en secours si l'IA a omis un critère
+      const critQuestionScores = alignedAnswersGrading
+        .filter(g => normalizeCriterionCode(g.criterion) === targetCrit)
+        .map(g => g.suggestedScore);
+      const computedFromQuestions =
+        critQuestionScores.length > 0
+          ? computeBestFitCriterionLevel(critQuestionScores, a.maxPoints || 8)
+          : (localFallback.criteriaScores[targetCrit] ?? 0);
+
+      const finalScore =
+        !Number.isNaN(rawVal) && rawVal >= 0
+          ? Math.max(0, Math.min(a.maxPoints || 8, Math.round(rawVal)))
+          : computedFromQuestions;
+
+      normalizedScores[targetCrit] = finalScore;
+
+      const rubricRow = findRubricRowForScore(rubricRows, finalScore, isEn);
+      const rawDescKey = Object.keys(rawDescs).find(k => normalizeCriterionCode(k) === targetCrit);
+      const rawDescObj = rawDescKey ? rawDescs[rawDescKey] : undefined;
+
+      normalizedDescriptors[targetCrit] = {
+        levelBand: rubricRow.levelBand,
+        descriptor: String(rawDescObj?.descriptor || '').trim() || rubricRow.descriptor,
+        justification: String(rawDescObj?.justification || '').trim() || undefined,
+      };
+    });
+
+    const total = Object.values(normalizedScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
+
     return {
       criteriaScores: normalizedScores,
+      criteriaDescriptors: normalizedDescriptors,
       totalScore: total,
       overallFeedback: String(parsed.overallFeedback || '').trim() || localFallback.overallFeedback,
       strengths: Array.isArray(parsed.strengths) && parsed.strengths.length > 0 ? parsed.strengths.filter(Boolean) : localFallback.strengths,

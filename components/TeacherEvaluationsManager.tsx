@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Award, CheckCircle, Copy, Eye, FileText, Filter, Loader2, LogOut, Plus, Printer, RefreshCw, Search, Sparkles, Trash2, User, X, ExternalLink, AlertTriangle, AlertCircle, ShieldCheck, ChevronRight, Check, Edit3, Download, Image as ImageIcon, Key, Lock, Unlock, Users, Sliders, Calculator, Layers, BookOpen, Calendar, Clock } from 'lucide-react';
-import { OnlineEvaluation, StudentSubmission, StudentAnswer, UnitPlan, AssessmentData, AssessmentExercise, AssessmentSubQuestion, IndividualAccessCode } from '../types';
+import { OnlineEvaluation, StudentSubmission, StudentAnswer, UnitPlan, AssessmentData, AssessmentExercise, AssessmentSubQuestion, IndividualAccessCode, CriterionRubricAssessment } from '../types';
 import {
   getEvaluations,
   createOrUpdateEvaluation,
@@ -17,6 +17,11 @@ import {
   isDesignSubject,
   formatDesignDossierTitle,
   getEvaluationDisplayTypeLabel,
+  getEffectiveRubricRowsForCriterion,
+  findRubricRowForScore,
+  scoreToRubricBand,
+  parseRubricBandRange,
+  computeBestFitCriterionLevel,
 } from '../services/onlineEvaluationService';
 import {
   generateCleanStudentCodesForEvaluation,
@@ -187,6 +192,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
   // Correction state
   const [editedCriteriaScores, setEditedCriteriaScores] = useState<Record<string, number>>({});
+  const [editedQuestionScores, setEditedQuestionScores] = useState<Record<string, number>>({}); // key: `${criterion}_${exerciseIndex}` (0-8)
+  const [expandedRubricCriteria, setExpandedRubricCriteria] = useState<Record<string, boolean>>({});
   const [editedOverallFeedback, setEditedOverallFeedback] = useState('');
   const [editedComments, setEditedComments] = useState<Record<string, string>>({}); // key: `${criterion}_${exerciseIndex}`
   const [isAiGrading, setIsAiGrading] = useState(false);
@@ -470,7 +477,9 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
             studentResponse: fullResp || matchedAns?.studentResponse || '',
             drawingDataUrl: matchedAns?.drawingDataUrl,
             subAnswers: matchedAns?.subAnswers,
-            score: matchedAns?.score ?? enrichedSub.criteriaScores?.[crit.criterion],
+            score: matchedAns?.score !== undefined ? matchedAns.score : enrichedSub.criteriaScores?.[crit.criterion],
+            levelBand: matchedAns?.levelBand,
+            matchedDescriptor: matchedAns?.matchedDescriptor,
             teacherComment: matchedAns?.teacherComment,
             aiFeedback: matchedAns?.aiFeedback,
           });
@@ -487,10 +496,17 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     setEditedCriteriaScores(enrichedSub.criteriaScores || {});
     setEditedOverallFeedback(enrichedSub.overallFeedback || '');
     const comments: Record<string, string> = {};
+    const qScores: Record<string, number> = {};
     (enrichedSub.answers || []).forEach(a => {
-      comments[`${a.criterion}_${a.exerciseIndex}`] = a.teacherComment || a.aiFeedback || '';
+      const key = `${a.criterion}_${a.exerciseIndex}`;
+      comments[key] = a.teacherComment || a.aiFeedback || '';
+      if (a.score !== undefined && a.score !== null && !Number.isNaN(Number(a.score))) {
+        qScores[key] = Math.max(0, Math.min(8, Math.round(Number(a.score))));
+      }
     });
     setEditedComments(comments);
+    setEditedQuestionScores(qScores);
+    setExpandedRubricCriteria({});
     setSaveGradeSuccess(false);
   };
 
@@ -1664,7 +1680,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     try {
       const aiResult = await generateAIGradingWithGemini(selectedEvaluation, activeSubmission);
 
-      // Appliquer les notes proposées par l'IA
+      // Appliquer les notes indépendantes par critère (0–8 chacun, jamais divisées)
       setEditedCriteriaScores(aiResult.criteriaScores);
 
       // Appliquer l'appréciation globale et les conseils
@@ -1677,24 +1693,45 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       }
       setEditedOverallFeedback(feedbackText);
 
-      // Appliquer les commentaires par question (garantis pour chaque question)
+      // Appliquer les niveaux individuels (0–8), descripteurs de réalisation et commentaires par question
       const newComments: Record<string, string> = {};
+      const newQuestionScores: Record<string, number> = {};
+      const gradingByKey = new Map<string, typeof aiResult.answersGrading[number]>();
       aiResult.answersGrading.forEach(g => {
+        const key = `${g.criterion}_${g.exerciseIndex}`;
+        gradingByKey.set(key, g);
         if (g.comment && g.comment.trim()) {
-          newComments[`${g.criterion}_${g.exerciseIndex}`] = g.comment.trim();
+          newComments[key] = g.comment.trim();
+        }
+        if (g.suggestedScore !== undefined && !Number.isNaN(Number(g.suggestedScore))) {
+          newQuestionScores[key] = Math.max(0, Math.min(8, Math.round(Number(g.suggestedScore))));
         }
       });
       setEditedComments(newComments);
+      setEditedQuestionScores(newQuestionScores);
 
-      // Enregistrement automatique immédiat de la copie corrigée
+      const isEnEval = isEnglishSubject(selectedEvaluation.subject);
+
+      // Enregistrement automatique immédiat de la copie corrigée avec le niveau + descripteur propre à chaque question
       const updatedAnswers = activeSubmission.answers.map(ans => {
-        const comment = newComments[`${ans.criterion}_${ans.exerciseIndex}`] || ans.teacherComment || '';
-        const critScore = aiResult.criteriaScores[ans.criterion];
+        const key = `${ans.criterion}_${ans.exerciseIndex}`;
+        const matchedGrading = gradingByKey.get(key);
+        const comment = newComments[key] || ans.teacherComment || '';
+        const qScore =
+          matchedGrading?.suggestedScore !== undefined
+            ? matchedGrading.suggestedScore
+            : aiResult.criteriaScores[ans.criterion] ?? ans.score ?? 0;
+        const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
+        const rubricRows = getEffectiveRubricRowsForCriterion(critObj, selectedEvaluation.subject, selectedEvaluation.grade);
+        const rubricMatch = findRubricRowForScore(rubricRows, qScore, isEnEval);
         return {
           ...ans,
           teacherComment: comment,
           aiFeedback: comment || ans.aiFeedback,
-          score: critScore !== undefined ? critScore : ans.score,
+          score: qScore,
+          aiSuggestedScore: matchedGrading?.suggestedScore ?? qScore,
+          levelBand: matchedGrading?.levelBand || rubricMatch.levelBand,
+          matchedDescriptor: matchedGrading?.matchedDescriptor || rubricMatch.descriptor,
         };
       });
 
@@ -1702,6 +1739,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
       const graded = await gradeSubmission(activeSubmission.id, {
         criteriaScores: aiResult.criteriaScores,
+        criteriaDescriptors: aiResult.criteriaDescriptors,
         totalScore: total,
         overallFeedback: feedbackText,
         answers: updatedAnswers,
@@ -1766,9 +1804,16 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     if (!selectedEvaluation || !activeSubmission) return;
     setGeneratingCommentKey(commentKey);
     try {
+      const submissionWithEditedScores: StudentSubmission = {
+        ...activeSubmission,
+        answers: (activeSubmission.answers || []).map(a => {
+          const k = `${a.criterion}_${a.exerciseIndex}`;
+          return editedQuestionScores[k] !== undefined ? { ...a, score: editedQuestionScores[k] } : a;
+        }),
+      };
       const result = await generateGradingCommentsWithAI(
         selectedEvaluation,
-        activeSubmission,
+        submissionWithEditedScores,
         editedCriteriaScores,
         { targetQuestionKey: commentKey, existingComments: editedComments }
       );
@@ -1862,22 +1907,60 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
         }
       }
 
-      // Mettre à jour les réponses avec commentaires
+      // Mettre à jour les réponses avec leur niveau individuel (0–8), descripteur de réalisation et commentaire
+      const isEnEval = isEnglishSubject(selectedEvaluation?.subject || '');
       const updatedAnswers = activeSubmission.answers.map(ans => {
-        const comment = finalCommentsMap[`${ans.criterion}_${ans.exerciseIndex}`] || '';
-        const critScore = editedCriteriaScores[ans.criterion];
+        const key = `${ans.criterion}_${ans.exerciseIndex}`;
+        const comment = finalCommentsMap[key] || '';
+        const qScore =
+          editedQuestionScores[key] !== undefined
+            ? editedQuestionScores[key]
+            : ans.score !== undefined
+            ? ans.score
+            : editedCriteriaScores[ans.criterion];
+        const critObj = (selectedEvaluation?.assessments || []).find(a => a.criterion === ans.criterion);
+        const rubricRows = getEffectiveRubricRowsForCriterion(
+          critObj,
+          selectedEvaluation?.subject,
+          selectedEvaluation?.grade
+        );
+        const rubricMatch =
+          qScore !== undefined && !Number.isNaN(Number(qScore))
+            ? findRubricRowForScore(rubricRows, Number(qScore), isEnEval)
+            : undefined;
         return {
           ...ans,
           teacherComment: comment,
-          score: critScore !== undefined ? critScore : ans.score,
+          score: qScore,
+          levelBand: rubricMatch?.levelBand || ans.levelBand,
+          matchedDescriptor: rubricMatch?.descriptor || ans.matchedDescriptor,
         };
       });
 
-      // Calculer le total
+      // Construire les descripteurs de réalisation par critère selon les niveaux choisis (0–8 séparément)
+      const criteriaDescriptors: Record<string, CriterionRubricAssessment> = {};
+      (selectedEvaluation?.assessments || []).forEach(crit => {
+        const sc = editedCriteriaScores[crit.criterion];
+        if (sc !== undefined && !Number.isNaN(Number(sc))) {
+          const rubricRows = getEffectiveRubricRowsForCriterion(
+            crit,
+            selectedEvaluation?.subject,
+            selectedEvaluation?.grade
+          );
+          const matchedRow = findRubricRowForScore(rubricRows, Number(sc), isEnEval);
+          criteriaDescriptors[crit.criterion] = {
+            levelBand: matchedRow.levelBand,
+            descriptor: matchedRow.descriptor,
+          };
+        }
+      });
+
+      // Calculer le total interne (jamais affiché comme somme cumulée)
       const total = Object.values(editedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
 
       const graded = await gradeSubmission(activeSubmission.id, {
         criteriaScores: editedCriteriaScores,
+        criteriaDescriptors,
         totalScore: total,
         overallFeedback: finalOverallFeedback,
         answers: updatedAnswers,
@@ -3411,58 +3494,189 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
               {/* Corps de correction scrollable */}
               <div className="flex-1 overflow-y-auto p-6 space-y-6">
 
-                {/* Grille de saisie des notes par critère */}
-                <div className="bg-purple-50/60 border border-purple-200 rounded-2xl p-5">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <h4 className="text-xs font-black uppercase text-purple-900 tracking-wide">
-                      🎯 Niveaux de réalisation séparés par critère (Échelle discrète 1-8 PEI — sans somme)
-                    </h4>
+                {/* Grille de saisie des notes par critère — Niveau & Descripteur de réalisation (0-8 séparément, jamais divisé) */}
+                <div className="bg-purple-50/60 border border-purple-200 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-black uppercase text-purple-900 tracking-wide">
+                        🎯 Niveaux de réalisation séparés par critère (Grille officielle 0–8 PEI — jamais divisée entre critères)
+                      </h4>
+                      <p className="text-[11px] text-purple-800/80 mt-0.5">
+                        Chaque critère est évalué indépendamment de 0 à 8 selon sa table « Niveau | Descripteur de réalisation ».
+                      </p>
+                    </div>
                     <div className="flex flex-wrap items-center gap-1.5">
                       {(selectedEvaluation.assessments || []).map(a => {
                         const cColors = CRITERION_COLORS[a.criterion] || CRITERION_COLORS.A;
                         const sc = editedCriteriaScores[a.criterion];
+                        const hasScore = sc !== undefined && !Number.isNaN(Number(sc));
                         return (
                           <span
                             key={a.criterion}
-                            className={`text-[11px] font-black px-2 py-0.5 rounded-md border ${cColors.bg} ${cColors.border} ${cColors.text}`}
+                            className={`text-[11px] font-black px-2.5 py-1 rounded-md border ${cColors.bg} ${cColors.border} ${cColors.text}`}
                           >
-                            Critère {a.criterion} : {sc !== undefined && sc > 0 ? `${sc}/${a.maxPoints || 8}` : '—'}
+                            Critère {a.criterion} : {hasScore ? `${sc}/${a.maxPoints || 8} (${scoreToRubricBand(sc)})` : '—'}
                           </span>
                         );
                       })}
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3.5">
                     {selectedEvaluation.assessments.map(crit => {
                       const colors = CRITERION_COLORS[crit.criterion] || CRITERION_COLORS.A;
-                      const currentScore = editedCriteriaScores[crit.criterion] ?? '';
+                      const rawScore = editedCriteriaScores[crit.criterion];
+                      const hasScore = rawScore !== undefined && !Number.isNaN(Number(rawScore));
+                      const isEnEval = isEnglishSubject(selectedEvaluation.subject);
+                      const rubricRows = getEffectiveRubricRowsForCriterion(
+                        crit,
+                        selectedEvaluation.subject,
+                        selectedEvaluation.grade
+                      );
+                      const matchedRow = hasScore ? findRubricRowForScore(rubricRows, Number(rawScore), isEnEval) : null;
+                      const isRubricExpanded = Boolean(expandedRubricCriteria[crit.criterion]);
+
+                      // Scores individuels des questions de CE critère uniquement
+                      const critQuestionEntries = (activeSubmission.answers || [])
+                        .filter(a => a.criterion === crit.criterion)
+                        .map((a, qIdx) => {
+                          const k = `${a.criterion}_${a.exerciseIndex}`;
+                          const qs = editedQuestionScores[k];
+                          return { label: `Q${qIdx + 1}`, score: qs };
+                        })
+                        .filter(item => item.score !== undefined && !Number.isNaN(Number(item.score)));
 
                       return (
-                        <div key={crit.criterion} className="bg-white p-3 rounded-xl border border-purple-100 shadow-xs">
-                          <div className="flex items-center gap-1.5 mb-1.5">
-                            <span className={`w-5 h-5 rounded ${colors.badge} text-white font-bold text-[10px] flex items-center justify-center`}>
-                              {crit.criterion}
-                            </span>
-                            <span className="text-xs font-bold text-slate-800 truncate">{crit.criterionName}</span>
-                          </div>
+                        <div key={crit.criterion} className="bg-white p-3.5 rounded-xl border border-purple-200 shadow-2xs space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span className={`w-6 h-6 rounded-md ${colors.badge} text-white font-black text-xs flex items-center justify-center flex-shrink-0`}>
+                                {crit.criterion}
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-extrabold text-slate-900 truncate">
+                                  Critère {crit.criterion} — {crit.criterionName}
+                                </div>
+                                {critQuestionEntries.length > 0 && (
+                                  <div className="text-[10px] text-slate-500 flex items-center gap-1.5 flex-wrap">
+                                    <span>Questions : {critQuestionEntries.map(q => `${q.label}=${q.score}/8`).join(' · ')}</span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const bestFit = computeBestFitCriterionLevel(
+                                          critQuestionEntries.map(q => Number(q.score)),
+                                          crit.maxPoints || 8
+                                        );
+                                        setEditedCriteriaScores(prev => ({ ...prev, [crit.criterion]: bestFit }));
+                                      }}
+                                      className="text-purple-700 hover:text-purple-900 font-bold underline"
+                                      title="Appliquer le meilleur ajustement (0-8) calculé uniquement sur les questions de ce critère"
+                                    >
+                                      Meilleur ajustement
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </div>
 
-                          <div className="flex items-center gap-2">
                             <select
-                              value={currentScore}
+                              value={hasScore ? String(rawScore) : ''}
                               onChange={e => {
-                                const val = parseInt(e.target.value);
-                                setEditedCriteriaScores(prev => ({ ...prev, [crit.criterion]: val }));
+                                const valStr = e.target.value;
+                                if (valStr === '') {
+                                  setEditedCriteriaScores(prev => {
+                                    const next = { ...prev };
+                                    delete next[crit.criterion];
+                                    return next;
+                                  });
+                                } else {
+                                  setEditedCriteriaScores(prev => ({ ...prev, [crit.criterion]: parseInt(valStr, 10) }));
+                                }
                               }}
-                              className="w-full p-2 bg-slate-50 border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-purple-400 outline-none"
+                              className="p-1.5 px-2.5 bg-slate-50 border border-slate-300 rounded-lg text-xs font-black text-slate-800 focus:ring-2 focus:ring-purple-400 outline-none"
                             >
-                              <option value="">Sélectionner (1-8)</option>
-                              {[1, 2, 3, 4, 5, 6, 7, 8].map(lvl => (
+                              <option value="">Niveau (0–8)</option>
+                              {[0, 1, 2, 3, 4, 5, 6, 7, 8].map(lvl => (
                                 <option key={lvl} value={lvl}>
-                                  Niveau {lvl} / 8
+                                  Niveau {lvl} / 8 ({scoreToRubricBand(lvl)})
                                 </option>
                               ))}
                             </select>
+                          </div>
+
+                          {/* Descripteur de réalisation atteint pour le niveau sélectionné */}
+                          {matchedRow && (
+                            <div className={`p-2.5 rounded-lg border text-[11px] leading-relaxed ${colors.bg} ${colors.border}`}>
+                              <div className={`font-black text-[10px] uppercase tracking-wide mb-0.5 ${colors.text}`}>
+                                ✓ Niveau {rawScore}/8 (Bande {matchedRow.levelBand}) — Descripteur de réalisation :
+                              </div>
+                              <p className="text-slate-800">{matchedRow.descriptor}</p>
+                            </div>
+                          )}
+
+                          {/* Bouton d'affichage de la grille complète Niveau | Descripteur de réalisation */}
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedRubricCriteria(prev => ({ ...prev, [crit.criterion]: !prev[crit.criterion] }))
+                              }
+                              className="text-[11px] font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1"
+                            >
+                              <span>{isRubricExpanded ? '▾ Masquer' : '▸ Afficher'} la grille Niveau / Descripteur de réalisation ({rubricRows.length} niveaux)</span>
+                            </button>
+
+                            {isRubricExpanded && (
+                              <div className="mt-2 overflow-hidden rounded-lg border border-slate-200">
+                                <table className="w-full text-[11px] border-collapse">
+                                  <thead>
+                                    <tr className="bg-slate-100 text-slate-700">
+                                      <th className="border-b border-r border-slate-200 px-2 py-1 text-center w-20 font-black">Niveau</th>
+                                      <th className="border-b border-slate-200 px-2 py-1 text-left font-black">Descripteur de réalisation</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {rubricRows.map((row, rIdx) => {
+                                      const [bMin, bMax] = parseRubricBandRange(row.level);
+                                      const isSelectedBand = hasScore && Number(rawScore) >= bMin && Number(rawScore) <= bMax;
+                                      const bandNums = bMin === bMax ? [bMin] : [bMin, bMax];
+                                      return (
+                                        <tr
+                                          key={rIdx}
+                                          className={isSelectedBand ? 'bg-emerald-50/90 font-semibold' : 'bg-white hover:bg-slate-50'}
+                                        >
+                                          <td className="border-t border-r border-slate-200 px-1.5 py-1.5 text-center align-top">
+                                            <div className="font-black text-slate-800">{row.level}</div>
+                                            <div className="flex items-center justify-center gap-1 mt-1">
+                                              {bandNums.map(n => (
+                                                <button
+                                                  key={n}
+                                                  type="button"
+                                                  onClick={() =>
+                                                    setEditedCriteriaScores(prev => ({ ...prev, [crit.criterion]: n }))
+                                                  }
+                                                  className={`w-5 h-5 rounded text-[10px] font-black transition ${
+                                                    hasScore && Number(rawScore) === n
+                                                      ? 'bg-purple-700 text-white shadow-xs'
+                                                      : 'bg-slate-100 hover:bg-purple-100 text-slate-700 border border-slate-300'
+                                                  }`}
+                                                  title={`Attribuer le niveau ${n}/8 au Critère ${crit.criterion}`}
+                                                >
+                                                  {n}
+                                                </button>
+                                              ))}
+                                            </div>
+                                          </td>
+                                          <td className="border-t border-slate-200 px-2 py-1.5 text-slate-700 leading-snug">
+                                            {row.descriptor}
+                                          </td>
+                                        </tr>
+                                      );
+                                    })}
+                                  </tbody>
+                                </table>
+                              </div>
+                            )}
                           </div>
                         </div>
                       );
@@ -3489,6 +3703,17 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
                     const exObj = critObj?.exercises?.[ans.exerciseIndex];
                     const fullResponseText = resolveMainExerciseResponseText(ans, exObj);
+                    const isEnEval = isEnglishSubject(selectedEvaluation.subject);
+                    const rubricRows = getEffectiveRubricRowsForCriterion(
+                      critObj,
+                      selectedEvaluation.subject,
+                      selectedEvaluation.grade
+                    );
+                    const qScoreVal = editedQuestionScores[commentKey];
+                    const hasQScore = qScoreVal !== undefined && !Number.isNaN(Number(qScoreVal));
+                    const qMatchedRubric = hasQScore
+                      ? findRubricRowForScore(rubricRows, Number(qScoreVal), isEnEval)
+                      : null;
                     const hasNonEmptySubAnswers = Boolean(
                       ans.subAnswers &&
                       Object.keys(ans.subAnswers).length > 0 &&
@@ -3501,7 +3726,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     return (
                       <div key={idx} className="bg-slate-50 border border-slate-200 rounded-2xl p-5 space-y-3.5 shadow-2xs">
                         <div className="flex items-center justify-between border-b border-slate-200 pb-2 flex-wrap gap-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className={`w-6 h-6 rounded-md ${colors.badge} text-white text-xs font-black flex items-center justify-center`}>
                               {ans.criterion}
                             </span>
@@ -3512,12 +3737,49 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                               <span className="text-xs text-slate-500 italic">({ans.criterionReference})</span>
                             )}
                           </div>
-                          {ans.strandIndex && (
-                            <span className="text-[11px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded border border-red-200">
-                              ● Sous-aspect ({ans.strandIndex}) {ans.strandText ? `: ${ans.strandText}` : ''}
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {ans.strandIndex && (
+                              <span className="text-[11px] font-bold text-red-600 bg-red-50 px-2 py-0.5 rounded border border-red-200">
+                                ● Sous-aspect ({ans.strandIndex}) {ans.strandText ? `: ${ans.strandText}` : ''}
+                              </span>
+                            )}
+                            {/* Sélecteur de Niveau individuel de CETTE question (0–8 selon le Descripteur de réalisation) */}
+                            <select
+                              value={hasQScore ? String(qScoreVal) : ''}
+                              onChange={e => {
+                                const v = e.target.value;
+                                if (v === '') {
+                                  setEditedQuestionScores(prev => {
+                                    const next = { ...prev };
+                                    delete next[commentKey];
+                                    return next;
+                                  });
+                                } else {
+                                  setEditedQuestionScores(prev => ({ ...prev, [commentKey]: parseInt(v, 10) }));
+                                }
+                              }}
+                              className={`px-2 py-1 rounded-lg border text-[11px] font-black outline-none ${colors.bg} ${colors.border} ${colors.text}`}
+                              title="Niveau atteint sur cette question selon la grille Niveau / Descripteur de réalisation du critère"
+                            >
+                              <option value="">Niveau question (0–8)</option>
+                              {[0, 1, 2, 3, 4, 5, 6, 7, 8].map(lvl => (
+                                <option key={lvl} value={lvl}>
+                                  Niveau {lvl}/8 ({scoreToRubricBand(lvl)})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         </div>
+
+                        {/* Descripteur de réalisation correspondant précisément à cette question */}
+                        {qMatchedRubric && (
+                          <div className="bg-emerald-50/80 border border-emerald-200 rounded-xl px-3.5 py-2.5 text-[11px] text-emerald-950">
+                            <span className="font-black text-[10px] uppercase tracking-wide text-emerald-800 block mb-0.5">
+                              📋 Descripteur de réalisation convenant à cette question — Critère {ans.criterion} · Niveau {qScoreVal}/8 (Bande {qMatchedRubric.levelBand}) :
+                            </span>
+                            <p className="leading-snug">{qMatchedRubric.descriptor}</p>
+                          </div>
+                        )}
 
                         {/* Énoncé de la question au format HTML soigné */}
                         <div className="bg-white p-3.5 rounded-xl border border-slate-200">

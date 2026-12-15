@@ -34,6 +34,9 @@ import {
   resolveMainExerciseResponseText,
   isDesignSubject,
   getEvaluationDisplayTypeLabel,
+  getEffectiveRubricRowsForCriterion,
+  findRubricRowForScore,
+  scoreToRubricBand,
 } from '../services/onlineEvaluationService';
 import {
   ensureFourQcmOptions,
@@ -2502,34 +2505,52 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             </div>
           </div>
 
-          {/* Tableau des notes séparées par critère si corrigé (JAMAIS de somme) */}
+          {/* Tableau des notes séparées par critère si corrigé (JAMAIS de somme ni division) */}
           {isGraded && (
             <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                 <h4 className="text-xs font-bold text-slate-600 uppercase tracking-wide">
-                  📊 Résultats par critère PEI (notés séparément sur 8)
+                  📊 Résultats par critère PEI (notés séparément de 0 à 8 selon le Descripteur de réalisation)
                 </h4>
                 <span className="bg-purple-50 border border-purple-200 text-purple-900 px-3 py-1 rounded-xl text-[11px] font-bold">
-                  Barème officiel IB : /8 par critère
+                  Barème officiel IB : 0–8 par critère
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 {evaluation.assessments.map(a => {
                   const score = existingSubmission.criteriaScores?.[a.criterion];
+                  const hasScore = score !== undefined && score !== null && !Number.isNaN(Number(score));
                   const colors = CRITERION_COLORS[a.criterion] || CRITERION_COLORS.A;
+                  const rubricRows = getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
+                  const savedDesc = existingSubmission.criteriaDescriptors?.[a.criterion];
+                  const matchedRow = hasScore
+                    ? {
+                        levelBand: savedDesc?.levelBand || findRubricRowForScore(rubricRows, Number(score), isEnglishSubject(evaluation.subject)).levelBand,
+                        descriptor: savedDesc?.descriptor || findRubricRowForScore(rubricRows, Number(score), isEnglishSubject(evaluation.subject)).descriptor,
+                      }
+                    : null;
                   return (
-                    <div key={a.criterion} className={`rounded-xl p-3.5 border-2 ${colors.border} ${colors.bg}`}>
-                      <div className="flex items-center justify-between mb-1">
-                        <span className={`px-2 py-0.5 rounded-md ${colors.badge} text-white text-xs font-black`}>
-                          Critère {a.criterion}
+                    <div key={a.criterion} className={`rounded-xl p-4 border-2 ${colors.border} ${colors.bg} space-y-2`}>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className={`px-2 py-0.5 rounded-md ${colors.badge} text-white text-xs font-black flex-shrink-0`}>
+                            Critère {a.criterion}
+                          </span>
+                          <p className="text-xs font-bold text-slate-800 truncate">{a.criterionName}</p>
+                        </div>
+                        <span className={`text-lg font-black flex-shrink-0 ${colors.text}`}>
+                          {hasScore ? `${score} / ${a.maxPoints || 8}` : 'Non noté'}
                         </span>
-                        <span className="text-xs font-bold text-slate-600">/{a.maxPoints || 8}</span>
                       </div>
-                      <p className="text-[11px] font-semibold text-slate-700 truncate mt-1">{a.criterionName}</p>
-                      <p className={`text-xl font-black mt-1.5 ${colors.text}`}>
-                        {score !== undefined ? `${score} / ${a.maxPoints || 8}` : 'Non noté'}
-                      </p>
+                      {matchedRow && (
+                        <div className="bg-white/85 rounded-lg p-2.5 border border-slate-200/80 text-[11px] text-slate-700 leading-relaxed">
+                          <span className={`font-black text-[10px] uppercase block mb-0.5 ${colors.text}`}>
+                            Niveau {matchedRow.levelBand} — Descripteur de réalisation atteint :
+                          </span>
+                          {matchedRow.descriptor}
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2548,13 +2569,24 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           {existingSubmission && existingSubmission.answers?.length > 0 && (
             <div className="space-y-4">
               <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide">
-                📝 Vos réponses enregistrées
+                📝 Vos réponses enregistrées et descripteurs de niveau par question
               </h4>
               {existingSubmission.answers.map((ans, idx) => {
                 const colors = CRITERION_COLORS[ans.criterion] || CRITERION_COLORS.A;
+                const critObj = evaluation.assessments.find(a => a.criterion === ans.criterion);
+                const rubricRows = getEffectiveRubricRowsForCriterion(critObj, evaluation.subject, evaluation.grade);
+                const hasAnsScore = ans.score !== undefined && ans.score !== null && !Number.isNaN(Number(ans.score));
+                const ansRubricMatch = hasAnsScore
+                  ? {
+                      levelBand: ans.levelBand || scoreToRubricBand(Number(ans.score)),
+                      descriptor:
+                        ans.matchedDescriptor ||
+                        findRubricRowForScore(rubricRows, Number(ans.score), isEnglishSubject(evaluation.subject)).descriptor,
+                    }
+                  : null;
                 return (
                   <div key={idx} className="bg-white rounded-2xl p-5 border border-slate-200 shadow-xs space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-2 gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <span className={`w-6 h-6 rounded-md ${colors.badge} text-white text-xs font-black flex items-center justify-center`}>
                           {ans.criterion}
@@ -2563,12 +2595,22 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                           <InlineMathText text={ans.exerciseTitle} />
                         </span>
                       </div>
-                      {isGraded && ans.score !== undefined && (
-                        <span className={`text-xs font-black ${colors.text} ${colors.light} px-2.5 py-1 rounded-lg`}>
-                          Niveau {ans.score} / 8
+                      {isGraded && hasAnsScore && (
+                        <span className={`text-xs font-black ${colors.text} ${colors.light} px-2.5 py-1 rounded-lg border ${colors.border}`}>
+                          Niveau {ans.score} / 8 (Bande {ansRubricMatch?.levelBand})
                         </span>
                       )}
                     </div>
+
+                    {/* Descripteur de réalisation atteint pour CETTE question */}
+                    {isGraded && ansRubricMatch && (
+                      <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl px-3 py-2 text-[11px] text-indigo-950 leading-snug">
+                        <span className="font-black text-[10px] uppercase text-indigo-800 block mb-0.5">
+                          📋 Descripteur de réalisation correspondant (Critère {ans.criterion} · Niveau {ansRubricMatch.levelBand}) :
+                        </span>
+                        {ansRubricMatch.descriptor}
+                      </div>
+                    )}
 
                     {/* Sous-aspect principal si pas de sous-questions */}
                     {ans.strandIndex && !ans.subAnswers && (

@@ -710,7 +710,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
         // Correction par l'enseignant
         if (action === 'grade') {
-          const { submissionId, criteriaScores, totalScore, overallFeedback, answers, gradedBy } = req.body;
+          const { submissionId, criteriaScores, criteriaDescriptors, totalScore, overallFeedback, answers, gradedBy } = req.body;
           const idx = inMemorySubmissions.findIndex(s => s.id === submissionId);
           if (idx === -1) {
             return res.status(404).json({ error: 'Soumission non trouvée' });
@@ -724,6 +724,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
           inMemorySubmissions[idx] = {
             ...inMemorySubmissions[idx],
             criteriaScores,
+            ...(criteriaDescriptors ? { criteriaDescriptors } : {}),
             totalScore,
             overallFeedback,
             answers: mergedAnswers,
@@ -1206,13 +1207,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       if (action === 'grade') {
-        const { submissionId, criteriaScores, totalScore, overallFeedback, answers, gradedBy } = req.body;
+        const { submissionId, criteriaScores, criteriaDescriptors, totalScore, overallFeedback, answers, gradedBy } = req.body;
         const existingDoc = await withMongoRetry(() => subCol.findOne({ id: submissionId }));
         const existingAnswers = Array.isArray(existingDoc?.answers) ? existingDoc.answers : [];
         const mergedAnswers = mergeGradedAnswers(existingAnswers, answers);
 
         const update = {
           criteriaScores,
+          ...(criteriaDescriptors ? { criteriaDescriptors } : {}),
           totalScore,
           overallFeedback,
           answers: mergedAnswers,

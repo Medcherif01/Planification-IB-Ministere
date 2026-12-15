@@ -20,6 +20,10 @@ import {
   resolveMainExerciseResponseText,
   resolveSubQuestionResponse,
   isDesignSubject,
+  getEffectiveRubricRowsForCriterion,
+  findRubricRowForScore,
+  scoreToRubricBand,
+  parseRubricBandRange,
 } from '../services/onlineEvaluationService';
 import RichExerciseContent from './RichExerciseContent';
 
@@ -995,35 +999,53 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                   </span>
                 </div>
 
-                {/* Rubrique descriptive succincte si présente */}
-                {crit.rubricRows && crit.rubricRows.length > 0 && (
-                  <div className="avoid-break overflow-x-auto" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                    <table className="w-full text-[9.5px] border-collapse border border-slate-200" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                      <thead>
-                        <tr className="bg-slate-50 text-slate-600" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                          <th className="border border-slate-200 px-2 py-0.5 text-center w-12">
-                            {isEn ? 'Level' : 'Niveau'}
-                          </th>
-                          <th className="border border-slate-200 px-2 py-0.5 text-left">
-                            {isEn ? 'Achievement Descriptor' : 'Descripteur de réalisation'}
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {crit.rubricRows.map((r, ri) => (
-                          <tr key={ri} style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
-                            <td className="border border-slate-200 px-2 py-0.5 text-center font-bold text-slate-700">
-                              {stripHtmlTags(r.level)}
-                            </td>
-                            <td className="border border-slate-200 px-2 py-0.5 text-slate-600">
-                              {stripHtmlTags(r.descriptor)}
-                            </td>
+                {/* Rubrique descriptive Niveau | Descripteur de réalisation (avec surlignage du niveau atteint si corrigé) */}
+                {(() => {
+                  const effectiveRubricRows = getEffectiveRubricRowsForCriterion(crit, evaluation.subject, evaluation.grade);
+                  const critScoreVal = submission?.criteriaScores?.[crit.criterion];
+                  const hasCritScore = isCorrectedCopy && critScoreVal !== undefined && critScoreVal !== null && !Number.isNaN(Number(critScoreVal));
+                  return effectiveRubricRows.length > 0 ? (
+                    <div className="avoid-break overflow-x-auto" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                      <table className="w-full text-[9.5px] border-collapse border border-slate-200" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                        <thead>
+                          <tr className="bg-slate-50 text-slate-600" style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}>
+                            <th className="border border-slate-200 px-2 py-0.5 text-center w-16">
+                              {isEn ? 'Level' : 'Niveau'}
+                            </th>
+                            <th className="border border-slate-200 px-2 py-0.5 text-left">
+                              {isEn ? 'Achievement Descriptor' : 'Descripteur de réalisation'}
+                            </th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
+                        </thead>
+                        <tbody>
+                          {effectiveRubricRows.map((r, ri) => {
+                            const [bMin, bMax] = parseRubricBandRange(r.level);
+                            const isAchievedRow = hasCritScore && Number(critScoreVal) >= bMin && Number(critScoreVal) <= bMax;
+                            return (
+                              <tr
+                                key={ri}
+                                className={isAchievedRow ? 'bg-purple-50 font-semibold' : ''}
+                                style={{ pageBreakInside: 'avoid', breakInside: 'avoid' }}
+                              >
+                                <td className={`border border-slate-200 px-2 py-0.5 text-center font-bold ${isAchievedRow ? 'text-purple-900 bg-purple-100/80' : 'text-slate-700'}`}>
+                                  <div>{stripHtmlTags(r.level)}</div>
+                                  {isAchievedRow && (
+                                    <div className="text-[8.5px] font-black text-purple-900 mt-0.5">
+                                      ✓ {critScoreVal}/8
+                                    </div>
+                                  )}
+                                </td>
+                                <td className={`border border-slate-200 px-2 py-0.5 ${isAchievedRow ? 'text-purple-950' : 'text-slate-600'}`}>
+                                  {stripHtmlTags(r.descriptor)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null;
+                })()}
 
                 {/* Exercices / Tâches du critère */}
                 {(crit.exercises || []).map((ex, exIdx) => {
@@ -1091,13 +1113,32 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                           )}
                         </div>
 
-                        {/* Note de la tâche si corrigé */}
-                        {isCorrectedCopy && studentAns?.score !== undefined && (
+                        {/* Note & Bande de niveau de la tâche si corrigé */}
+                        {isCorrectedCopy && studentAns?.score !== undefined && studentAns.score !== null && (
                           <span className="text-[11px] font-black text-purple-900 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded">
-                            {isEn ? `Mark: ${studentAns.score} / ${crit.maxPoints || 8}` : `Note : ${studentAns.score} / ${crit.maxPoints || 8}`}
+                            {isEn
+                              ? `Level ${studentAns.score} / ${crit.maxPoints || 8} (${studentAns.levelBand || scoreToRubricBand(studentAns.score)})`
+                              : `Niveau ${studentAns.score} / ${crit.maxPoints || 8} (${studentAns.levelBand || scoreToRubricBand(studentAns.score)})`}
                           </span>
                         )}
                       </div>
+
+                      {/* Descripteur de réalisation correspondant à cette question si copie corrigée */}
+                      {isCorrectedCopy && studentAns?.score !== undefined && studentAns.score !== null && (() => {
+                        const qRubricRows = getEffectiveRubricRowsForCriterion(crit, evaluation.subject, evaluation.grade);
+                        const qMatched = findRubricRowForScore(qRubricRows, Number(studentAns.score), isEn);
+                        const descText = studentAns.matchedDescriptor || qMatched.descriptor;
+                        return descText ? (
+                          <div className="px-2.5 py-1.5 bg-indigo-50/70 border border-indigo-200 rounded text-[10px] text-indigo-950 avoid-break">
+                            <span className="font-black uppercase text-[9px] text-indigo-800 mr-1.5">
+                              {isEn
+                                ? `Matched Descriptor (Level ${studentAns.levelBand || qMatched.levelBand}):`
+                                : `Descripteur atteint (Niveau ${studentAns.levelBand || qMatched.levelBand}) :`}
+                            </span>
+                            <span>{descText}</span>
+                          </div>
+                        ) : null;
+                      })()}
 
                       {/* Document ou Texte de référence généré / attaché par l'enseignant */}
                       {ex.documentContent && (

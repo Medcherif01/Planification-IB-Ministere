@@ -637,7 +637,9 @@ export interface StudentAnswer {
   drawingDataUrl?: string; // Tracé géométrique ou schéma dessiné par l'élève
   subAnswers?: Record<string, { response: string; drawingDataUrl?: string }>; // Réponses spécifiques par sous-question (sub_1, sub_2...)
   // Correction
-  score?: number; // Niveau 1-8
+  score?: number; // Niveau 0-8 (selon le Descripteur de réalisation du critère)
+  levelBand?: string; // Bande de niveau IB atteinte pour cette question ("0", "1–2", "3–4", "5–6", "7–8")
+  matchedDescriptor?: string; // Descripteur de réalisation exact correspondant à la réponse de l'élève
   teacherComment?: string;
   aiFeedback?: string;
   aiSuggestedScore?: number;
@@ -657,6 +659,12 @@ export interface DesignStudentAttachment {
   uploadedAt: string;
 }
 
+export interface CriterionRubricAssessment {
+  levelBand: string; // "0", "1–2", "3–4", "5–6", "7–8"
+  descriptor: string; // Descripteur de réalisation atteint pour ce critère
+  justification?: string; // Explication courte du meilleur ajustement (best-fit)
+}
+
 export interface StudentSubmission {
   id: string; // e.g. "sub_17112345678"
   evaluationId: string;
@@ -674,8 +682,9 @@ export interface StudentSubmission {
   designAttachments?: DesignStudentAttachment[]; // Travaux images/vidéos/liens Drive importés par l'élève en Design
   
   // Note globale et retour
-  criteriaScores?: Record<string, number>; // e.g. { A: 6, B: 7 }
-  totalScore?: number; // Somme des niveaux
+  criteriaScores?: Record<string, number>; // e.g. { A: 6, B: 7 } — chaque critère évalué séparément sur 0-8
+  criteriaDescriptors?: Record<string, CriterionRubricAssessment>; // Descripteur de réalisation atteint par critère
+  totalScore?: number; // Conservé uniquement en interne (jamais affiché comme somme cumulée)
   maxTotalScore?: number; // e.g. 16, 24, 32
   overallFeedback?: string;
   aiOverallFeedback?: string;
