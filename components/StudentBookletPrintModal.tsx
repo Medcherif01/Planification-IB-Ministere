@@ -247,11 +247,6 @@ export function generateBookletPrintHtml(
                   <span style="color: #64748b; font-weight: 500;">Né(e) le : </span>
                   <strong style="color: #334155; font-style: italic;">${escapeHtml(booklet.birthDate || '15/12/2012')}</strong>
                 </div>
-                ${booklet.studentNumber ? `
-                  <div style="font-size: 12px; color: #64748b;">
-                    Matricule : <span style="font-family: monospace; font-weight: bold; color: #334155;">${escapeHtml(booklet.studentNumber)}</span>
-                  </div>
-                ` : ''}
               </div>
               <div style="width: 100px; height: 125px; border: 2px solid #7eaac9; background: #f8fafc; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
                 ${booklet.photoUrl ? `
@@ -797,7 +792,7 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
                 >
                   {booklets.map((b, idx) => (
                     <option key={b.id || idx} value={idx}>
-                      {idx + 1}. {b.studentName} ({b.studentNumber || b.grade})
+                      {idx + 1}. {b.studentName} ({b.grade})
                     </option>
                   ))}
                 </select>
@@ -1103,11 +1098,6 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                   <span className="text-slate-500 font-medium">Né(e) le : </span>
                   <strong className="text-slate-800 italic">{booklet.birthDate || '15/12/2012'}</strong>
                 </p>
-                {booklet.studentNumber && (
-                  <p className="text-xs text-slate-500">
-                    Matricule / Identifiant : <span className="font-mono font-bold text-slate-700">{booklet.studentNumber}</span>
-                  </p>
-                )}
               </div>
               <div className="w-28 h-36 rounded-lg border-2 border-[#7eaac9] bg-slate-50 overflow-hidden flex items-center justify-center shadow-xs shrink-0">
                 {booklet.photoUrl ? (

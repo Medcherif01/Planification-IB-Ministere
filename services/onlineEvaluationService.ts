@@ -1167,10 +1167,22 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
     });
     if (evaluationId) params.set('evalId', evaluationId);
 
-    const res = await fetch(`${API_BASE}?${params.toString()}`);
+    const res = await fetch(`${API_BASE}?${params.toString()}`, { cache: 'no-store' });
     if (res.ok) {
       const data = await res.json();
-      if (data && data.submission) return data.submission as StudentSubmission;
+      if (data && data.submission) {
+        const freshSub = data.submission as StudentSubmission;
+        // Mettre à jour le cache local avec la version fraîche (ex: nouvellement corrigée)
+        const locals = getLocalSubmissions();
+        const existingIdx = locals.findIndex(s => s && s.id === freshSub.id);
+        if (existingIdx >= 0) {
+          locals[existingIdx] = freshSub;
+        } else {
+          locals.unshift(freshSub);
+        }
+        saveLocalSubmissions(locals);
+        return freshSub;
+      }
       // Si une copie est encore en file d'attente locale (hors-ligne), NE PAS l'effacer !
       if (pendingMatch) return pendingMatch;
 
@@ -1178,7 +1190,7 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
       const locals = getLocalSubmissions().filter(
         s => s && !(
           (s.accessCode?.trim().toUpperCase() === code || (evaluationId && s.evaluationId === evaluationId)) &&
-          s.studentNumber?.trim().toLowerCase() === normNum
+          (s.studentNumber?.trim().toLowerCase() === normNum || normalizeMatStrictLocal(s.studentNumber) === normStrict)
         )
       );
       saveLocalSubmissions(locals);
@@ -1198,7 +1210,7 @@ export async function getStudentSubmission(accessCode: string, studentNumber: st
   const found = locals.find(
     s => s &&
          (s.accessCode?.trim().toUpperCase() === code || (evaluationId && s.evaluationId === evaluationId)) &&
-         s.studentNumber?.trim().toLowerCase() === normNum
+         (s.studentNumber?.trim().toLowerCase() === normNum || normalizeMatStrictLocal(s.studentNumber) === normStrict)
   );
   return found || null;
 }
@@ -1224,7 +1236,13 @@ export async function gradeSubmission(
       const data = await res.json().catch(() => null);
       const updated = (data?.submission && typeof data.submission === 'object' ? data.submission : null) as StudentSubmission | null;
       if (updated && updated.id) {
-        const locals = getLocalSubmissions().map(s => (s && s.id === updated.id ? updated : s));
+        const locals = getLocalSubmissions();
+        const idx = locals.findIndex(s => s && s.id === updated.id);
+        if (idx >= 0) {
+          locals[idx] = updated;
+        } else {
+          locals.unshift(updated);
+        }
         saveLocalSubmissions(locals);
         return updated;
       }
@@ -1412,18 +1430,25 @@ function generateSmartLocalIBGrading(
 
   const criteriaScores: Record<string, number> = {};
   (evaluation.assessments || []).forEach(a => {
-    const arr = scoresByCriterion[a.criterion] || [];
+    const critKey = normalizeCriterionCode(a.criterion) || a.criterion;
+    const arr = scoresByCriterion[a.criterion] || scoresByCriterion[critKey] || [];
     if (arr.length > 0) {
       const avg = arr.reduce((acc, v) => acc + v, 0) / arr.length;
-      criteriaScores[a.criterion] = Math.max(1, Math.min(a.maxPoints || 8, Math.round(avg)));
+      criteriaScores[critKey] = Math.max(1, Math.min(a.maxPoints || 8, Math.round(avg)));
     } else {
-      criteriaScores[a.criterion] = 1;
+      criteriaScores[critKey] = 1;
     }
   });
 
+  const critEntries = Object.entries(criteriaScores);
+  const avgRatio =
+    critEntries.length > 0
+      ? critEntries.reduce((acc, [, v]) => acc + (Number(v) || 0) / 8, 0) / critEntries.length
+      : 0;
   const totalScore = Object.values(criteriaScores).reduce((sum, val) => sum + (Number(val) || 0), 0);
-  const maxPossible = (evaluation.assessments || []).reduce((sum, a) => sum + (a.maxPoints || 8), 0) || 8;
-  const ratio = totalScore / maxPossible;
+  const criteriaSummaryLabel = critEntries
+    .map(([c, v]) => `Critère ${c} : ${v}/8`)
+    .join(' · ');
 
   const strengths: string[] = [];
   const areasForImprovement: string[] = [];
@@ -1435,10 +1460,10 @@ function generateSmartLocalIBGrading(
     areasForImprovement.push("Veiller à gérer le temps afin de répondre à la totalité des questions posées.");
   }
 
-  if (ratio >= 0.7) {
+  if (avgRatio >= 0.7) {
     strengths.push("Bonne maîtrise des concepts clés et de la démarche attendue au PEI.");
     areasForImprovement.push("Poursuivre la précision du vocabulaire technique et l'argumentation détaillée pour consolider l'excellence (niveau 7-8).");
-  } else if (ratio >= 0.45) {
+  } else if (avgRatio >= 0.45) {
     strengths.push("Compréhension globale des notions fondamentales de l'unité.");
     areasForImprovement.push("Structurer chaque réponse en explicitant toutes les étapes du raisonnement et en justifiant à l'aide des données de l'énoncé.");
   } else {
@@ -1447,11 +1472,11 @@ function generateSmartLocalIBGrading(
   }
 
   const overallFeedback =
-    ratio >= 0.7
-      ? `Très bon travail d'ensemble de ${submission.studentName} (${totalScore}/${maxPossible}). Les compétences évaluées dans « ${stripHtmlTags(evaluation.title)} » sont bien acquises et les réponses témoignent d'une réflexion solide conforme aux exigences du PEI.`
-      : ratio >= 0.45
-      ? `Ensemble encourageant de ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${stripHtmlTags(evaluation.title)} ». Les bases sont comprises ; un effort supplémentaire dans la justification détaillée et la rigueur du vocabulaire permettra d'atteindre les niveaux supérieurs.`
-      : `Travail encore fragile pour ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${stripHtmlTags(evaluation.title)} ». Il est important de reprendre les exercices travaillés en classe et de détailler systématiquement vos démarches pour progresser.`;
+    avgRatio >= 0.7
+      ? `Très bon travail d'ensemble de ${submission.studentName} (${criteriaSummaryLabel}). Les compétences évaluées dans « ${stripHtmlTags(evaluation.title)} » sont bien acquises et les réponses témoignent d'une réflexion solide conforme aux exigences du PEI.`
+      : avgRatio >= 0.45
+      ? `Ensemble encourageant de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${stripHtmlTags(evaluation.title)} ». Les bases sont comprises ; un effort supplémentaire dans la justification détaillée et la rigueur du vocabulaire permettra d'atteindre les niveaux supérieurs.`
+      : `Travail encore fragile pour ${submission.studentName} (${criteriaSummaryLabel}) sur « ${stripHtmlTags(evaluation.title)} ». Il est important de reprendre les exercices travaillés en classe et de détailler systématiquement vos démarches pour progresser.`;
 
   return {
     criteriaScores,
@@ -1612,16 +1637,22 @@ function buildScoreAwareFallbackComments(
     }
   });
 
-  // Calcul du bilan global cohérent avec les notes de l'enseignant (ou celles du fallback local)
+  // Calcul du bilan global par critère séparément (jamais de somme cumulée des critères)
   const effectiveScores: Record<string, number> = { ...localBase.criteriaScores };
   Object.entries(currentCriteriaScores || {}).forEach(([k, v]) => {
     const n = Number(v);
-    if (!Number.isNaN(n) && n > 0) effectiveScores[k] = n;
+    const cleanKey = normalizeCriterionCode(k) || k;
+    if (!Number.isNaN(n) && n > 0) effectiveScores[cleanKey] = n;
   });
 
-  const totalScore = Object.values(effectiveScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
-  const maxPossible = (evaluation.assessments || []).reduce((sum, a) => sum + (a.maxPoints || 8), 0) || 8;
-  const ratio = totalScore / maxPossible;
+  const effectiveEntries = Object.entries(effectiveScores);
+  const ratio =
+    effectiveEntries.length > 0
+      ? effectiveEntries.reduce((acc, [, v]) => acc + (Number(v) || 0) / 8, 0) / effectiveEntries.length
+      : 0;
+  const criteriaSummaryLabel = effectiveEntries
+    .map(([c, v]) => (isEn ? `Criterion ${c}: ${v}/8` : `Critère ${c} : ${v}/8`))
+    .join(' · ');
   const cleanEvalTitle = stripHtmlTags(evaluation.title);
 
   const strengths = isEn
@@ -1642,15 +1673,15 @@ function buildScoreAwareFallbackComments(
 
   const overallFeedback = isEn
     ? ratio >= 0.7
-      ? `Excellent overall work by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". The evaluated MYP criteria are well mastered with clear and structured reasoning.`
+      ? `Excellent overall work by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". The evaluated MYP criteria are well mastered with clear and structured reasoning.`
       : ratio >= 0.45
-      ? `Encouraging performance by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". The core concepts are understood; strengthening justifications and subject terminology will help reach higher achievement levels.`
-      : `Developing performance by ${submission.studentName} (${totalScore}/${maxPossible}) on "${cleanEvalTitle}". Reviewing the unit fundamentals and detailing each step of the reasoning will support steady progress.`
+      ? `Encouraging performance by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". The core concepts are understood; strengthening justifications and subject terminology will help reach higher achievement levels.`
+      : `Developing performance by ${submission.studentName} (${criteriaSummaryLabel}) on "${cleanEvalTitle}". Reviewing the unit fundamentals and detailing each step of the reasoning will support steady progress.`
     : ratio >= 0.7
-    ? `Très bon travail d'ensemble de ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Les compétences évaluées au PEI sont solidement maîtrisées et les réponses témoignent d'une démarche rigoureuse.`
+    ? `Très bon travail d'ensemble de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Les compétences évaluées au PEI sont solidement maîtrisées et les réponses témoignent d'une démarche rigoureuse.`
     : ratio >= 0.45
-    ? `Ensemble encourageant de ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Les bases sont acquises ; un effort supplémentaire dans la justification détaillée et l'emploi du vocabulaire disciplinaire permettra d'atteindre les niveaux supérieurs.`
-    : `Travail encore fragile pour ${submission.studentName} (${totalScore}/${maxPossible}) sur « ${cleanEvalTitle} ». Il est conseillé de reprendre les exercices clés de l'unité et de structurer systématiquement chaque justification pour progresser.`;
+    ? `Ensemble encourageant de ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Les bases sont acquises ; un effort supplémentaire dans la justification détaillée et l'emploi du vocabulaire disciplinaire permettra d'atteindre les niveaux supérieurs.`
+    : `Travail encore fragile pour ${submission.studentName} (${criteriaSummaryLabel}) sur « ${cleanEvalTitle} ». Il est conseillé de reprendre les exercices clés de l'unité et de structurer systématiquement chaque justification pour progresser.`;
 
   return {
     questionComments,
@@ -1976,12 +2007,14 @@ export async function generateAIGradingWithGemini(
 Ta mission est d'évaluer la copie d'un élève pour une évaluation critériée PEI et de rédiger tous les commentaires en ${langLabel}.
 
 RÈGLES D'ÉVALUATION IB PEI IMPÉRATIVES :
-1. Chaque critère (A, B, C, D) est évalué sur l'échelle officielle discrète de 1 à 8 (niveaux 1-2, 3-4, 5-6, 7-8).
+1. NOTATION SÉPARÉE PAR CRITÈRE (JAMAIS DE SOMME) :
+   - Chaque critère présent dans l'évaluation (A, B, C, D) DOIT être évalué SÉPARÉMENT et INDÉPENDAMMENT sur l'échelle officielle discrète de 1 à 8 (niveaux 1-2, 3-4, 5-6, 7-8) en analysant uniquement les exercices de ce critère.
+   - INTERDICTION ABSOLUE D'ADDITIONNER LES CRITÈRES : ne donne JAMAIS une note cumulée / somme (ex: ne jamais écrire 13/16, 18/24 ou 25/32) dans "overallFeedback" ni dans aucun commentaire. Cite toujours chaque critère séparément sur 8 (ex: Critère A : 6/8, Critère B : 7/8).
 2. EXIGENCE MAJEURE - COMMENTAIRE POUR CHAQUE QUESTION SÉPARÉMENT :
    - Tu DOIS impérativement rédiger un commentaire précis, constructif et pédagogique en ${langLabel} pour CHAQUE question individuelle (champ "comment" dans "answersGrading").
    - Ne donne JAMAIS de commentaire générique ou vide. Analyse la réponse exacte de l'élève, pointe les réussites, explique les erreurs de raisonnement ou de calcul, et formule le conseil direct d'amélioration selon le descripteur du critère.
 3. EXIGENCE MAJEURE - APPRÉCIATION GÉNÉRALE EN FIN DE CORRECTION :
-   - Rédige une appréciation générale complète, chaleureuse et motivante en ${langLabel} (champ "overallFeedback") qui fait le bilan global de la copie, met en avant l'engagement de l'élève, et synthétise les points forts ("strengths") et les axes de progrès ("areasForImprovement").
+   - Rédige une appréciation générale complète, chaleureuse et motivante en ${langLabel} (champ "overallFeedback") qui fait le bilan par critère (sans additionner les notes), met en avant l'engagement de l'élève, et synthétise les points forts ("strengths") et les axes de progrès ("areasForImprovement").
 4. Sois équitable, rigoureux selon les rubriques PEI et valorisant pour l'élève.
 
 IMPORTANT : Tu DOIS répondre UNIQUEMENT en format JSON valide, sans aucun texte autour, selon le schéma demandé.`;
@@ -2057,15 +2090,15 @@ Réponds en JSON STRICT avec la structure exacte suivante :
     }
     const parsed = JSON.parse(text) as AIGradingResult;
 
-    // Normaliser les clés de criteriaScores (ex: "Critère A" -> "A") et compléter tout critère manquant
+    // Normaliser les clés de criteriaScores (ex: "Critère A" -> "A") et compléter tout critère manquant séparément (/8)
     const normalizedScores: Record<string, number> = {};
     const rawScores = parsed.criteriaScores || {};
     (evaluation.assessments || []).forEach(a => {
-      const targetCrit = normalizeCriterionCode(a.criterion);
+      const targetCrit = normalizeCriterionCode(a.criterion) || a.criterion;
       const matchingKey = Object.keys(rawScores).find(k => normalizeCriterionCode(k) === targetCrit);
       const rawVal = matchingKey !== undefined ? Number(rawScores[matchingKey]) : NaN;
-      const fallbackVal = localFallback.criteriaScores[a.criterion] ?? 4;
-      normalizedScores[a.criterion] =
+      const fallbackVal = localFallback.criteriaScores[targetCrit] ?? localFallback.criteriaScores[a.criterion] ?? 4;
+      normalizedScores[targetCrit] =
         !Number.isNaN(rawVal) && rawVal >= 1 ? Math.min(a.maxPoints || 8, Math.round(rawVal)) : fallbackVal;
     });
 

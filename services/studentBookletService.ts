@@ -56,8 +56,20 @@ export function extractCleanCommentFromSubmission(submission: StudentSubmission)
   return perQuestionComments.join(' ');
 }
 
+function normalizeCriterionLetter(raw?: string): 'A' | 'B' | 'C' | 'D' | null {
+  const clean = String(raw || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^CRIT[ÈE]RE\s*/i, '')
+    .replace(/^CRITERION\s*/i, '')
+    .trim();
+  const match = clean.match(/^([A-D])\b/) || clean.match(/([A-D])/);
+  return match ? (match[1] as 'A' | 'B' | 'C' | 'D') : null;
+}
+
 /**
- * Extrait les notes par critère (A, B, C, D) depuis une copie d'élève.
+ * Extrait toutes les notes par critère (A, B, C, D) depuis une copie d'élève.
+ * Prend en charge aussi bien les évaluations mono-critère que multi-critères (ex: A+B, A+B+C+D).
  */
 function extractCriteriaScoresFromSubmission(
   ev: OnlineEvaluation,
@@ -66,9 +78,10 @@ function extractCriteriaScoresFromSubmission(
   const scores: Partial<Record<'A' | 'B' | 'C' | 'D', number>> = {};
 
   if (sub.criteriaScores && Object.keys(sub.criteriaScores).length > 0) {
-    (['A', 'B', 'C', 'D'] as const).forEach(crit => {
-      const sc = Number(sub.criteriaScores?.[crit]);
-      if (!isNaN(sc) && sc > 0) {
+    Object.entries(sub.criteriaScores).forEach(([rawKey, rawVal]) => {
+      const crit = normalizeCriterionLetter(rawKey);
+      const sc = Number(rawVal);
+      if (crit && !isNaN(sc) && sc > 0) {
         scores[crit] = Math.min(8, Math.max(1, Math.round(sc)));
       }
     });
@@ -76,9 +89,9 @@ function extractCriteriaScoresFromSubmission(
 
   if (Array.isArray(sub.answers) && sub.answers.length > 0) {
     sub.answers.forEach(ans => {
-      const crit = (ans.criterion || '').trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
+      const crit = normalizeCriterionLetter(ans.criterion);
       const sc = Number(ans.score);
-      if (['A', 'B', 'C', 'D'].includes(crit) && !isNaN(sc) && sc > 0) {
+      if (crit && !isNaN(sc) && sc > 0) {
         const clamped = Math.min(8, Math.max(1, Math.round(sc)));
         if (scores[crit] === undefined) {
           scores[crit] = clamped;
@@ -87,10 +100,11 @@ function extractCriteriaScoresFromSubmission(
     });
   }
 
-  if (ev.criterionLetter) {
-    const c = ev.criterionLetter.trim().toUpperCase() as 'A' | 'B' | 'C' | 'D';
+  // Repli uniquement si l'évaluation porte sur un seul critère précis et aucun score par critère n'a été trouvé
+  if (Object.keys(scores).length === 0 && ev.criterionLetter && (ev.assessments || []).length <= 1) {
+    const c = normalizeCriterionLetter(ev.criterionLetter);
     const totalSc = Number(sub.totalScore);
-    if (['A', 'B', 'C', 'D'].includes(c) && scores[c] === undefined && !isNaN(totalSc) && totalSc > 0) {
+    if (c && !isNaN(totalSc) && totalSc > 0) {
       scores[c] = Math.min(8, Math.max(1, Math.round(totalSc)));
     }
   }

@@ -1061,11 +1061,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         return;
       }
 
-      if (evalData.status === 'closed') {
-        setLoginError('Cette évaluation est actuellement fermée par l\'enseignant.');
-        setIsValidating(false);
-        return;
-      }
+      const isEvalClosed = evalData.status === 'closed';
 
       if (!cleanNum) {
         setLoginError('❌ Accès refusé : Veuillez saisir votre N° d\'inscription / Matricule. L\'accès est bloqué sans matricule.');
@@ -1134,6 +1130,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
       // Vérifier sur le serveur si une copie existe actuellement pour cet élève
       const prevSub = await getStudentSubmission(evalData.accessCode, cleanNum, evalData.id);
       const isRetakeAuthorized = Boolean(matchedStudentRecord && matchedStudentRecord.allowedRetake);
+      const isPrevSubGraded = Boolean(prevSub && prevSub.status === 'graded');
       const isPrevSubFinalized = Boolean(prevSub && (prevSub.status === 'submitted' || prevSub.status === 'graded'));
       const isPrevSubInProgress = Boolean(prevSub && prevSub.status === 'in_progress');
       const isRecordFinalized = Boolean(
@@ -1143,6 +1140,41 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         !matchedStudentRecord.allowedRetake
       );
       const isLocallyLocked = localStorage.getItem(`ib_locked_${evalData.id}_${cleanNum}`) === 'true';
+
+      // PRIORITÉ ABSOLUE : Si la copie de l'élève a déjà été CORRIGÉE par l'enseignant (sauf réouverture explicite),
+      // l'élève accède directement à sa copie corrigée complète (notes séparées par critère, commentaires et appréciation),
+      // même si l'évaluation est fermée !
+      if (isPrevSubGraded && prevSub && !isRetakeAuthorized) {
+        setEvaluation(evalData);
+        setExistingSubmission(prevSub);
+        setIsLockedAlready(true);
+        isLockedAlreadyRef.current = true;
+        setStudentName(prevSub.studentName || cleanName);
+        setStudentNumber(prevSub.studentNumber || cleanNum);
+        localStorage.setItem('ib_permanent_matricule', cleanNum);
+        localStorage.setItem('ib_permanent_student_name', prevSub.studentName || cleanName);
+        setIsValidating(false);
+        return;
+      }
+
+      // Si l'évaluation est fermée mais que l'élève a déjà remis une copie (même en attente de correction), lui permettre de la consulter
+      if (isEvalClosed) {
+        if (isPrevSubFinalized && prevSub) {
+          setEvaluation(evalData);
+          setExistingSubmission(prevSub);
+          setIsLockedAlready(true);
+          isLockedAlreadyRef.current = true;
+          setStudentName(prevSub.studentName || cleanName);
+          setStudentNumber(prevSub.studentNumber || cleanNum);
+          localStorage.setItem('ib_permanent_matricule', cleanNum);
+          localStorage.setItem('ib_permanent_student_name', prevSub.studentName || cleanName);
+          setIsValidating(false);
+          return;
+        }
+        setLoginError('Cette évaluation est actuellement fermée par l\'enseignant.');
+        setIsValidating(false);
+        return;
+      }
 
       // CAS A : Une copie AUTO-ENREGISTRÉE en cours ('in_progress') existe sur le serveur -> reprendre exactement là où l'élève s'était arrêté !
       if (isPrevSubInProgress && prevSub && !isRetakeAuthorized) {
@@ -1206,16 +1238,16 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
         return;
       }
 
-      // 4. RÈGLE EXIGÉE : Si un élève a deux critères pour une évaluation et que l'enseignant a choisi un seul critère (ex: Critère A),
-      // l'élève pourra faire l'évaluation avec le même matricule pour le deuxième ou les autres critères de la même unité !
+      // 4. RÈGLE EXIGÉE : Si un élève a deux critères pour une évaluation et que la copie n'est pas encore corrigée,
+      // l'élève pourra compléter les critères restants non encore traités.
       const evalCriteriaLetters = (evalData.assessments || []).map(a => a.criterion.toUpperCase());
       const answeredCriteriaLetters = prevSub?.answers
         ? Array.from(new Set(prevSub.answers.filter(a => a.studentResponse && a.studentResponse.trim() !== '' && a.studentResponse.trim() !== '(Sans réponse)').map(a => a.criterion.toUpperCase())))
         : [];
       const hasUnfinishedCriteria = evalCriteriaLetters.some(crit => !answeredCriteriaLetters.includes(crit));
 
-      // Si l'élève a des critères restants non encore complétés dans cette épreuve de la même unité :
-      if (hasUnfinishedCriteria && isPrevSubFinalized && prevSub) {
+      // Uniquement si la copie n'est PAS encore corrigée (status === 'submitted') et comporte des critères non complétés :
+      if (hasUnfinishedCriteria && isPrevSubFinalized && !isPrevSubGraded && prevSub) {
         const { prefilledAnswers, prefilledDrawings } = extractAnswersAndDrawingsFromSubmission(prevSub, evalData);
         evaluationRef.current = evalData;
         studentNumberRef.current = prevSub.studentNumber || cleanNum;
@@ -1236,7 +1268,9 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
           setActiveCriterionIdx(firstPendingIdx);
         }
         hasTriggeredViolationRef.current = false;
-        await enterFullscreen();
+        if (!isDesignSubject(evalData.subject)) {
+          await enterFullscreen();
+        }
         setIsValidating(false);
         return;
       }
@@ -2290,38 +2324,74 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
   }
 
   // ═══════════════════════════════════════════════════════════════════════════
-  // VUE 2 : COPIE SOUMISE & VERROUILLÉE
+  // VUE 2 : COPIE SOUMISE / COPIE CORRIGÉE (CONSULTATION ÉLÈVE)
   // ═══════════════════════════════════════════════════════════════════════════
   if (existingSubmission || isLockedAlready) {
     const isGraded = existingSubmission?.status === 'graded';
-    const totalMax = (evaluation.assessments || []).reduce((acc, a) => acc + (a.maxPoints || 8), 0);
 
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
         {/* Header */}
-        <header className="bg-white border-b border-slate-200 px-6 py-4 sticky top-0 z-30 shadow-xs flex items-center justify-between">
+        <header className="bg-white border-b border-slate-200 px-6 py-4 sticky top-0 z-30 shadow-xs flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 bg-purple-600 text-white rounded-xl flex items-center justify-center font-black">
+            <div className={`w-10 h-10 ${isGraded ? 'bg-emerald-600' : 'bg-purple-600'} text-white rounded-xl flex items-center justify-center font-black`}>
               PEI
             </div>
             <div>
               <h2 className="font-bold text-sm text-slate-800">{evaluation.title}</h2>
               <p className="text-xs text-slate-500">
-                Élève : <strong>{existingSubmission?.studentName || studentName}</strong> (Matricule {existingSubmission?.studentNumber || studentNumber})
+                Élève : <strong>{existingSubmission?.studentName || studentName}</strong> · {evaluation.subject} ({evaluation.grade})
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold">
-              <Lock size={13} className="text-amber-700" />
-              <span>Copie transmise · Accès clôturé</span>
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {isGraded ? (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-900 border border-emerald-300 rounded-xl text-xs font-bold">
+                <CheckCircle size={13} className="text-emerald-600" />
+                <span>Copie corrigée · Consultation</span>
+              </span>
+            ) : (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 text-amber-900 border border-amber-300 rounded-xl text-xs font-bold">
+                  <Lock size={13} className="text-amber-700" />
+                  <span>Copie transmise · En attente de correction</span>
+                </span>
+                <button
+                  type="button"
+                  disabled={isRetryingSync}
+                  onClick={async () => {
+                    setIsRetryingSync(true);
+                    try {
+                      const refreshed = await getStudentSubmission(
+                        evaluation.accessCode,
+                        existingSubmission?.studentNumber || studentNumber,
+                        evaluation.id
+                      );
+                      if (refreshed) {
+                        setExistingSubmission(refreshed);
+                      }
+                    } finally {
+                      setIsRetryingSync(false);
+                    }
+                  }}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-lg transition disabled:opacity-60"
+                  title="Vérifier si votre enseignant a déjà publié la correction"
+                >
+                  {isRetryingSync ? <Loader2 size={13} className="animate-spin" /> : '🔄'}
+                  Actualiser ma correction
+                </button>
+              </>
+            )}
             <button
               onClick={() => setShowPrintModal(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-lg transition"
+              className={`flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg transition ${
+                isGraded
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+              }`}
             >
-              <Printer size={15} /> Imprimer ma copie (A4)
+              <Printer size={15} /> {isGraded ? 'Imprimer / PDF ma copie corrigée' : 'Imprimer ma copie (A4)'}
             </button>
             <button
               onClick={() => {
@@ -2335,22 +2405,10 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             >
               <LogOut size={14} /> Fermer la session
             </button>
-            <button
-              onClick={() => {
-                setEvaluation(null);
-                setExistingSubmission(null);
-                setIsLockedAlready(false);
-                onExit();
-              }}
-              className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg hover:bg-slate-100 transition"
-              title="Quitter"
-            >
-              <LogOut size={18} />
-            </button>
           </div>
         </header>
 
-        {/* Contenu copie verrouillée */}
+        {/* Contenu copie verrouillée / corrigée */}
         <main className="max-w-4xl mx-auto w-full p-4 sm:p-6 space-y-6 flex-1">
           {/* Statut de synchronisation serveur (alerte si connexion perdue pendant l'envoi + bouton renvoi immédiat) */}
           {submissionSyncStatus === 'pending_retry' && (
@@ -2387,11 +2445,11 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             </div>
           )}
 
-          {submissionSyncStatus === 'synced' && (
+          {submissionSyncStatus === 'synced' && !isGraded && (
             <div className="bg-emerald-50 border-2 border-emerald-300 rounded-2xl px-5 py-3.5 text-emerald-900 flex items-center gap-3 text-xs font-bold">
               <CheckCircle size={20} className="text-emerald-600 flex-shrink-0" />
               <span>
-                ✅ Copie enregistrée et confirmée sur le serveur de l'enseignant (Matricule {existingSubmission?.studentNumber || studentNumber}).
+                ✅ Copie enregistrée et confirmée sur le serveur de l'enseignant. Vous pourrez consulter votre copie corrigée ici dès la fin de la correction.
               </span>
             </div>
           )}
@@ -2416,36 +2474,44 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
             </div>
           )}
 
-          <div className="bg-amber-50 border-2 border-amber-300 rounded-2xl p-5 text-amber-950 flex items-start gap-4">
-            <div className="w-12 h-12 bg-amber-500 text-white rounded-2xl flex items-center justify-center flex-shrink-0 shadow-md">
-              <Lock size={26} />
+          <div className={`${isGraded ? 'bg-emerald-50 border-emerald-300 text-emerald-950' : 'bg-amber-50 border-amber-300 text-amber-950'} border-2 rounded-2xl p-5 flex items-start gap-4`}>
+            <div className={`w-12 h-12 ${isGraded ? 'bg-emerald-600' : 'bg-amber-500'} text-white rounded-2xl flex items-center justify-center flex-shrink-0 shadow-md`}>
+              {isGraded ? <Award size={26} /> : <Lock size={26} />}
             </div>
             <div>
               <h3 className="text-base font-black">
-                {isGraded ? '🎉 Évaluation corrigée par votre professeur' : '🔒 Copie définitivement transmise et verrouillée'}
+                {isGraded ? '🎉 Votre copie a été corrigée par votre enseignant' : '🔒 Copie définitivement transmise et verrouillée'}
               </h3>
-              <p className="text-xs text-amber-800 mt-1 leading-relaxed">
-                Votre évaluation pour le code <strong>{evaluation.accessCode}</strong> a été soumise avec succès.
-                Conformément aux règles d'examen, vous ne pouvez plus modifier vos réponses ni recommencer l'épreuve.
+              <p className={`text-xs ${isGraded ? 'text-emerald-900' : 'text-amber-800'} mt-1 leading-relaxed`}>
+                {isGraded
+                  ? `Consultez ci-dessous vos notes attribuées séparément pour chaque critère PEI (/8), les remarques sur chaque exercice ainsi que l'appréciation générale de votre professeur.`
+                  : `Votre évaluation pour le code ${evaluation.accessCode} a été soumise avec succès. Dès que votre enseignant aura terminé la correction, vous pourrez revenir avec ce même code pour consulter votre copie corrigée.`}
               </p>
-              {existingSubmission?.submittedAt && (
-                <span className="inline-block mt-2 text-[11px] font-semibold text-amber-700 bg-amber-100 px-2.5 py-0.5 rounded-full">
-                  Date de réception : {new Date(existingSubmission.submittedAt).toLocaleString('fr-FR')}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-2 mt-2">
+                {existingSubmission?.submittedAt && (
+                  <span className={`inline-block text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${isGraded ? 'text-emerald-800 bg-emerald-100' : 'text-amber-700 bg-amber-100'}`}>
+                    Remise le : {new Date(existingSubmission.submittedAt).toLocaleString('fr-FR')}
+                  </span>
+                )}
+                {isGraded && existingSubmission?.gradedAt && (
+                  <span className="inline-block text-[11px] font-semibold text-purple-800 bg-purple-100 px-2.5 py-0.5 rounded-full">
+                    Corrigée le : {new Date(existingSubmission.gradedAt).toLocaleString('fr-FR')}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
-          {/* Tableau des notes par critère si corrigé */}
+          {/* Tableau des notes séparées par critère si corrigé (JAMAIS de somme) */}
           {isGraded && (
             <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs">
-              <div className="flex items-center justify-between mb-4">
-                <h4 className="text-xs font-bold text-slate-500 uppercase tracking-wide">
-                  📊 Résultats de votre évaluation critériée
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <h4 className="text-xs font-bold text-slate-600 uppercase tracking-wide">
+                  📊 Résultats par critère PEI (notés séparément sur 8)
                 </h4>
-                <div className="bg-emerald-50 border border-emerald-300 text-emerald-900 px-3 py-1 rounded-xl text-xs font-black">
-                  Total : {existingSubmission.totalScore ?? 0} / {totalMax}
-                </div>
+                <span className="bg-purple-50 border border-purple-200 text-purple-900 px-3 py-1 rounded-xl text-[11px] font-bold">
+                  Barème officiel IB : /8 par critère
+                </span>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -2453,16 +2519,16 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                   const score = existingSubmission.criteriaScores?.[a.criterion];
                   const colors = CRITERION_COLORS[a.criterion] || CRITERION_COLORS.A;
                   return (
-                    <div key={a.criterion} className={`rounded-xl p-3 border ${colors.border} ${colors.bg}`}>
+                    <div key={a.criterion} className={`rounded-xl p-3.5 border-2 ${colors.border} ${colors.bg}`}>
                       <div className="flex items-center justify-between mb-1">
-                        <span className={`w-6 h-6 rounded-md ${colors.badge} text-white text-xs font-black flex items-center justify-center`}>
-                          {a.criterion}
+                        <span className={`px-2 py-0.5 rounded-md ${colors.badge} text-white text-xs font-black`}>
+                          Critère {a.criterion}
                         </span>
-                        <span className="text-xs font-bold text-slate-700">/{a.maxPoints || 8}</span>
+                        <span className="text-xs font-bold text-slate-600">/{a.maxPoints || 8}</span>
                       </div>
-                      <p className="text-[11px] font-semibold text-slate-700 truncate">{a.criterionName}</p>
-                      <p className="text-lg font-black mt-1" style={{ color: colors.badge }}>
-                        {score !== undefined ? `Niveau ${score}` : 'Non noté'}
+                      <p className="text-[11px] font-semibold text-slate-700 truncate mt-1">{a.criterionName}</p>
+                      <p className={`text-xl font-black mt-1.5 ${colors.text}`}>
+                        {score !== undefined ? `${score} / ${a.maxPoints || 8}` : 'Non noté'}
                       </p>
                     </div>
                   );
@@ -2471,8 +2537,8 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
 
               {existingSubmission.overallFeedback && (
                 <div className="mt-4 bg-purple-50/80 rounded-xl p-3.5 border border-purple-200 text-xs">
-                  <span className="font-bold text-purple-900 block mb-1">💬 Commentaire de l'enseignant :</span>
-                  <p className="text-slate-700 italic">"{existingSubmission.overallFeedback}"</p>
+                  <span className="font-bold text-purple-900 block mb-1">💬 Appréciation de l'enseignant :</span>
+                  <p className="text-slate-700 italic whitespace-pre-wrap">{existingSubmission.overallFeedback}</p>
                 </div>
               )}
             </div>
@@ -2566,10 +2632,10 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                       </div>
                     )}
 
-                    {isGraded && ans.teacherComment && (
+                    {isGraded && (ans.teacherComment || ans.aiFeedback) && (
                       <div className="bg-emerald-50 border border-emerald-200 p-2.5 rounded-xl text-xs text-emerald-900">
                         <span className="font-bold block text-[10px] uppercase">Remarque du professeur :</span>
-                        {ans.teacherComment}
+                        {ans.teacherComment || ans.aiFeedback}
                       </div>
                     )}
                   </div>

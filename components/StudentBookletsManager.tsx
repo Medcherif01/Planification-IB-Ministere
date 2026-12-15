@@ -713,9 +713,9 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                         <p className="font-semibold text-xs truncate">
                           {idx + 1}. {stu.name}
                         </p>
-                        <p className="text-[11px] text-slate-400 font-mono">
-                          {stu.studentNumber || `Élève #${idx + 1}`}
-                          {stu.birthDate && <span className="ml-1 text-[10px] text-slate-400 font-sans">· {stu.birthDate}</span>}
+                        <p className="text-[11px] text-slate-400">
+                          Élève #{idx + 1}
+                          {stu.birthDate && <span className="ml-1 text-[10px] text-slate-400">· {stu.birthDate}</span>}
                         </p>
                       </div>
                     </div>
@@ -788,8 +788,6 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Matricule : <span className="font-mono font-bold text-slate-700">{currentStudent.studentNumber || '—'}</span>
-                      <span className="mx-1.5 text-slate-300">•</span>
                       Né(e) le : <span className="font-semibold text-slate-700">{currentStudent.birthDate || currentBooklet.birthDate || 'Non renseignée'}</span>
                       <span className="mx-1.5 text-slate-300">•</span>
                       Classe : <span className="font-semibold text-blue-700">{selectedGrade}</span>

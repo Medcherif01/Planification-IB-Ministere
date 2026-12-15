@@ -227,8 +227,6 @@ export const GradedEvaluationsRecapModal: React.FC<GradedEvaluationsRecapModalPr
         'Critère B (/8)': g.criteriaScores.B ?? '',
         'Critère C (/8)': g.criteriaScores.C ?? '',
         'Critère D (/8)': g.criteriaScores.D ?? '',
-        'Total Niveaux': g.totalScore,
-        'Sur': g.maxTotalScore,
         'Appréciation Générale': g.overallFeedback,
         'Commentaires par question': detailedComments,
         'Corrigé par': g.gradedBy || 'Enseignant',
@@ -441,7 +439,6 @@ export const GradedEvaluationsRecapModal: React.FC<GradedEvaluationsRecapModalPr
                     <th className="px-2 py-3 text-center">Critère B (/8)</th>
                     <th className="px-2 py-3 text-center">Critère C (/8)</th>
                     <th className="px-2 py-3 text-center">Critère D (/8)</th>
-                    <th className="px-3 py-3 text-center">Total Niveaux</th>
                     <th className="px-4 py-3">Appréciation Générale & Commentaires</th>
                   </tr>
                 </thead>
@@ -547,13 +544,6 @@ export const GradedEvaluationsRecapModal: React.FC<GradedEvaluationsRecapModalPr
                             )}
                           </td>
 
-                          {/* Total Score */}
-                          <td className="px-3 py-3 text-center">
-                            <span className="font-black text-xs text-purple-950 bg-purple-100 px-2.5 py-1 rounded-lg border border-purple-200">
-                              {row.totalScore} / {row.maxTotalScore}
-                            </span>
-                          </td>
-
                           {/* Commentaires & Appréciation */}
                           <td className="px-4 py-3 max-w-[280px]">
                             {row.overallFeedback ? (
@@ -578,7 +568,7 @@ export const GradedEvaluationsRecapModal: React.FC<GradedEvaluationsRecapModalPr
                         {/* Rangée extensible avec les détails complets des commentaires */}
                         {isExpanded && (
                           <tr className="bg-emerald-50/40 border-b border-emerald-100">
-                            <td colSpan={11} className="p-4 pl-12 space-y-3">
+                            <td colSpan={10} className="p-4 pl-12 space-y-3">
                               {row.overallFeedback && (
                                 <div className="bg-white p-3.5 rounded-xl border border-emerald-200 shadow-2xs">
                                   <h6 className="font-bold text-xs text-emerald-950 flex items-center gap-1.5 mb-1">

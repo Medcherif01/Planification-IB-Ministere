@@ -806,25 +806,34 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
               </div>
             </div>
 
-            {/* Note finale si copie corrigée */}
+            {/* Notes séparées par critère si copie corrigée (sans somme cumulée) */}
             {isCorrectedCopy ? (
-              <div className="border-2 border-purple-800 bg-purple-50 rounded-lg px-3.5 py-1.5 text-center min-w-[95px] shrink-0">
-                <span className="block text-[9px] font-bold text-purple-800 uppercase tracking-wider">
-                  {isEn ? 'Final Mark' : 'Note Finale'}
+              <div className="border-2 border-purple-800 bg-purple-50 rounded-lg px-3 py-1.5 text-center min-w-[125px] shrink-0">
+                <span className="block text-[9px] font-bold text-purple-800 uppercase tracking-wider mb-1">
+                  {isEn ? 'MYP Criteria Marks' : 'Notes par Critère'}
                 </span>
-                <span className="text-xl font-black text-purple-950 leading-tight">{totalScoreObtained} / {totalMaxPoints}</span>
-                <span className="block text-[9px] font-semibold text-purple-700">
-                  {isEn ? 'MYP Level' : 'Niveau PEI'}
-                </span>
+                <div className="flex flex-wrap items-center justify-center gap-1">
+                  {(evaluation.assessments || []).map(a => {
+                    const sc = submission?.criteriaScores?.[a.criterion];
+                    return (
+                      <span
+                        key={a.criterion}
+                        className="inline-block px-1.5 py-0.5 bg-white border border-purple-300 rounded text-[11px] font-black text-purple-950"
+                      >
+                        {a.criterion} : {sc !== undefined ? `${sc}/${a.maxPoints || 8}` : '—'}
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
             ) : (
-              <div className="border border-slate-300 bg-slate-50 rounded-lg px-3.5 py-1.5 text-center min-w-[95px] shrink-0">
+              <div className="border border-slate-300 bg-slate-50 rounded-lg px-3.5 py-1.5 text-center min-w-[105px] shrink-0">
                 <span className="block text-[9px] font-bold text-slate-500 uppercase">
-                  {isEn ? 'Total Scale' : 'Barème Total'}
+                  {isEn ? 'MYP Scale' : 'Barème PEI'}
                 </span>
-                <span className="text-lg font-black text-slate-800 leading-tight">/ {totalMaxPoints}</span>
+                <span className="text-lg font-black text-slate-800 leading-tight">/ 8</span>
                 <span className="block text-[9px] text-slate-500">
-                  {isEn ? 'MYP Scale 1-8' : 'PEI Barème 8'}
+                  {isEn ? 'Per criterion' : 'Par critère'}
                 </span>
               </div>
             )}

@@ -2292,7 +2292,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                         <th className="px-4 py-3">Matricule</th>
                         <th className="px-4 py-3">Date de remise</th>
                         <th className="px-4 py-3">Statut de correction</th>
-                        <th className="px-4 py-3">Note obtenue</th>
+                        <th className="px-4 py-3">Notes par critère (/8)</th>
                         <th className="px-4 py-3 text-right">Actions rapides</th>
                       </tr>
                     </thead>
@@ -2314,10 +2314,14 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                           const isInProgress = sub.status === 'in_progress';
                           const isAutoClosed = Boolean(sub.autoClosed);
                           const displayDate = sub.lastAutoSavedAt || sub.submittedAt;
-                          const totalMax = (selectedEvaluation.assessments || []).reduce((acc, a) => acc + (a.maxPoints || 8), 0);
                           const studentKey = (sub.studentName || sub.studentNumber || '').trim().toLowerCase();
                           const bestScore = studentBestScores.get(studentKey);
                           const isBest = isGraded && bestScore !== undefined && sub.totalScore === bestScore;
+                          const critScoresList = (selectedEvaluation.assessments || []).map(a => ({
+                            letter: a.criterion,
+                            max: a.maxPoints || 8,
+                            score: sub.criteriaScores?.[a.criterion],
+                          }));
 
                           return (
                             <tr key={sub.id} className="hover:bg-emerald-50/40 transition">
@@ -2362,9 +2366,21 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                   )}
                                 </div>
                               </td>
-                              <td className="px-4 py-3 font-black text-slate-900 text-sm">
+                              <td className="px-4 py-3 font-black text-slate-900 text-xs">
                                 {isGraded ? (
-                                  <span className="text-emerald-700">{sub.totalScore ?? 0} / {totalMax}</span>
+                                  <div className="flex flex-wrap items-center gap-1">
+                                    {critScoresList.map(cs => {
+                                      const cColors = CRITERION_COLORS[cs.letter] || CRITERION_COLORS.A;
+                                      return (
+                                        <span
+                                          key={cs.letter}
+                                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-black ${cColors.bg} ${cColors.border} ${cColors.text}`}
+                                        >
+                                          {cs.letter} : {cs.score !== undefined ? `${cs.score}/${cs.max}` : '—'}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
                                 ) : (
                                   <span className="text-slate-400">—</span>
                                 )}
@@ -2645,7 +2661,9 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                           : 'bg-amber-100 text-amber-800'
                                       }`}>
                                         {isGraded
-                                          ? `${sub.totalScore ?? 0}/${totalPoints}`
+                                          ? (ev.assessments || [])
+                                              .map(a => `${a.criterion}:${sub.criteriaScores?.[a.criterion] ?? '—'}/${a.maxPoints || 8}`)
+                                              .join(' · ')
                                           : isInProgress
                                           ? '💾 En cours'
                                           : sub.autoClosed
@@ -3395,13 +3413,24 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                 {/* Grille de saisie des notes par critère */}
                 <div className="bg-purple-50/60 border border-purple-200 rounded-2xl p-5">
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <h4 className="text-xs font-black uppercase text-purple-900 tracking-wide">
-                      🎯 Niveaux de réalisation par critère (Échelle discrète 1-8 PEI)
+                      🎯 Niveaux de réalisation séparés par critère (Échelle discrète 1-8 PEI — sans somme)
                     </h4>
-                    <span className="text-xs font-bold text-purple-700">
-                      Total : {Object.values(editedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0)} / {(selectedEvaluation.assessments || []).reduce((acc, a) => acc + (a.maxPoints || 8), 0)} pts
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(selectedEvaluation.assessments || []).map(a => {
+                        const cColors = CRITERION_COLORS[a.criterion] || CRITERION_COLORS.A;
+                        const sc = editedCriteriaScores[a.criterion];
+                        return (
+                          <span
+                            key={a.criterion}
+                            className={`text-[11px] font-black px-2 py-0.5 rounded-md border ${cColors.bg} ${cColors.border} ${cColors.text}`}
+                          >
+                            Critère {a.criterion} : {sc !== undefined && sc > 0 ? `${sc}/${a.maxPoints || 8}` : '—'}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
 
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -5919,7 +5948,11 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     <span className="text-slate-500 font-semibold">Statut :</span>
                     <span className="font-bold text-slate-800">
                       {submissionToDelete.status === 'graded'
-                        ? `Corrigée (${submissionToDelete.totalScore ?? 0} pts)`
+                        ? `Corrigée (${
+                            Object.entries(submissionToDelete.criteriaScores || {})
+                              .map(([c, v]) => `${c}: ${v}/8`)
+                              .join(' · ') || 'notée'
+                          })`
                         : 'En attente de correction'}
                     </span>
                   </div>
