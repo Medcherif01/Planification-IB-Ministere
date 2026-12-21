@@ -13,6 +13,7 @@ import { isEnglishSubject } from '../services/criterialQuestionGeneratorService'
 import VirtualTabletKeyboard from './VirtualTabletKeyboard';
 import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
+import FillBlanksDragTextWidget, { hasInlineBlankPlaceholders } from './FillBlanksDragTextWidget';
 import DesignWorkUploader from './DesignWorkUploader';
 import {
   resolveArtworkOrImage,
@@ -3479,22 +3480,27 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                         )}
 
                         {/* Énoncé global / Contexte de l'exercice */}
-                        {ex.content && (
-                          <div className="bg-gradient-to-br from-slate-50 via-white to-indigo-50/30 p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 border-l-4 border-l-indigo-600 shadow-2xs space-y-2">
-                            <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70">
-                              <span className="text-[11px] font-black uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
-                                <span>📖</span>
-                                <span>{isEn ? 'Task Context & Instructions' : 'Mise en situation & Consigne'}</span>
-                              </span>
-                              {hasSubQuestions && (
-                                <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
-                                  {isEn ? `${subQuestions.length} structured questions below` : `${subQuestions.length} questions structurées ci-dessous`}
+                        {ex.content &&
+                          !(
+                            !hasSubQuestions &&
+                            ex.type === 'fill_blanks' &&
+                            hasInlineBlankPlaceholders(ex.content)
+                          ) && (
+                            <div className="bg-gradient-to-br from-slate-50 via-white to-indigo-50/30 p-4 sm:p-5 rounded-2xl border-2 border-slate-200/90 border-l-4 border-l-indigo-600 shadow-2xs space-y-2">
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200/70">
+                                <span className="text-[11px] font-black uppercase tracking-wider text-indigo-900 flex items-center gap-1.5">
+                                  <span>📖</span>
+                                  <span>{isEn ? 'Task Context & Instructions' : 'Mise en situation & Consigne'}</span>
                                 </span>
-                              )}
+                                {hasSubQuestions && (
+                                  <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded-md border border-indigo-200">
+                                    {isEn ? `${subQuestions.length} structured questions below` : `${subQuestions.length} questions structurées ci-dessous`}
+                                  </span>
+                                )}
+                              </div>
+                              <RichExerciseContent content={ex.content} />
                             </div>
-                            <RichExerciseContent content={ex.content} />
-                          </div>
-                        )}
+                          )}
 
                         {/* MODULE INTERACTIF ÉLÈVE : TABLEAU À REMPLIR, ÉTIQUETTES À DÉPLACER OU LABORATOIRE VIRTUEL */}
                         {ex.interactiveModule && (
@@ -3544,7 +3550,15 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                         {sub.label || `${sIdx + 1})`}
                                       </span>
                                       <div className="font-bold text-sm sm:text-base text-slate-900 leading-snug">
-                                        <RichExerciseContent content={sub.content || `Sous-question ${sIdx + 1}`} />
+                                        {subQType === 'fill_blanks' && hasInlineBlankPlaceholders(sub.content) ? (
+                                          <span className="text-indigo-900">
+                                            {isEn
+                                              ? 'Drag each word label into the matching blank in the text below:'
+                                              : 'Glissez chaque étiquette de mot dans le bon emplacement du texte ci-dessous :'}
+                                          </span>
+                                        ) : (
+                                          <RichExerciseContent content={sub.content || `Sous-question ${sIdx + 1}`} />
+                                        )}
                                       </div>
                                     </div>
                                     <span className="text-[11px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded-md border border-slate-200 flex-shrink-0">
@@ -3645,66 +3659,18 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                     );
                                   })()}
 
-                                  {/* A-TER. COMPLÉTER LES VIDES PAR DES MOTS DONNÉS (SOUS-QUESTION) */}
+                                  {/* A-TER. COMPLÉTER LE TEXTE PAR ÉTIQUETTES À GLISSER (SOUS-QUESTION) */}
                                   {subQType === 'fill_blanks' && (() => {
                                     const wordBank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content || ex.content);
-                                    const slotCount = countFillBlanksSlots(sub.content || ex.content, wordBank.length);
-                                    const blankMap = parseFillBlanksAnswerMap(subAnswer, slotCount);
-                                    const usedWords = new Set(Object.values(blankMap).map(v => v.trim().toLowerCase()).filter(Boolean));
                                     return (
-                                      <div className="space-y-3 pt-1 bg-cyan-50/60 border-2 border-cyan-200 rounded-xl p-3.5">
-                                        <div className="space-y-1.5">
-                                          <label className="text-xs font-black text-cyan-950 uppercase tracking-wide flex items-center gap-1.5">
-                                            <span>🔤</span>
-                                            <span>{isEn ? 'Word Bank — Click a word to place it in the next blank:' : 'Mots donnés — Cliquez sur un mot pour le placer dans le prochain vide :'}</span>
-                                          </label>
-                                          <div className="flex flex-wrap gap-1.5">
-                                            {wordBank.map((word, wIdx) => {
-                                              const isUsed = usedWords.has(word.trim().toLowerCase());
-                                              return (
-                                                <button
-                                                  key={wIdx}
-                                                  type="button"
-                                                  onClick={() => {
-                                                    const firstEmpty = Array.from({ length: slotCount }, (_, i) => i).find(
-                                                      i => !(blankMap[i] || '').trim()
-                                                    );
-                                                    const targetIdx = firstEmpty !== undefined ? firstEmpty : slotCount - 1;
-                                                    const nextMap = { ...blankMap, [targetIdx]: word };
-                                                    handleResponseChange(subKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
-                                                  }}
-                                                  className={`px-2.5 py-1 rounded-lg text-xs font-black border transition ${
-                                                    isUsed
-                                                      ? 'bg-emerald-100 border-emerald-300 text-emerald-900 line-through opacity-75'
-                                                      : 'bg-white border-cyan-300 text-cyan-950 hover:bg-cyan-100 shadow-2xs'
-                                                  }`}
-                                                >
-                                                  {word}
-                                                </button>
-                                              );
-                                            })}
-                                          </div>
-                                        </div>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                          {Array.from({ length: slotCount }, (_, bIdx) => (
-                                            <div key={bIdx} className="bg-white border border-cyan-200 rounded-xl p-2 flex items-center gap-2">
-                                              <span className="w-6 h-6 rounded-md bg-cyan-700 text-white text-[11px] font-black flex items-center justify-center flex-shrink-0">
-                                                {bIdx + 1}
-                                              </span>
-                                              <input
-                                                type="text"
-                                                value={blankMap[bIdx] || ''}
-                                                onChange={e => {
-                                                  const nextMap = { ...blankMap, [bIdx]: e.target.value };
-                                                  handleResponseChange(subKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
-                                                }}
-                                                placeholder={isEn ? `Blank ${bIdx + 1}...` : `Mot pour le vide ${bIdx + 1}...`}
-                                                className="flex-1 px-2.5 py-1.5 bg-slate-50 focus:bg-white border border-slate-200 focus:border-cyan-500 rounded-lg text-xs font-bold text-slate-900 outline-none"
-                                              />
-                                            </div>
-                                          ))}
-                                        </div>
-                                      </div>
+                                      <FillBlanksDragTextWidget
+                                        content={sub.content || ex.content}
+                                        wordBank={wordBank}
+                                        currentAnswer={subAnswer}
+                                        onChangeAnswer={val => handleResponseChange(subKey, val)}
+                                        isEn={isEn}
+                                        compact
+                                      />
                                     );
                                   })()}
 
@@ -4079,72 +4045,18 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               </div>
                             )}
 
-                            {/* TYPE COMPLÉTER LES VIDES PAR DES MOTS DONNÉS */}
+                            {/* TYPE COMPLÉTER LE TEXTE PAR ÉTIQUETTES À GLISSER */}
                             {ex.type === 'fill_blanks' && (() => {
                               const answerKey = `${activeAssessment.criterion}_${exIdx}`;
                               const wordBank = getNormalizedWordBank(ex.wordBank, ex.content);
-                              const slotCount = countFillBlanksSlots(ex.content, wordBank.length);
-                              const blankMap = parseFillBlanksAnswerMap(answers[answerKey] || '', slotCount);
-                              const usedWords = new Set(Object.values(blankMap).map(v => v.trim().toLowerCase()).filter(Boolean));
                               return (
-                                <div className="space-y-3 pt-1 bg-cyan-50/60 border-2 border-cyan-200 rounded-2xl p-4">
-                                  <div className="space-y-2">
-                                    <div className="flex items-center justify-between gap-2 flex-wrap">
-                                      <label className="text-xs font-black text-cyan-950 uppercase tracking-wide flex items-center gap-1.5">
-                                        <span>🔤</span>
-                                        <span>{isEn ? 'Word Bank — Click a word to fill the next blank:' : 'Banque de mots donnés — Cliquez sur un mot pour compléter les vides :'}</span>
-                                      </label>
-                                      <span className="text-[11px] font-bold text-cyan-800 bg-white px-2.5 py-0.5 rounded-full border border-cyan-200">
-                                        {slotCount} {isEn ? 'blanks' : 'vides à compléter'}
-                                      </span>
-                                    </div>
-                                    <div className="flex flex-wrap gap-2">
-                                      {wordBank.map((word, wIdx) => {
-                                        const isUsed = usedWords.has(word.trim().toLowerCase());
-                                        return (
-                                          <button
-                                            key={wIdx}
-                                            type="button"
-                                            onClick={() => {
-                                              const firstEmpty = Array.from({ length: slotCount }, (_, i) => i).find(
-                                                i => !(blankMap[i] || '').trim()
-                                              );
-                                              const targetIdx = firstEmpty !== undefined ? firstEmpty : slotCount - 1;
-                                              const nextMap = { ...blankMap, [targetIdx]: word };
-                                              handleResponseChange(answerKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
-                                            }}
-                                            className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 transition ${
-                                              isUsed
-                                                ? 'bg-emerald-100 border-emerald-300 text-emerald-900 line-through opacity-75'
-                                                : 'bg-white border-cyan-300 text-cyan-950 hover:bg-cyan-100 shadow-2xs'
-                                            }`}
-                                          >
-                                            {word}
-                                          </button>
-                                        );
-                                      })}
-                                    </div>
-                                  </div>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                    {Array.from({ length: slotCount }, (_, bIdx) => (
-                                      <div key={bIdx} className="bg-white border border-cyan-200 rounded-xl p-2.5 flex items-center gap-2.5 shadow-2xs">
-                                        <span className="w-7 h-7 rounded-lg bg-cyan-700 text-white text-xs font-black flex items-center justify-center flex-shrink-0">
-                                          {bIdx + 1}
-                                        </span>
-                                        <input
-                                          type="text"
-                                          value={blankMap[bIdx] || ''}
-                                          onChange={e => {
-                                            const nextMap = { ...blankMap, [bIdx]: e.target.value };
-                                            handleResponseChange(answerKey, serializeFillBlanksAnswerMap(nextMap, slotCount));
-                                          }}
-                                          placeholder={isEn ? `Word for blank ${bIdx + 1}...` : `Mot pour le vide ${bIdx + 1}...`}
-                                          className="flex-1 px-3 py-2 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-cyan-500 rounded-xl text-sm font-bold text-slate-900 outline-none transition"
-                                        />
-                                      </div>
-                                    ))}
-                                  </div>
-                                </div>
+                                <FillBlanksDragTextWidget
+                                  content={ex.content}
+                                  wordBank={wordBank}
+                                  currentAnswer={answers[answerKey] || ''}
+                                  onChangeAnswer={val => handleResponseChange(answerKey, val)}
+                                  isEn={isEn}
+                                />
                               );
                             })()}
 

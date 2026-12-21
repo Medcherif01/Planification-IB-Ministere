@@ -33,6 +33,7 @@ export interface GenerateQuestionOptions {
     | 'open'
     | 'subquestions'
     | 'fill_in_blanks'
+    | 'table'
     | 'drawing'
     | 'labeling'
     | 'geometry'
@@ -61,16 +62,32 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
     labelFr: 'QCM (4 choix)',
     labelEn: 'Multiple Choice (4 options)',
     icon: '☑️',
-    descFr: '4 propositions (A, B, C, D) avec une seule bonne réponse et justification',
-    descEn: '4 options (A, B, C, D) with one correct answer and explanation',
+    descFr: '4 propositions générées automatiquement selon l’exercice (A, B, C, D) et bonne réponse',
+    descEn: '4 contextual options (A, B, C, D) automatically generated from the exercise',
   },
   {
     id: 'true_false',
     labelFr: 'Vrai ou Faux',
     labelEn: 'True or False',
     icon: '⚖️',
-    descFr: 'Affirmation ciblée à évaluer avec justification obligatoire',
-    descEn: 'Targeted statement to evaluate with mandatory justification',
+    descFr: 'Affirmation ciblée générée automatiquement selon l’exercice avec justification',
+    descEn: 'Targeted contextual statement automatically generated with justification',
+  },
+  {
+    id: 'fill_in_blanks',
+    labelFr: 'Remplir avec étiquettes (glisser-déposer)',
+    labelEn: 'Fill in the Blanks (Drag & Drop Labels)',
+    icon: '🔤',
+    descFr: 'Texte à trous + étiquettes de mots générées selon l’exercice à glisser aux bons endroits',
+    descEn: 'Cloze text + contextual draggable word labels generated from the exercise',
+  },
+  {
+    id: 'table',
+    labelFr: 'Tableau à compléter',
+    labelEn: 'Fillable Interactive Table',
+    icon: '📊',
+    descFr: 'Tableau interactif avec colonnes, lignes et cases [...] générés automatiquement selon l’exercice',
+    descEn: 'Interactive table with columns, rows and [...] blanks automatically generated for the exercise',
   },
   {
     id: 'subquestions',
@@ -87,14 +104,6 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
     icon: '📝',
     descFr: 'Question ouverte exigeant analyse, explication ou démarche détaillée',
     descEn: 'Open-ended prompt requiring in-depth reasoning, analysis or problem-solving steps',
-  },
-  {
-    id: 'fill_in_blanks',
-    labelFr: 'Compléter les vides (mots donnés)',
-    labelEn: 'Fill in the Blanks (Word Bank)',
-    icon: '🔤',
-    descFr: 'Texte à trous avec banque de mots donnés à replacer par l’élève',
-    descEn: 'Fill-in-the-blank passage with a provided word bank for the student',
   },
   {
     id: 'drawing',
@@ -319,8 +328,23 @@ ${
     : ''
 }
 ${
+  options.questionType === 'multiple_choice'
+    ? '\nMCQ REQUIREMENT: Automatically generate 4 distinct, realistic, exercise-specific choices in "options" (NEVER generic placeholders) and specify the exact matching answer in "correctAnswer".\n'
+    : ''
+}
+${
+  options.questionType === 'true_false'
+    ? '\nTRUE/FALSE REQUIREMENT: Automatically write a concrete, unambiguous statement directly tied to this exercise/unit inside "content" for the student to judge as True or False (with brief justification), and set "correctAnswer" to "True" or "False".\n'
+    : ''
+}
+${
   options.questionType === 'fill_in_blanks'
-    ? '\nFILL-IN-THE-BLANKS REQUIREMENT: Include 3 to 5 clear blanks written as "___" inside "content", and provide the corresponding given terms in "wordBank" (shuffled).\n'
+    ? '\nFILL-IN-THE-BLANKS (DRAG & DROP LABELS) REQUIREMENT: Write a cohesive contextual passage directly tied to this exercise with 4 to 6 key missing words strictly marked as "___" inside "content", and provide those exact missing words (shuffled) in "wordBank" so the student can drag each word label into the right blank to complete the text.\n'
+    : ''
+}
+${
+  options.questionType === 'table'
+    ? '\nINTERACTIVE FILLABLE TABLE REQUIREMENT: Automatically generate an "interactiveTable" object directly tailored to this exercise with 3 to 4 contextual "tableHeaders" and 3 to 5 "tableRows" where the first column (and known exercise data) contains real exercise items and the cells to be completed by the student are written strictly as "[...]".\n'
     : ''
 }
 ${
@@ -337,12 +361,26 @@ ${
 Output JSON schema:
 {
   "title": "Task ${taskNum}: [Concise English Title]",
-  "content": "[Clear English question stimulus and instructions]",
+  "content": "[Clear English question stimulus and instructions${options.questionType === 'fill_in_blanks' ? ' with 4 to 6 ___ blanks' : ''}]",
   "type": "${expectedExerciseType}",
-  "options": [${expectedExerciseType === 'multiple_choice' ? '"Option A", "Option B", "Option C", "Option D"' : ''}],
+  "options": [${expectedExerciseType === 'multiple_choice' ? '"Contextual Option A", "Contextual Option B", "Contextual Option C", "Contextual Option D"' : ''}],
   "wordBank": [${expectedExerciseType === 'fill_blanks' ? '"term1", "term2", "term3", "term4"' : ''}],
-  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Label 1", "Label 2", "Label 3", "Label 4"' : ''}],
-  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'True (or False)' : expectedExerciseType === 'multiple_choice' ? 'Option A' : ''}",
+  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Label 1", "Label 2", "Label 3", "Label 4"' : ''}],${
+    options.questionType === 'table'
+      ? `
+  "interactiveTable": {
+    "title": "Table to Complete — [Exercise Focus]",
+    "instructions": "Complete the empty cells [...] in the table below.",
+    "tableHeaders": ["Contextual Column 1", "Contextual Column 2", "Contextual Column 3"],
+    "tableRows": [
+      ["Exercise Item 1", "[...]", "[...]"],
+      ["Exercise Item 2", "[...]", "[...]"],
+      ["Exercise Item 3", "[...]", "[...]"]
+    ]
+  },`
+      : ''
+  }
+  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'True' : expectedExerciseType === 'multiple_choice' ? 'Contextual Option A' : ''}",
   "answer": "[Detailed model answer, correction points, and marking criteria in English]",
   "subQuestions": [
 ${subQuestionsSchemaSample}
@@ -391,7 +429,17 @@ ${
 }
 ${
   options.questionType === 'fill_in_blanks'
-    ? '\nEXIGENCE TEXTE À TROUS (MOTS DONNÉS) : Rédige un paragraphe clair contenant 3 à 5 blancs marqués par "___" dans "content", et renseigne "wordBank" avec les mots donnés (dans le désordre) à replacer par l’élève.\n'
+    ? '\nEXIGENCE TEXTE À TROUS (ÉTIQUETTES À GLISSER) : Rédige un texte cohérent et complet directement lié à l’exercice/unité contenant 4 à 6 mots-clés manquants remplacés strictement par "___" dans "content", et renseigne "wordBank" avec exactement ces mots manquants (mélangés dans le désordre) afin que l’élève glisse chaque étiquette à l’endroit convenable pour compléter le texte.\n'
+    : ''
+}
+${
+  options.questionType === 'table'
+    ? '\nEXIGENCE TABLEAU INTERACTIF À COMPLÉTER : Génère automatiquement un objet "interactiveTable" 100% adapté à cet exercice avec 3 à 4 colonnes pertinentes ("tableHeaders") et 3 à 5 lignes ("tableRows") contenant de vraies données/éléments de l’exercice dans la première colonne et "[...]" dans les cellules que l’élève doit compléter.\n'
+    : ''
+}
+${
+  options.questionType === 'true_false'
+    ? '\nEXIGENCE VRAI OU FAUX : Génère automatiquement une affirmation précise, claire et directement liée à cet exercice/unité dans "content" que l’élève jugera par Vrai ou Faux (avec demande de brève justification), et précise exactement "Vrai" ou "Faux" dans "correctAnswer".\n'
     : ''
 }
 ${
@@ -406,19 +454,33 @@ ${
 }
 ${
   options.questionType === 'multiple_choice'
-    ? '\nEXIGENCE QCM : Fournis IMPÉRATIVEMENT 4 propositions distinctes (A, B, C, D) dans "options" et précise la bonne réponse exacte dans "correctAnswer".\n'
+    ? '\nEXIGENCE QCM : Génère automatiquement 4 propositions distinctes, réalistes et directement liées à l’exercice (A, B, C, D) dans "options" (JAMAIS de texte générique) et précise la bonne réponse exacte dans "correctAnswer".\n'
     : ''
 }
 
 Schéma JSON attendu :
 {
   "title": "Tâche ${taskNum} : [Titre concis et explicite]",
-  "content": "<p><strong>Mise en situation :</strong> [Énoncé détaillé, tableau de données ou texte à trous en HTML propre]</p><p><strong>Consigne :</strong> [Consigne claire avec verbes directifs de l'IB]</p>",
+  "content": "<p><strong>Mise en situation :</strong> [Énoncé détaillé${options.questionType === 'fill_in_blanks' ? ' ou texte à trous avec 4 à 6 blancs marqués strictement par ___' : ''}]</p><p><strong>Consigne :</strong> [Consigne claire avec verbes directifs de l'IB]</p>",
   "type": "${expectedExerciseType}",
-  "options": [${expectedExerciseType === 'multiple_choice' ? '"Proposition A", "Proposition B", "Proposition C", "Proposition D"' : ''}],
+  "options": [${expectedExerciseType === 'multiple_choice' ? '"Proposition contextuelle A", "Proposition contextuelle B", "Proposition contextuelle C", "Proposition contextuelle D"' : ''}],
   "wordBank": [${expectedExerciseType === 'fill_blanks' ? '"mot 1", "mot 2", "mot 3", "mot 4"' : ''}],
-  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Légende 1", "Légende 2", "Légende 3", "Légende 4"' : ''}],
-  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'Vrai (ou Faux)' : expectedExerciseType === 'multiple_choice' ? 'Proposition A' : ''}",
+  "legendPrompts": [${expectedExerciseType === 'labeling' ? '"Légende 1", "Légende 2", "Légende 3", "Légende 4"' : ''}],${
+    options.questionType === 'table'
+      ? `
+  "interactiveTable": {
+    "title": "Tableau à compléter — [Thème exact de l'exercice]",
+    "instructions": "Complétez les cases [...] dans le tableau ci-dessous.",
+    "tableHeaders": ["Colonne contextuelle 1", "Colonne contextuelle 2", "Colonne contextuelle 3"],
+    "tableRows": [
+      ["Élément concret 1", "[...]", "[...]"],
+      ["Élément concret 2", "[...]", "[...]"],
+      ["Élément concret 3", "[...]", "[...]"]
+    ]
+  },`
+      : ''
+  }
+  "correctAnswer": "${expectedExerciseType === 'true_false' ? 'Vrai' : expectedExerciseType === 'multiple_choice' ? 'Proposition contextuelle A' : ''}",
   "answer": "<p>[Corrigé type détaillé avec éléments de réponse et barème de notation]</p>",
   "subQuestions": [
 ${subQuestionsSchemaSample}
@@ -558,6 +620,61 @@ ${subQuestionsSchemaSample}
           : ['Légende 1', 'Légende 2', 'Légende 3', 'Légende 4'];
     }
 
+    let normalizedInteractiveModule: AssessmentExercise['interactiveModule'] | undefined;
+    if (options.questionType === 'table' || parsed.interactiveTable) {
+      const rawT = parsed.interactiveTable || {};
+      const headers: string[] =
+        Array.isArray(rawT.tableHeaders) && rawT.tableHeaders.length >= 2
+          ? rawT.tableHeaders.map((h: any) => stripHtmlTags(String(h)).trim()).filter(Boolean)
+          : isEn
+          ? ['Element / Concept', 'Analysis / Value', 'Justification']
+          : ['Élément / Donnée', 'Analyse / Valeur', 'Justification'];
+
+      const rawRows: string[][] =
+        Array.isArray(rawT.tableRows) && rawT.tableRows.length >= 2
+          ? rawT.tableRows.map((row: any) => {
+              const arr = Array.isArray(row) ? row.map((c: any) => stripHtmlTags(String(c ?? '')).trim()) : [];
+              while (arr.length < headers.length) arr.push('[...]');
+              return arr.slice(0, headers.length);
+            })
+          : [
+              [isEn ? 'Case 1' : 'Élément 1', ...Array(headers.length - 1).fill('[...]')],
+              [isEn ? 'Case 2' : 'Élément 2', ...Array(headers.length - 1).fill('[...]')],
+              [isEn ? 'Case 3' : 'Élément 3', ...Array(headers.length - 1).fill('[...]')],
+            ];
+
+      const normalizedRows = rawRows.map(row =>
+        row.some(c => !c || c.includes('[...]')) ? row : [...row.slice(0, row.length - 1), '[...]']
+      );
+
+      normalizedInteractiveModule = {
+        type: 'table',
+        title:
+          stripHtmlTags(rawT.title || '') ||
+          (isEn ? `Interactive Table — ${cleanTitle}` : `Tableau à compléter — ${cleanTitle}`),
+        instructions:
+          stripHtmlTags(rawT.instructions || '') ||
+          (isEn
+            ? 'Complete the empty cells [...] in the table below.'
+            : 'Complétez les cases [...] dans le tableau ci-dessous.'),
+        tableHeaders: headers,
+        tableRows: normalizedRows,
+      };
+    }
+
+    let normalizedCorrectAnswer = parsed.correctAnswer
+      ? stripHtmlTags(String(parsed.correctAnswer)).trim()
+      : undefined;
+    if (resolvedType === 'true_false') {
+      const tfPair = isEn ? ['True', 'False'] : ['Vrai', 'Faux'];
+      const lower = (normalizedCorrectAnswer || '').toLowerCase();
+      normalizedCorrectAnswer = lower.includes('faux') || lower.includes('false') ? tfPair[1] : tfPair[0];
+    } else if (resolvedType === 'multiple_choice' && normalizedOptions && normalizedOptions.length > 0) {
+      if (!normalizedCorrectAnswer || !normalizedOptions.includes(normalizedCorrectAnswer)) {
+        normalizedCorrectAnswer = normalizedOptions[0];
+      }
+    }
+
     const exercise: AssessmentExercise = {
       title: cleanTitle,
       content: cleanContent,
@@ -574,7 +691,8 @@ ${subQuestionsSchemaSample}
       options: normalizedOptions,
       wordBank: normalizedWordBank,
       legendPrompts: normalizedLegends,
-      correctAnswer: parsed.correctAnswer ? stripHtmlTags(String(parsed.correctAnswer)) : undefined,
+      interactiveModule: normalizedInteractiveModule,
+      correctAnswer: normalizedCorrectAnswer,
       answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : undefined,
       difficulty:
         options.difficulty === 'approfondi' ? 'difficile' : options.difficulty,

@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { InteractiveExerciseModule, InteractiveDropZone } from '../types';
-import { Table, Tag, FlaskConical, Plus, Trash2, Check, RefreshCw, Zap, Eye, Sliders } from 'lucide-react';
+import { Table, Tag, FlaskConical, Plus, Trash2, Check, RefreshCw, Zap, Eye, Sliders, Sparkles, Loader2 } from 'lucide-react';
 
 interface InteractiveExerciseWidgetsProps {
   module?: InteractiveExerciseModule;
@@ -9,6 +9,8 @@ interface InteractiveExerciseWidgetsProps {
   onUpdateAnswer?: (newAnswer: string) => void;
   isTeacherEditMode?: boolean;
   onUpdateModule?: (newModule: InteractiveExerciseModule | undefined) => void;
+  onGenerateTableWithAI?: () => void | Promise<void>;
+  isGeneratingTable?: boolean;
   readOnly?: boolean;
 }
 
@@ -72,6 +74,8 @@ export const InteractiveExerciseWidgets: React.FC<InteractiveExerciseWidgetsProp
   onUpdateAnswer,
   isTeacherEditMode = false,
   onUpdateModule,
+  onGenerateTableWithAI,
+  isGeneratingTable = false,
   readOnly = false,
 }) => {
   const isEn = /english|anglais|acquisition/i.test(subject);
@@ -194,15 +198,30 @@ export const InteractiveExerciseWidgets: React.FC<InteractiveExerciseWidgetsProp
           <div className="flex items-center gap-1.5 flex-wrap">
             <button
               type="button"
-              onClick={() => onUpdateModule(createDefaultInteractiveModule('table', subject))}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition ${
+              disabled={isGeneratingTable}
+              onClick={() => {
+                if (onGenerateTableWithAI) {
+                  onGenerateTableWithAI();
+                } else {
+                  onUpdateModule(createDefaultInteractiveModule('table', subject));
+                }
+              }}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition disabled:opacity-60 ${
                 module?.type === 'table'
                   ? 'bg-emerald-600 text-white border-emerald-700 shadow-xs'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-emerald-50'
               }`}
             >
-              <Table size={13} />
-              <span>{isEn ? 'Fillable Table' : '📊 Tableau à remplir'}</span>
+              {isGeneratingTable ? <Loader2 size={13} className="animate-spin" /> : <Table size={13} />}
+              <span>
+                {isGeneratingTable
+                  ? isEn
+                    ? 'Generating table...'
+                    : 'Génération du tableau...'
+                  : isEn
+                  ? 'Fillable Table'
+                  : '📊 Tableau à remplir'}
+              </span>
             </button>
 
             <button
@@ -269,7 +288,35 @@ export const InteractiveExerciseWidgets: React.FC<InteractiveExerciseWidgetsProp
             </div>
 
             {isTeacherEditMode && onUpdateModule && (
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {onGenerateTableWithAI && (
+                  <button
+                    type="button"
+                    disabled={isGeneratingTable}
+                    onClick={() => onGenerateTableWithAI()}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 disabled:opacity-60"
+                    title={
+                      isEn
+                        ? 'Auto-generate contextual rows and proposals from this exercise'
+                        : "Générer automatiquement les colonnes, lignes et propositions selon l'exercice"
+                    }
+                  >
+                    {isGeneratingTable ? (
+                      <Loader2 size={12} className="animate-spin" />
+                    ) : (
+                      <Sparkles size={12} />
+                    )}
+                    <span>
+                      {isGeneratingTable
+                        ? isEn
+                          ? 'Generating...'
+                          : 'Génération...'
+                        : isEn
+                        ? 'Auto-fill from exercise'
+                        : "Générer selon l'exercice"}
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

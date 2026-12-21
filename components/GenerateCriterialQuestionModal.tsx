@@ -22,6 +22,9 @@ import {
   NanoBananaVisualStyle,
   generateDiagramOrMapWithGeminiAI,
 } from '../services/educationalDiagramService';
+import FillBlanksDragTextWidget, {
+  hasInlineBlankPlaceholders,
+} from './FillBlanksDragTextWidget';
 
 interface GenerateCriterialQuestionModalProps {
   isOpen: boolean;
@@ -77,9 +80,14 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
       : [];
   const preservedSubCount = existingSubs.length;
 
+  const inferredExistingType: GenerateQuestionOptions['questionType'] =
+    existingExercise?.interactiveModule?.type === 'table'
+      ? 'table'
+      : initialQuestionType || 'multiple_choice';
+
   // Form states
   const [selectedType, setSelectedType] = useState<GenerateQuestionOptions['questionType']>(
-    preservedSubCount > 0 ? 'subquestions' : initialQuestionType || 'multiple_choice'
+    preservedSubCount > 0 ? 'subquestions' : inferredExistingType
   );
   const [subQuestionsCount, setSubQuestionsCount] = useState<number>(preservedSubCount || 3);
   const [selectedStrandIndex, setSelectedStrandIndex] = useState<string>(initialStrandIndex || 'i');
@@ -96,8 +104,9 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
   const [generatedQuestion, setGeneratedQuestion] = useState<AssessmentExercise | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Editable preview
+  // Editable preview & test drag-and-drop state
   const [isEditingPreview, setIsEditingPreview] = useState(false);
+  const [previewFillAnswer, setPreviewFillAnswer] = useState('');
 
   useEffect(() => {
     if (isOpen) {
@@ -106,17 +115,22 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
         setSelectedType('subquestions');
         setSubQuestionsCount(preservedSubCount);
       } else {
-        setSelectedType(initialQuestionType || 'multiple_choice');
+        setSelectedType(
+          existingExercise?.interactiveModule?.type === 'table' && !initialQuestionType
+            ? 'table'
+            : initialQuestionType || 'multiple_choice'
+        );
         setSubQuestionsCount(3);
       }
       setGeneratedQuestion(null);
       setErrorMessage(null);
       setIsEditingPreview(false);
+      setPreviewFillAnswer('');
       setCustomGuidance('');
       setGenerateNanoBananaPhoto(true);
       setVisualStyle('auto');
     }
-  }, [isOpen, initialStrandIndex, initialQuestionType, targetQuestionIndex, preservedSubCount]);
+  }, [isOpen, initialStrandIndex, initialQuestionType, targetQuestionIndex, preservedSubCount, existingExercise]);
 
   if (!isOpen) return null;
 
@@ -134,6 +148,7 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
     setErrorMessage(null);
     setGeneratedQuestion(null);
     setIsEditingPreview(false);
+    setPreviewFillAnswer('');
 
     try {
       const q = await generateCriterialQuestion({
@@ -650,27 +665,48 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 )}
               </div>
 
-              {/* Énoncé */}
-              <div>
-                <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
-                  {isEn ? 'Prompt / Question Content' : 'Énoncé / Consigne'}
-                </label>
-                {isEditingPreview ? (
-                  <textarea
-                    rows={4}
-                    value={generatedQuestion.content}
-                    onChange={e =>
-                      setGeneratedQuestion({ ...generatedQuestion, content: e.target.value })
-                    }
-                    className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"
+              {/* Énoncé (ou aperçu interactif Glisser-Déposer si texte à trous) */}
+              {!isEditingPreview &&
+              generatedQuestion.type === 'fill_blanks' &&
+              hasInlineBlankPlaceholders(generatedQuestion.content) ? (
+                <div>
+                  <label className="block text-[11px] font-bold text-indigo-700 uppercase mb-1.5">
+                    🔤{' '}
+                    {isEn
+                      ? 'Interactive Drag-and-Drop Text Preview (Try dragging labels!)'
+                      : 'Aperçu interactif : Glisser les étiquettes dans le texte (testable)'}
+                  </label>
+                  <FillBlanksDragTextWidget
+                    content={generatedQuestion.content}
+                    wordBank={generatedQuestion.wordBank || []}
+                    currentAnswer={previewFillAnswer}
+                    onChangeAnswer={setPreviewFillAnswer}
+                    isEn={isEn}
+                    compact
                   />
-                ) : (
-                  <div
-                    className="text-xs text-slate-800 bg-white p-3 rounded-xl border border-slate-200 leading-relaxed prose prose-xs max-w-none"
-                    dangerouslySetInnerHTML={{ __html: generatedQuestion.content }}
-                  />
-                )}
-              </div>
+                </div>
+              ) : (
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-500 uppercase mb-1">
+                    {isEn ? 'Prompt / Question Content' : 'Énoncé / Consigne'}
+                  </label>
+                  {isEditingPreview ? (
+                    <textarea
+                      rows={4}
+                      value={generatedQuestion.content}
+                      onChange={e =>
+                        setGeneratedQuestion({ ...generatedQuestion, content: e.target.value })
+                      }
+                      className="w-full p-2 bg-white border border-slate-300 rounded-lg text-xs"
+                    />
+                  ) : (
+                    <div
+                      className="text-xs text-slate-800 bg-white p-3 rounded-xl border border-slate-200 leading-relaxed prose prose-xs max-w-none"
+                      dangerouslySetInnerHTML={{ __html: generatedQuestion.content }}
+                    />
+                  )}
+                </div>
+              )}
 
               {/* Options QCM */}
               {generatedQuestion.type === 'multiple_choice' && generatedQuestion.options && (
@@ -703,23 +739,109 @@ const GenerateCriterialQuestionModal: React.FC<GenerateCriterialQuestionModalPro
                 </div>
               )}
 
-              {/* Banque de mots (fill_blanks) */}
+              {/* Édition ou affichage de la banque de mots (fill_blanks) */}
               {generatedQuestion.type === 'fill_blanks' &&
-                generatedQuestion.wordBank &&
-                generatedQuestion.wordBank.length > 0 && (
+                (isEditingPreview || !hasInlineBlankPlaceholders(generatedQuestion.content)) && (
                   <div className="p-3 bg-white rounded-xl border border-indigo-200 space-y-1.5">
                     <span className="text-[11px] font-bold text-indigo-800 uppercase block">
-                      🔤 {isEn ? 'Word Bank (Given Words)' : 'Banque de mots donnés à replacer'}
+                      🔤{' '}
+                      {isEn
+                        ? 'Word Labels (comma-separated)'
+                        : 'Étiquettes de mots à glisser (séparées par des virgules)'}
                     </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {generatedQuestion.wordBank.map((w, idx) => (
-                        <span
-                          key={idx}
-                          className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-lg text-xs font-bold"
-                        >
-                          {w}
-                        </span>
-                      ))}
+                    {isEditingPreview ? (
+                      <input
+                        type="text"
+                        value={(generatedQuestion.wordBank || []).join(', ')}
+                        onChange={e =>
+                          setGeneratedQuestion({
+                            ...generatedQuestion,
+                            wordBank: e.target.value
+                              .split(/[,;\n]+/)
+                              .map(s => s.trim())
+                              .filter(Boolean),
+                          })
+                        }
+                        className="w-full p-2 bg-white border border-indigo-300 rounded-lg text-xs font-medium"
+                      />
+                    ) : (
+                      <div className="flex flex-wrap gap-1.5">
+                        {(generatedQuestion.wordBank || []).map((w, idx) => (
+                          <span
+                            key={idx}
+                            className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-lg text-xs font-bold"
+                          >
+                            {w}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+              {/* Aperçu du tableau interactif à remplir généré automatiquement */}
+              {generatedQuestion.interactiveModule?.type === 'table' &&
+                generatedQuestion.interactiveModule.tableHeaders &&
+                generatedQuestion.interactiveModule.tableRows && (
+                  <div className="p-3 bg-white rounded-xl border-2 border-indigo-200 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-black text-indigo-800 uppercase">
+                        📊{' '}
+                        {generatedQuestion.interactiveModule.title ||
+                          (isEn ? 'Auto-Generated Fillable Table' : 'Tableau interactif à remplir')}
+                      </span>
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {isEn ? 'Editable by student' : "Complétable par l'élève"}
+                      </span>
+                    </div>
+                    {generatedQuestion.interactiveModule.instructions && (
+                      <p className="text-[11px] text-slate-600 italic">
+                        {generatedQuestion.interactiveModule.instructions}
+                      </p>
+                    )}
+                    <div className="overflow-x-auto rounded-lg border border-slate-200">
+                      <table className="w-full text-xs border-collapse">
+                        <thead>
+                          <tr className="bg-indigo-50">
+                            {generatedQuestion.interactiveModule.tableHeaders.map((h, i) => (
+                              <th
+                                key={i}
+                                className="p-2 text-left font-bold text-indigo-950 border-b border-r last:border-r-0 border-slate-200"
+                              >
+                                {h}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {generatedQuestion.interactiveModule.tableRows.map((row, rIdx) => (
+                            <tr key={rIdx} className="border-b last:border-b-0 border-slate-200">
+                              {row.map((cell, cIdx) => {
+                                const isStudentCell =
+                                  !cell ||
+                                  cell.trim() === '[...]' ||
+                                  /^_{2,}$/.test(cell.trim());
+                                return (
+                                  <td
+                                    key={cIdx}
+                                    className={`p-2 border-r last:border-r-0 border-slate-200 ${
+                                      isStudentCell
+                                        ? 'bg-amber-50/70 text-amber-800 italic font-semibold'
+                                        : 'bg-white text-slate-800 font-medium'
+                                    }`}
+                                  >
+                                    {isStudentCell
+                                      ? isEn
+                                        ? '[Student to complete]'
+                                        : '[À compléter par l’élève]'
+                                      : cell}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
                   </div>
                 )}

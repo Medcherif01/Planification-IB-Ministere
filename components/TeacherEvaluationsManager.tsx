@@ -30,7 +30,7 @@ import {
   replaceStudentMatricules,
   normalizeMatricule,
 } from '../services/studentRosterService';
-import { GenerateQuestionOptions, isEnglishSubject } from '../services/criterialQuestionGeneratorService';
+import { GenerateQuestionOptions, isEnglishSubject, generateCriterialQuestion } from '../services/criterialQuestionGeneratorService';
 import { getCriteriaSync } from '../services/ibCriteriaService';
 import { SUBJECTS, PEI_GRADES } from '../constants';
 import GradedEvaluationsRecapModal from './GradedEvaluationsRecapModal';
@@ -45,6 +45,8 @@ import {
   getNormalizedLegendPrompts,
   getNormalizedWordBank,
   adaptExerciseFormatAndDifficultyWithAI,
+  generateSubQuestionProposalsWithAI,
+  generateInteractiveTableForExerciseWithAI,
   generateProgressiveDesignDossierAssessments,
   EXERCISE_DIFFICULTY_META,
   ExerciseQuestionNature,
@@ -182,6 +184,9 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [allowCalculatorOnCreate, setAllowCalculatorOnCreate] = useState(true);
   const [isOptimizingEvalWithAi, setIsOptimizingEvalWithAi] = useState(false);
   const [adaptingExerciseKey, setAdaptingExerciseKey] = useState<string | null>(null);
+  const [quickAddingQuestionType, setQuickAddingQuestionType] = useState<string | null>(null);
+  const [adaptingSubKey, setAdaptingSubKey] = useState<string | null>(null);
+  const [generatingTableKey, setGeneratingTableKey] = useState<string | null>(null);
   const [previewHtmlExerciseMap, setPreviewHtmlExerciseMap] = useState<Record<number, boolean>>({});
 
   // Submissions view & correction
@@ -575,13 +580,13 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   };
 
   // Ajouter une nouvelle question selon la manière choisie par l'enseignant
-  const handleAddQuestionWithType = (
+  const handleAddQuestionWithType = async (
     critIndex: number,
-    questionKind: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' | 'fill_blanks' | 'drawing' | 'geometry' | 'art'
+    questionKind: 'open' | 'multiple_choice' | 'subquestions' | 'true_false' | 'fill_blanks' | 'table' | 'drawing' | 'geometry' | 'art'
   ) => {
     if (!editingEvaluation) return;
-    const newEval = JSON.parse(JSON.stringify(editingEvaluation)) as OnlineEvaluation;
-    const targetCrit = newEval.assessments[critIndex];
+    const evalSnapshot = JSON.parse(JSON.stringify(editingEvaluation)) as OnlineEvaluation;
+    const targetCrit = evalSnapshot.assessments[critIndex];
     if (!targetCrit) return;
 
     const isEn = isEnglishSubject(editingEvaluation.subject);
@@ -598,6 +603,49 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       targetCrit.strands?.find(s => s.toLowerCase().startsWith(`${roman}.`))?.replace(/^[ivx]+[\.\)]\s*/i, '') ||
       savedCritObj?.strands?.find(s => s.toLowerCase().startsWith(`${roman}.`))?.replace(/^[ivx]+[\.\)]\s*/i, '') ||
       (isEn ? `Objective ${targetCrit.criterion} (${roman})` : `Compétence ${targetCrit.criterion}`);
+
+    // Génération automatique des propositions contextuelles pour QCM, Vrai/Faux, Mots à glisser et Tableau
+    if (
+      questionKind === 'multiple_choice' ||
+      questionKind === 'true_false' ||
+      questionKind === 'fill_blanks' ||
+      questionKind === 'table'
+    ) {
+      setQuickAddingQuestionType(questionKind);
+      try {
+        const aiQuestion = await generateCriterialQuestion({
+          subject: editingEvaluation.subject,
+          gradeLevel: editingEvaluation.grade,
+          unitTitle: editingEvaluation.unitTitle || editingEvaluation.title,
+          statementOfInquiry: editingEvaluation.statementOfInquiry,
+          keyConcept: editingEvaluation.keyConcept,
+          relatedConcepts: editingEvaluation.relatedConcepts,
+          criterion: targetCrit.criterion,
+          criterionName: targetCrit.criterionName,
+          strandIndex: roman,
+          strandText: defaultStrandText,
+          availableStrands: targetCrit.strands || [],
+          questionType: questionKind === 'fill_blanks' ? 'fill_in_blanks' : questionKind,
+          difficulty: 'moyen',
+          taskNumber: count,
+          generateNanoBananaPhoto: false,
+        });
+        setEditingEvaluation(prev => {
+          if (!prev) return prev;
+          const next = JSON.parse(JSON.stringify(prev)) as OnlineEvaluation;
+          const crit = next.assessments[critIndex];
+          if (!crit) return prev;
+          if (!crit.exercises) crit.exercises = [];
+          crit.exercises.push(aiQuestion);
+          return next;
+        });
+        return;
+      } catch (err) {
+        console.warn('Fallback modèle local pour ajout rapide de question:', err);
+      } finally {
+        setQuickAddingQuestionType(null);
+      }
+    }
 
     let newExercise: AssessmentExercise;
 
@@ -617,6 +665,34 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           ? ['Option A', 'Option B', 'Option C', 'Option D']
           : ['Proposition A', 'Proposition B', 'Proposition C', 'Proposition D'],
         correctAnswer: isEn ? 'Option A' : 'Proposition A',
+      };
+    } else if (questionKind === 'table') {
+      newExercise = {
+        title: isEn
+          ? `Task ${count}: Interactive Fillable Table`
+          : `Tâche ${count} : Tableau interactif à compléter`,
+        content: isEn
+          ? '<p>Complete the table below based on the concepts studied in this unit.</p>'
+          : "<p>Complétez le tableau ci-dessous en vous appuyant sur les notions étudiées dans l'unité.</p>",
+        criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
+        strandIndex: roman,
+        strandText: defaultStrandText,
+        type: 'open',
+        interactiveModule: {
+          type: 'table',
+          title: isEn ? 'Interactive Table to Complete' : 'Tableau à compléter',
+          instructions: isEn
+            ? 'Complete the empty cells [...] in the table below.'
+            : 'Complétez les cases vides [...] dans le tableau ci-dessous.',
+          tableHeaders: isEn
+            ? ['Element / Case', 'Observation / Principle', 'Conclusion / Justification']
+            : ['Élément / Cas', 'Observation / Principe', 'Conclusion / Justification'],
+          tableRows: [
+            [isEn ? 'Item 1' : 'Élément 1', '[...]', '[...]'],
+            [isEn ? 'Item 2' : 'Élément 2', '[...]', '[...]'],
+            [isEn ? 'Item 3' : 'Élément 3', '[...]', '[...]'],
+          ],
+        },
       };
     } else if (questionKind === 'subquestions') {
       const sub1Strand =
@@ -675,10 +751,10 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       newExercise = {
         title: isEn
           ? `Task ${count}: Fill in the Blanks (Word Bank)`
-          : `Tâche ${count} : Compléter les vides par des mots donnés`,
+          : `Tâche ${count} : Compléter le texte avec des étiquettes`,
         content: isEn
           ? '<p>Complete the statement using the given words: A successful design starts with the <strong>___</strong>, defines clear <strong>___</strong>, develops a <strong>___</strong>, and checks the final <strong>___</strong>.</p>'
-          : '<p>Complétez le texte à l’aide des mots donnés : Une démarche réussie commence par l’analyse du <strong>___</strong>, définit les <strong>___</strong>, réalise un <strong>___</strong> et évalue la <strong>___</strong> finale.</p>',
+          : '<p>Complétez le texte à l’aide des étiquettes : Une démarche réussie commence par l’analyse du <strong>___</strong>, définit les <strong>___</strong>, réalise un <strong>___</strong> et évalue la <strong>___</strong> finale.</p>',
         criterionReference: isEn ? `Criterion ${targetCrit.criterion}: ${roman}.` : `Critère ${targetCrit.criterion} : ${roman}.`,
         strandIndex: roman,
         strandText: defaultStrandText,
@@ -759,7 +835,108 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
     if (!targetCrit.exercises) targetCrit.exercises = [];
     targetCrit.exercises.push(newExercise);
-    setEditingEvaluation(newEval);
+    setEditingEvaluation(evalSnapshot);
+  };
+
+  // Génération automatique des propositions (QCM, Vrai/Faux, Étiquettes à glisser) selon l'exercice
+  const handleAutoGenerateExerciseProposals = async (
+    critIdx: number,
+    exIdx: number,
+    exSnapshot: AssessmentExercise,
+    targetType: 'multiple_choice' | 'true_false' | 'fill_blanks'
+  ) => {
+    if (!editingEvaluation) return;
+    const crit = editingEvaluation.assessments[critIdx];
+    if (!crit) return;
+    const key = `${critIdx}_${exIdx}`;
+    setAdaptingExerciseKey(key);
+    try {
+      const adapted = await adaptExerciseFormatAndDifficultyWithAI({
+        exercise: exSnapshot,
+        targetType,
+        targetDifficulty: (exSnapshot.difficulty || 'moyen') as ExerciseDifficultyLevel,
+        subject: editingEvaluation.subject,
+        grade: editingEvaluation.grade,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+        strands: crit.strands || [],
+        preserveSubQuestions: false,
+      });
+      handleUpdateEditingExercise(critIdx, exIdx, {
+        ...adapted,
+        subQuestions: undefined,
+      });
+    } catch (err) {
+      console.error('Erreur génération auto propositions exercice:', err);
+    } finally {
+      setAdaptingExerciseKey(prev => (prev === key ? null : prev));
+    }
+  };
+
+  // Génération automatique des propositions d'une sous-question (QCM, Vrai/Faux, Étiquettes à glisser)
+  const handleAutoGenerateSubProposals = async (
+    critIdx: number,
+    exIdx: number,
+    subIdx: number,
+    parentEx: AssessmentExercise,
+    subSnapshot: AssessmentSubQuestion,
+    targetType: 'multiple_choice' | 'true_false' | 'fill_blanks'
+  ) => {
+    if (!editingEvaluation) return;
+    const crit = editingEvaluation.assessments[critIdx];
+    if (!crit) return;
+    const key = `${critIdx}_${exIdx}_${subIdx}`;
+    setAdaptingSubKey(key);
+    try {
+      const generated = await generateSubQuestionProposalsWithAI({
+        parentExercise: parentEx,
+        subQuestion: subSnapshot,
+        targetType,
+        subject: editingEvaluation.subject,
+        grade: editingEvaluation.grade,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+      });
+      handleUpdateSubQuestion(critIdx, exIdx, subIdx, generated);
+    } catch (err) {
+      console.error('Erreur génération auto propositions sous-question:', err);
+    } finally {
+      setAdaptingSubKey(prev => (prev === key ? null : prev));
+    }
+  };
+
+  // Génération automatique d'un tableau interactif à remplir selon l'exercice
+  const handleAutoGenerateExerciseTable = async (
+    critIdx: number,
+    exIdx: number,
+    exSnapshot: AssessmentExercise
+  ) => {
+    if (!editingEvaluation) return;
+    const crit = editingEvaluation.assessments[critIdx];
+    if (!crit) return;
+    const key = `${critIdx}_${exIdx}`;
+    setGeneratingTableKey(key);
+    try {
+      const generated = await generateInteractiveTableForExerciseWithAI({
+        exercise: exSnapshot,
+        subject: editingEvaluation.subject,
+        grade: editingEvaluation.grade,
+        unitTitle: editingEvaluation.unitTitle || editingEvaluation.title,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+      });
+      const updates: Partial<AssessmentExercise> = {
+        interactiveModule: generated.interactiveModule,
+      };
+      if (generated.answer && !exSnapshot.answer?.trim()) {
+        updates.answer = generated.answer;
+      }
+      handleUpdateEditingExercise(critIdx, exIdx, updates);
+    } catch (err) {
+      console.error('Erreur génération auto tableau exercice:', err);
+    } finally {
+      setGeneratingTableKey(prev => (prev === key ? null : prev));
+    }
   };
 
   // Ajouter une question générée par l'IA selon le type et le sous-aspect
@@ -796,6 +973,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       const hasSub = Boolean(ex.subQuestions && ex.subQuestions.length > 0);
       const qType: GenerateQuestionOptions['questionType'] = hasSub
         ? 'subquestions'
+        : ex.interactiveModule?.type === 'table'
+        ? 'table'
         : ex.type === 'multiple_choice'
         ? 'multiple_choice'
         : ex.type === 'true_false'
@@ -4279,11 +4458,19 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                           <button
                             type="button"
+                            disabled={quickAddingQuestionType !== null}
                             onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'multiple_choice')}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs shadow-xs transition"
-                            title="Ajouter une question QCM avec propositions à cocher"
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold text-xs shadow-xs transition disabled:opacity-60"
+                            title="Générer une question QCM avec 4 propositions adaptées à l'évaluation"
                           >
-                            <span>☑️</span> <span>Question QCM</span>
+                            {quickAddingQuestionType === 'multiple_choice' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <span>☑️</span>
+                            )}
+                            <span>
+                              {quickAddingQuestionType === 'multiple_choice' ? 'Génération QCM...' : 'Question QCM'}
+                            </span>
                           </button>
 
                           <button
@@ -4324,20 +4511,53 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
                           <button
                             type="button"
+                            disabled={quickAddingQuestionType !== null}
                             onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'true_false')}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs transition"
-                            title="Ajouter une question Vrai ou Faux"
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl font-bold text-xs transition disabled:opacity-60"
+                            title="Générer une question Vrai ou Faux avec affirmation contextuelle"
                           >
-                            <span>⚖️</span> <span>Vrai / Faux</span>
+                            {quickAddingQuestionType === 'true_false' ? (
+                              <Loader2 size={13} className="animate-spin text-purple-600" />
+                            ) : (
+                              <span>⚖️</span>
+                            )}
+                            <span>
+                              {quickAddingQuestionType === 'true_false' ? 'Génération...' : 'Vrai / Faux'}
+                            </span>
                           </button>
 
                           <button
                             type="button"
+                            disabled={quickAddingQuestionType !== null}
                             onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'fill_blanks')}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-bold text-xs shadow-xs transition"
-                            title="Ajouter un exercice à trous avec banque de mots donnés"
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white rounded-xl font-bold text-xs shadow-xs transition disabled:opacity-60"
+                            title="Générer un texte à trous avec étiquettes de mots à glisser-déposer"
                           >
-                            <span>🔤</span> <span>Mots à compléter</span>
+                            {quickAddingQuestionType === 'fill_blanks' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <span>🔤</span>
+                            )}
+                            <span>
+                              {quickAddingQuestionType === 'fill_blanks' ? 'Génération...' : 'Mots à compléter'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={quickAddingQuestionType !== null}
+                            onClick={() => handleAddQuestionWithType(editingCriterionIdx, 'table')}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-bold text-xs shadow-xs transition disabled:opacity-60"
+                            title="Générer une question avec tableau interactif à remplir et propositions contextuelles"
+                          >
+                            {quickAddingQuestionType === 'table' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <span>📊</span>
+                            )}
+                            <span>
+                              {quickAddingQuestionType === 'table' ? 'Génération tableau...' : 'Tableau à remplir'}
+                            </span>
                           </button>
 
                           <button
@@ -4409,6 +4629,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                   </label>
                                   <select
                                     value={qType}
+                                    disabled={adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}`}
                                     onChange={e => {
                                       const val = e.target.value;
                                       const isEnSub = isEnglishSubject(editingEvaluation.subject);
@@ -4444,18 +4665,36 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                           updates.workspaceNeeded = true;
                                         }
                                         handleUpdateEditingExercise(editingCriterionIdx, exIdx, updates);
+                                        if (
+                                          val === 'multiple_choice' ||
+                                          val === 'true_false' ||
+                                          val === 'fill_blanks'
+                                        ) {
+                                          handleAutoGenerateExerciseProposals(
+                                            editingCriterionIdx,
+                                            exIdx,
+                                            ex,
+                                            val
+                                          );
+                                        }
                                       }
                                     }}
-                                    className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    className="w-full p-2 bg-white border border-slate-300 rounded-xl text-xs font-bold text-slate-800 focus:outline-none focus:ring-2 focus:ring-purple-400 disabled:opacity-60"
                                   >
                                     <option value="open">📝 Rédaction libre (avec outils maths/géométrie)</option>
                                     <option value="multiple_choice">☑️ QCM — 4 choix multiples à cocher</option>
                                     <option value="true_false">⚖️ Vrai ou Faux</option>
-                                    <option value="fill_blanks">🔤 Compléter les vides par des mots donnés</option>
+                                    <option value="fill_blanks">🔤 Compléter le texte avec des étiquettes à glisser</option>
                                     <option value="drawing">✏️ Dessin / Croquis de conception</option>
                                     <option value="labeling">🏷️ Légender un schéma (emplacements pour écrire les légendes)</option>
                                     <option value="subquestions">🔢 Question à sous-questions multiples 1), 2), 3)...</option>
                                   </select>
+                                  {adaptingExerciseKey === `${editingCriterionIdx}_${exIdx}` && (
+                                    <div className="mt-1 flex items-center gap-1.5 text-[10px] font-bold text-purple-700">
+                                      <Loader2 size={11} className="animate-spin" />
+                                      <span>Génération automatique des propositions selon l'exercice...</span>
+                                    </div>
+                                  )}
                                 </div>
 
                                 {/* 🎯 DEGRÉ DE DIFFICULTÉ PAR EXERCICE (ASPECTS ET SOUS-ASPECTS CONSERVÉS) */}
@@ -4636,6 +4875,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                             {/* Type de la sous-question */}
                                             <select
                                               value={sub.type || 'open'}
+                                              disabled={adaptingSubKey === `${editingCriterionIdx}_${exIdx}_${subIdx}`}
                                               onChange={e => {
                                                 const val = e.target.value as ExerciseQuestionNature;
                                                 const isEnSub = isEnglishSubject(editingEvaluation.subject);
@@ -4652,16 +4892,36 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                                   subUpdates.wordBank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
                                                 }
                                                 handleUpdateSubQuestion(editingCriterionIdx, exIdx, subIdx, subUpdates);
+                                                if (
+                                                  val === 'multiple_choice' ||
+                                                  val === 'true_false' ||
+                                                  val === 'fill_blanks'
+                                                ) {
+                                                  handleAutoGenerateSubProposals(
+                                                    editingCriterionIdx,
+                                                    exIdx,
+                                                    subIdx,
+                                                    ex,
+                                                    sub,
+                                                    val
+                                                  );
+                                                }
                                               }}
-                                              className="p-1 bg-slate-50 border border-slate-200 rounded text-[11px] font-semibold text-slate-700"
+                                              className="p-1 bg-slate-50 border border-slate-200 rounded text-[11px] font-semibold text-slate-700 disabled:opacity-60"
                                             >
                                               <option value="open">📝 Rédaction</option>
                                               <option value="multiple_choice">☑️ QCM (4 choix)</option>
                                               <option value="true_false">⚖️ Vrai/Faux</option>
-                                              <option value="fill_blanks">🔤 Mots à compléter</option>
+                                              <option value="fill_blanks">🔤 Étiquettes à glisser</option>
                                               <option value="drawing">✏️ Dessin / Croquis</option>
                                               <option value="labeling">🏷️ Légendes</option>
                                             </select>
+                                            {adaptingSubKey === `${editingCriterionIdx}_${exIdx}_${subIdx}` && (
+                                              <span className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-700">
+                                                <Loader2 size={11} className="animate-spin" />
+                                                <span>Propositions IA...</span>
+                                              </span>
+                                            )}
 
                                             <button
                                               type="button"
@@ -5518,6 +5778,10 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                                   interactiveModule: newMod,
                                 })
                               }
+                              onGenerateTableWithAI={() =>
+                                handleAutoGenerateExerciseTable(editingCriterionIdx, exIdx, ex)
+                              }
+                              isGeneratingTable={generatingTableKey === `${editingCriterionIdx}_${exIdx}`}
                             />
                           </div>
                         );

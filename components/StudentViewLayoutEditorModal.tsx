@@ -18,6 +18,7 @@ import GenerateCriterialQuestionModal from './GenerateCriterialQuestionModal';
 import EvaluationPrintView from './EvaluationPrintView';
 import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
+import FillBlanksDragTextWidget, { hasInlineBlankPlaceholders } from './FillBlanksDragTextWidget';
 import {
   resolveArtworkOrImage,
   convertGoogleDriveUrl,
@@ -50,6 +51,8 @@ import {
   parseFillBlanksAnswerMap,
   serializeFillBlanksAnswerMap,
   adaptExerciseFormatAndDifficultyWithAI,
+  generateSubQuestionProposalsWithAI,
+  generateInteractiveTableForExerciseWithAI,
   EXERCISE_DIFFICULTY_META,
   ExerciseQuestionNature,
   ExerciseDifficultyLevel,
@@ -110,6 +113,8 @@ const StudentViewLayoutEditorModal: React.FC<StudentViewLayoutEditorModalProps> 
   const [docAiType, setDocAiType] = useState<'article' | 'historical_source' | 'scientific_data' | 'literary_text' | 'case_study'>('article');
   const [isGeneratingDocAi, setIsGeneratingDocAi] = useState<boolean>(false);
   const [isAdaptingExerciseAi, setIsAdaptingExerciseAi] = useState<boolean>(false);
+  const [isGeneratingTableAi, setIsGeneratingTableAi] = useState<boolean>(false);
+  const [adaptingSubQuestionKey, setAdaptingSubQuestionKey] = useState<string | null>(null);
   const [adaptAiNotice, setAdaptAiNotice] = useState<string | null>(null);
 
   // État pour tester l'interface comme un élève (calculatrice, réponses, parenthèses/accolades)
@@ -706,6 +711,116 @@ Réponds en JSON strict avec ce format :
       setActiveMediaTab('none');
     } finally {
       setIsGeneratingDocAi(false);
+    }
+  };
+
+  // Génération automatique des propositions (QCM, Vrai/Faux, Mots à glisser) selon l'exercice
+  const handleAutoGenerateProposalsForExercise = async (
+    critIdx: number,
+    exIdx: number,
+    exerciseSnapshot: AssessmentExercise,
+    targetType: 'multiple_choice' | 'true_false' | 'fill_blanks'
+  ) => {
+    const crit = draftEval.assessments[critIdx];
+    if (!crit) return;
+    setIsAdaptingExerciseAi(true);
+    setAdaptAiNotice(null);
+    try {
+      const targetDifficulty = (exerciseSnapshot.difficulty || 'moyen') as ExerciseDifficultyLevel;
+      const adapted = await adaptExerciseFormatAndDifficultyWithAI({
+        exercise: exerciseSnapshot,
+        targetType,
+        targetDifficulty,
+        subject: draftEval.subject,
+        grade: draftEval.grade,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+        strands: crit.strands || [],
+        preserveSubQuestions: false,
+      });
+      handleUpdateExerciseField(critIdx, exIdx, {
+        ...adapted,
+        subQuestions: undefined,
+      });
+      setEditingSubIdx(0);
+      setAdaptAiNotice(
+        targetType === 'multiple_choice'
+          ? 'QCM : 4 propositions générées automatiquement selon l’exercice !'
+          : targetType === 'true_false'
+          ? 'Vrai/Faux : affirmation et réponse générées automatiquement selon l’exercice !'
+          : 'Texte à trous & étiquettes de mots générés automatiquement selon l’exercice !'
+      );
+      setTimeout(() => setAdaptAiNotice(null), 4000);
+    } catch (err) {
+      console.error('Erreur génération auto propositions exercice:', err);
+    } finally {
+      setIsAdaptingExerciseAi(false);
+    }
+  };
+
+  // Génération automatique d'un tableau interactif à remplir selon l'exercice
+  const handleAutoGenerateTableForExercise = async (
+    critIdx: number,
+    exIdx: number,
+    exerciseSnapshot: AssessmentExercise
+  ) => {
+    const crit = draftEval.assessments[critIdx];
+    if (!crit) return;
+    setIsGeneratingTableAi(true);
+    setAdaptAiNotice(null);
+    try {
+      const generated = await generateInteractiveTableForExerciseWithAI({
+        exercise: exerciseSnapshot,
+        subject: draftEval.subject,
+        grade: draftEval.grade,
+        unitTitle: draftEval.unitTitle || draftEval.title,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+      });
+      const updates: Partial<AssessmentExercise> = {
+        interactiveModule: generated.interactiveModule,
+      };
+      if (generated.answer && !exerciseSnapshot.answer?.trim()) {
+        updates.answer = generated.answer;
+      }
+      handleUpdateExerciseField(critIdx, exIdx, updates);
+      setAdaptAiNotice('Tableau à remplir et propositions générés automatiquement selon l’exercice !');
+      setTimeout(() => setAdaptAiNotice(null), 4000);
+    } catch (err) {
+      console.error('Erreur génération auto tableau:', err);
+    } finally {
+      setIsGeneratingTableAi(false);
+    }
+  };
+
+  // Génération automatique des propositions d'une sous-question (QCM, Vrai/Faux, Mots à glisser)
+  const handleAutoGenerateSubQuestionProposals = async (
+    critIdx: number,
+    exIdx: number,
+    subIdx: number,
+    parentEx: AssessmentExercise,
+    subItem: AssessmentSubQuestion,
+    targetType: 'multiple_choice' | 'true_false' | 'fill_blanks'
+  ) => {
+    const crit = draftEval.assessments[critIdx];
+    if (!crit) return;
+    const key = `${critIdx}_${exIdx}_${subIdx}`;
+    setAdaptingSubQuestionKey(key);
+    try {
+      const generated = await generateSubQuestionProposalsWithAI({
+        parentExercise: parentEx,
+        subQuestion: subItem,
+        targetType,
+        subject: draftEval.subject,
+        grade: draftEval.grade,
+        criterion: crit.criterion,
+        criterionName: crit.criterionName,
+      });
+      handleUpdateSubQuestionField(critIdx, exIdx, subIdx, generated);
+    } catch (err) {
+      console.error('Erreur génération auto propositions sous-question:', err);
+    } finally {
+      setAdaptingSubQuestionKey(prev => (prev === key ? null : prev));
     }
   };
 
@@ -1445,6 +1560,8 @@ Réponds en JSON strict avec ce format :
                           initialStrand: activeEx.strandIndex || 'i',
                           initialType: activeEx.subQuestions?.length
                             ? 'subquestions'
+                            : activeEx.interactiveModule?.type === 'table'
+                            ? 'table'
                             : activeEx.type === 'fill_blanks'
                             ? 'fill_in_blanks'
                             : activeEx.type === 'labeling'
@@ -1936,6 +2053,10 @@ Réponds en JSON strict avec ce format :
                             interactiveModule: newMod,
                           })
                         }
+                        onGenerateTableWithAI={() =>
+                          handleAutoGenerateTableForExercise(safeCritIdx, safeExIdx, activeEx)
+                        }
+                        isGeneratingTable={isGeneratingTableAi}
                         currentAnswer=""
                         onUpdateAnswer={() => {}}
                       />
@@ -2268,6 +2389,11 @@ Réponds en JSON strict avec ce format :
                                   </label>
                                   <select
                                     value={qItem.type}
+                                    disabled={
+                                      (qItem.isVirtualMain && isAdaptingExerciseAi) ||
+                                      (!qItem.isVirtualMain &&
+                                        adaptingSubQuestionKey === `${safeCritIdx}_${safeExIdx}_${qIdx}`)
+                                    }
                                     onChange={e => {
                                       const val = e.target.value as ExerciseQuestionNature;
                                       const isEnSub = isEnglishSubject(draftEval.subject);
@@ -2287,6 +2413,9 @@ Réponds en JSON strict avec ce format :
                                           updates.workspaceNeeded = true;
                                         }
                                         handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
+                                        if (val === 'multiple_choice' || val === 'true_false' || val === 'fill_blanks') {
+                                          handleAutoGenerateProposalsForExercise(safeCritIdx, safeExIdx, activeEx, val);
+                                        }
                                       } else {
                                         const updates: Partial<AssessmentSubQuestion> = { type: val };
                                         if (val === 'multiple_choice') {
@@ -2301,17 +2430,46 @@ Réponds en JSON strict avec ce format :
                                           updates.wordBank = getNormalizedWordBank(qItem.wordBank || activeEx.wordBank, qItem.content);
                                         }
                                         handleUpdateSubQuestionField(safeCritIdx, safeExIdx, qIdx, updates);
+                                        if (val === 'multiple_choice' || val === 'true_false' || val === 'fill_blanks') {
+                                          handleAutoGenerateSubQuestionProposals(
+                                            safeCritIdx,
+                                            safeExIdx,
+                                            qIdx,
+                                            activeEx,
+                                            {
+                                              id: activeEx.subQuestions?.[qIdx]?.id || `sub_${qIdx + 1}`,
+                                              label: qItem.label,
+                                              content: qItem.content,
+                                              strandIndex: qItem.strandIndex,
+                                              strandText: qItem.strandText,
+                                              type: val,
+                                              options: qItem.options,
+                                              wordBank: qItem.wordBank,
+                                              correctAnswer: qItem.correctAnswer,
+                                              answer: qItem.answer,
+                                            },
+                                            val
+                                          );
+                                        }
                                       }
                                     }}
-                                    className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
+                                    className="w-full p-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-800 disabled:opacity-60"
                                   >
                                     <option value="open">📝 Rédaction libre / Calcul</option>
                                     <option value="multiple_choice">☑️ QCM (4 choix multiples)</option>
                                     <option value="true_false">⚖️ Vrai / Faux</option>
-                                    <option value="fill_blanks">🔤 Compléter les vides (mots donnés)</option>
+                                    <option value="fill_blanks">🔤 Compléter avec des étiquettes à glisser</option>
                                     <option value="drawing">✏️ Dessin / Croquis de conception</option>
                                     <option value="labeling">🏷️ Légender un schéma (zones d'écriture)</option>
                                   </select>
+                                  {((qItem.isVirtualMain && isAdaptingExerciseAi) ||
+                                    (!qItem.isVirtualMain &&
+                                      adaptingSubQuestionKey === `${safeCritIdx}_${safeExIdx}_${qIdx}`)) && (
+                                    <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-bold text-purple-700">
+                                      <Loader2 size={12} className="animate-spin" />
+                                      <span>Génération automatique des propositions selon l'exercice...</span>
+                                    </div>
+                                  )}
                                 </div>
                               </div>
 
@@ -2628,6 +2786,7 @@ Réponds en JSON strict avec ce format :
                         <button
                           key={item.id}
                           type="button"
+                          disabled={isAdaptingExerciseAi}
                           onClick={() => {
                             const isEnSub = isEnglishSubject(draftEval.subject);
                             const updates: Partial<AssessmentExercise> = { type: item.id };
@@ -2655,8 +2814,20 @@ Réponds en JSON strict avec ce format :
                               setEditingSubIdx(0);
                             }
                             handleUpdateExerciseField(safeCritIdx, safeExIdx, updates);
+                            if (
+                              item.id === 'multiple_choice' ||
+                              item.id === 'true_false' ||
+                              item.id === 'fill_blanks'
+                            ) {
+                              handleAutoGenerateProposalsForExercise(
+                                safeCritIdx,
+                                safeExIdx,
+                                activeEx,
+                                item.id
+                              );
+                            }
                           }}
-                          className={`px-2 py-2 rounded-xl border text-[11px] font-black transition text-center ${
+                          className={`px-2 py-2 rounded-xl border text-[11px] font-black transition text-center disabled:opacity-60 ${
                             isActive
                               ? 'bg-purple-600 text-white border-purple-700 shadow-2xs'
                               : 'bg-white text-slate-700 border-slate-200 hover:border-purple-300 hover:bg-purple-50'
@@ -2667,37 +2838,54 @@ Réponds en JSON strict avec ce format :
                       );
                     })}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (activeEx.interactiveModule?.type === 'table') {
-                        handleUpdateExerciseField(safeCritIdx, safeExIdx, { interactiveModule: undefined });
-                      } else {
-                        handleUpdateExerciseField(safeCritIdx, safeExIdx, {
-                          interactiveModule: {
-                            type: 'table',
-                            title: 'Tableau à compléter',
-                            instructions: 'Complétez chaque cellule du tableau selon la consigne.',
-                            tableHeaders: ['Élément / Critère', 'Analyse / Valeur', 'Justification'],
-                            tableRows: [
-                              ['Point 1', '', ''],
-                              ['Point 2', '', ''],
-                              ['Point 3', '', ''],
-                            ],
-                          },
-                        });
-                      }
-                    }}
-                    className={`w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-black transition ${
-                      activeEx.interactiveModule?.type === 'table'
-                        ? 'bg-teal-600 text-white border-teal-700'
-                        : 'bg-white text-teal-900 border-teal-300 hover:bg-teal-50'
-                    }`}
-                  >
-                    {activeEx.interactiveModule?.type === 'table'
-                      ? '✓ Tableau à remplir activé (cliquer pour retirer)'
-                      : '📊 + Joindre un tableau à remplir'}
-                  </button>
+                  {isAdaptingExerciseAi && (
+                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-purple-800 bg-purple-100/80 border border-purple-200 rounded-lg px-2.5 py-1.5">
+                      <Loader2 size={12} className="animate-spin flex-shrink-0" />
+                      <span>Génération automatique des propositions selon l'exercice...</span>
+                    </div>
+                  )}
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      disabled={isGeneratingTableAi}
+                      onClick={() => {
+                        if (activeEx.interactiveModule?.type === 'table') {
+                          handleUpdateExerciseField(safeCritIdx, safeExIdx, { interactiveModule: undefined });
+                        } else {
+                          handleAutoGenerateTableForExercise(safeCritIdx, safeExIdx, activeEx);
+                        }
+                      }}
+                      className={`w-full py-1.5 px-2.5 rounded-xl border text-[11px] font-black transition flex items-center justify-center gap-1.5 disabled:opacity-60 ${
+                        activeEx.interactiveModule?.type === 'table'
+                          ? 'bg-teal-600 text-white border-teal-700'
+                          : 'bg-white text-teal-900 border-teal-300 hover:bg-teal-50'
+                      }`}
+                    >
+                      {isGeneratingTableAi ? (
+                        <>
+                          <Loader2 size={12} className="animate-spin" />
+                          <span>Génération du tableau selon l'exercice...</span>
+                        </>
+                      ) : activeEx.interactiveModule?.type === 'table' ? (
+                        '✓ Tableau à remplir activé (cliquer pour retirer)'
+                      ) : (
+                        '📊 + Joindre un tableau à remplir (auto)'
+                      )}
+                    </button>
+                    {activeEx.interactiveModule?.type === 'table' && (
+                      <button
+                        type="button"
+                        disabled={isGeneratingTableAi}
+                        onClick={() =>
+                          handleAutoGenerateTableForExercise(safeCritIdx, safeExIdx, activeEx)
+                        }
+                        className="w-full py-1 px-2.5 rounded-lg border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-[10px] font-bold flex items-center justify-center gap-1 transition disabled:opacity-60"
+                      >
+                        <Sparkles size={11} />
+                        <span>Régénérer les propositions du tableau selon l'exercice</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* 1C. DEGRÉ DE DIFFICULTÉ (CONSERVE TOUJOURS LES ASPECTS ET SOUS-ASPECTS) */}
@@ -3244,11 +3432,16 @@ Réponds en JSON strict avec ce format :
                             </div>
                           )}
 
-                          {ex.content && (
-                            <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
-                              <RichExerciseContent content={ex.content} />
-                            </div>
-                          )}
+                          {ex.content &&
+                            !(
+                              !hasSubQuestions &&
+                              (ex.type || 'open') === 'fill_blanks' &&
+                              hasInlineBlankPlaceholders(ex.content)
+                            ) && (
+                              <div className="bg-slate-50 p-4 rounded-2xl border border-slate-200">
+                                <RichExerciseContent content={ex.content} />
+                              </div>
+                            )}
 
                           <InteractiveExerciseWidgets
                             module={ex.interactiveModule}
@@ -3273,7 +3466,15 @@ Réponds en JSON strict avec ce format :
                                           {sub.label || `Q${sIdx + 1}`}
                                         </span>
                                         <div className="font-bold text-sm text-slate-900">
-                                          <RichExerciseContent content={sub.content} />
+                                          {subType === 'fill_blanks' && hasInlineBlankPlaceholders(sub.content) ? (
+                                            <span className="text-indigo-900">
+                                              {isEnPreview
+                                                ? 'Drag each word label into the matching blank in the text below:'
+                                                : 'Glissez chaque étiquette dans le bon emplacement du texte ci-dessous :'}
+                                            </span>
+                                          ) : (
+                                            <RichExerciseContent content={sub.content} />
+                                          )}
                                         </div>
                                       </div>
                                       <span className="text-[10px] font-bold text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200 flex-shrink-0">
@@ -3381,36 +3582,20 @@ Réponds en JSON strict avec ce format :
                                       );
                                     })()}
 
-                                    {/* Aperçu Compléter les vides (sous-question) */}
+                                    {/* Aperçu Compléter les vides par glisser-déposer (sous-question) */}
                                     {subType === 'fill_blanks' && (() => {
                                       const bank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
-                                      const slotCount = countFillBlanksSlots(sub.content, bank.length);
-                                      const blankMap = parseFillBlanksAnswerMap(subAnswer, slotCount);
                                       return (
-                                        <div className="bg-cyan-50/70 border border-cyan-200 rounded-xl p-3 space-y-2">
-                                          <div className="flex flex-wrap gap-1.5">
-                                            {bank.map((w, wIdx) => (
-                                              <span key={wIdx} className="px-2 py-0.5 bg-white border border-cyan-300 text-cyan-950 rounded-md text-[11px] font-black">
-                                                {w}
-                                              </span>
-                                            ))}
-                                          </div>
-                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                            {Array.from({ length: slotCount }, (_, bIdx) => (
-                                              <input
-                                                key={bIdx}
-                                                type="text"
-                                                value={blankMap[bIdx] || ''}
-                                                onChange={e => {
-                                                  const nextMap = { ...blankMap, [bIdx]: e.target.value };
-                                                  setTestAnswers(prev => ({ ...prev, [subKey]: serializeFillBlanksAnswerMap(nextMap, slotCount) }));
-                                                }}
-                                                placeholder={`Vide ${bIdx + 1}...`}
-                                                className="px-2.5 py-1.5 bg-white border border-cyan-200 rounded-lg text-xs outline-none"
-                                              />
-                                            ))}
-                                          </div>
-                                        </div>
+                                        <FillBlanksDragTextWidget
+                                          content={sub.content || ex.content}
+                                          wordBank={bank}
+                                          currentAnswer={subAnswer}
+                                          onChangeAnswer={val =>
+                                            setTestAnswers(prev => ({ ...prev, [subKey]: val }))
+                                          }
+                                          isEn={isEnPreview}
+                                          compact
+                                        />
                                       );
                                     })()}
 
@@ -3562,39 +3747,19 @@ Réponds en JSON strict avec ce format :
                                   );
                                 })()}
 
-                                {/* Aperçu Compléter les vides */}
+                                {/* Aperçu Compléter les vides par glisser-déposer */}
                                 {exType === 'fill_blanks' && (() => {
                                   const bank = getNormalizedWordBank(ex.wordBank, ex.content);
-                                  const slotCount = countFillBlanksSlots(ex.content, bank.length);
-                                  const blankMap = parseFillBlanksAnswerMap(currentVal, slotCount);
                                   return (
-                                    <div className="bg-cyan-50/70 border-2 border-cyan-200 rounded-2xl p-4 space-y-2.5">
-                                      <div className="text-xs font-black text-cyan-950 uppercase">
-                                        🔤 Banque de mots donnés :
-                                      </div>
-                                      <div className="flex flex-wrap gap-1.5">
-                                        {bank.map((w, wIdx) => (
-                                          <span key={wIdx} className="px-2.5 py-1 bg-white border border-cyan-300 text-cyan-950 rounded-lg text-xs font-black">
-                                            {w}
-                                          </span>
-                                        ))}
-                                      </div>
-                                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                        {Array.from({ length: slotCount }, (_, bIdx) => (
-                                          <input
-                                            key={bIdx}
-                                            type="text"
-                                            value={blankMap[bIdx] || ''}
-                                            onChange={e => {
-                                              const nextMap = { ...blankMap, [bIdx]: e.target.value };
-                                              setTestAnswers(prev => ({ ...prev, [editKey]: serializeFillBlanksAnswerMap(nextMap, slotCount) }));
-                                            }}
-                                            placeholder={`Mot pour le vide ${bIdx + 1}...`}
-                                            className="px-3 py-2 bg-white border border-cyan-200 rounded-xl text-xs font-semibold outline-none"
-                                          />
-                                        ))}
-                                      </div>
-                                    </div>
+                                    <FillBlanksDragTextWidget
+                                      content={ex.content}
+                                      wordBank={bank}
+                                      currentAnswer={currentVal}
+                                      onChangeAnswer={val =>
+                                        setTestAnswers(prev => ({ ...prev, [editKey]: val }))
+                                      }
+                                      isEn={isEnPreview}
+                                    />
                                   );
                                 })()}
 

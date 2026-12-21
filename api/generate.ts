@@ -786,7 +786,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     console.log(`🔑 ${geminiKeys.length} clé(s) Gemini — lancement génération…`);
-    const fullText = await generateWithGeminiRotation(contents, systemInstruction, generationConfig);
+    const effectiveContents = contents ?? prompt;
+    const fullText = await generateWithGeminiRotation(effectiveContents, systemInstruction, generationConfig);
 
     return res.status(200).json({ text: fullText });
 

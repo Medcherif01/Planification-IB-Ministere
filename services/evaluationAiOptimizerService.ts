@@ -1570,19 +1570,19 @@ export async function adaptExerciseFormatAndDifficultyWithAI(params: {
   const targetTypeInstructions: Record<ExerciseQuestionNature, string> = {
     open: 'Format RÉDACTION LIBRE : reformuler clairement l’énoncé du MÊME exercice pour une réponse rédigée / calculée par l’élève.',
     multiple_choice:
-      'Format QCM (4 CHOIX OBLIGATOIRES) : conserver exactement le MÊME exercice et son thème, formuler une question précise et fournir EXACTEMENT 4 propositions distinctes, réalistes et pédagogiques dans "options" (tableau de 4 chaînes) ainsi que la bonne réponse exacte dans "correctAnswer" (qui doit être identique à l’une des 4 options).',
+      'Format QCM (4 CHOIX OBLIGATOIRES) : conserver exactement le MÊME exercice et son contexte, formuler une question précise directement issue de l’exercice et générer AUTOMATIQUEMENT EXACTEMENT 4 propositions distinctes, réalistes, plausibles et directement liées à l’exercice dans "options" (JAMAIS de texte générique comme "Proposition A") ainsi que la bonne réponse exacte dans "correctAnswer" (identique à l’une des 4 options).',
     true_false:
-      'Format VRAI OU FAUX : conserver exactement le MÊME exercice et son thème, formuler une affirmation précise et évaluable à juger par Vrai ou Faux (avec demande de brève justification si pertinent) et indiquer "Vrai" ou "Faux" (ou "True"/"False" en anglais) dans "correctAnswer".',
+      'Format VRAI OU FAUX : conserver exactement le MÊME exercice et son contexte, générer AUTOMATIQUEMENT une affirmation précise, claire et évaluable directement tirée de l’exercice (précédée du contexte si utile) que l’élève jugera Vrai ou Faux (avec brève justification), et indiquer exactement "Vrai" ou "Faux" (ou "True"/"False" en anglais) dans "correctAnswer".',
     labeling:
       'Format LÉGENDER UN SCHÉMA : conserver exactement le MÊME exercice et son support visuel, demander à l’élève d’écrire les légendes correspondantes et fournir 4 à 6 repères clairs dans "legendPrompts" ainsi que le corrigé dans "answer".',
     fill_blanks:
-      'Format COMPLÉTER LES VIDES PAR DES MOTS DONNÉS : conserver exactement le MÊME exercice, rédiger un court paragraphe ou des phrases comportant 4 à 6 vides marqués strictement par "___", fournir la liste des mots donnés (dans le désordre + éventuellement 1 intrus) dans "wordBank" et le corrigé complet dans "answer".',
+      'Format COMPLÉTER UN TEXTE AVEC DES ÉTIQUETTES À GLISSER : conserver exactement le MÊME exercice et ses notions, rédiger un texte cohérent et complet (1 à 2 paragraphes courts) directement lié à l’exercice dans lequel 4 à 6 mots-clés essentiels sont remplacés strictement par "___" dans "content". Fournir ces EXACTEMENT 4 à 6 mots manquants (mélangés dans le désordre) dans "wordBank" afin que l’élève glisse chaque étiquette au bon endroit pour rendre le texte complet, et donner l’ordre exact dans "answer".',
     drawing:
       'Format DESSIN / CROQUIS DE CONCEPTION : conserver exactement le MÊME exercice, demander à l’élève de réaliser un croquis, schéma annoté ou dessin de conception précis sur la toile de dessin intégrée (avec légendes/dimensions attendues) et fournir les critères de réussite dans "answer".',
   };
 
   const prompt = `Tu es un expert pédagogique du Programme d'Éducation Intermédiaire (PEI / IB MYP).
-Tu dois ADAPTER UN EXERCICE EXISTANT sans JAMAIS changer son thème, son sujet ni ses critères/aspects IB.
+Tu dois ADAPTER UN EXERCICE EXISTANT sans JAMAIS changer son thème, son sujet ni ses critères/aspects IB, en générant AUTOMATIQUEMENT toutes les propositions adaptées à cet exercice précis.
 
 DONNÉES DE L'EXERCICE ACTUEL (À CONSERVER) :
 - Matière : ${subject} | Niveau : ${grade}
@@ -1590,6 +1590,8 @@ DONNÉES DE L'EXERCICE ACTUEL (À CONSERVER) :
 - Aspect / Sous-aspect STRICTEMENT À CONSERVER : (${preservedStrandIndex}) ${preservedStrandText}
 - Titre actuel : ${exercise.title}
 - Énoncé actuel : ${plainContent}
+${exercise.documentContent ? `- Document de référence : ${stripHtmlTags(exercise.documentContent).slice(0, 800)}` : ''}
+${exercise.answer ? `- Corrigé / éléments de réponse existants : ${stripHtmlTags(exercise.answer).slice(0, 600)}` : ''}
 ${existingSubSummary ? `- Sous-questions actuelles (${existingSubs.length}) :\n${existingSubSummary}` : ''}
 
 TRANSFORMATION DEMANDÉE :
@@ -1599,6 +1601,7 @@ TRANSFORMATION DEMANDÉE :
    ${diffMeta.guidanceFr}
 3. RÈGLES STRICTES :
    - Conserve le MÊME exercice, le MÊME contexte et le MÊME objectif pédagogique.
+   - Génère des propositions 100% concrètes et adaptées au contenu exact de cet exercice (JAMAIS de valeurs génériques type "Proposition A", "mot 1", etc.).
    - Conserve STRICTEMENT l'aspect (${preservedStrandIndex}) et le sous-aspect associé.
    ${shouldKeepSubCount ? `- IMPORTANT : L'exercice comporte EXACTEMENT ${existingSubs.length} sous-questions. Tu DOIS retourner un tableau "subQuestions" contenant EXACTEMENT ${existingSubs.length} sous-questions, en conservant l'aspect (strandIndex et strandText) de chacune.` : ''}
    - Écris toutes les expressions mathématiques ou scientifiques en notation naturelle propre (ex: x², H₂O, ×, ÷, ≤, ≥, √) sans jamais utiliser de LaTeX ($...$, \\frac) ni de Markdown (**).
@@ -1606,11 +1609,11 @@ TRANSFORMATION DEMANDÉE :
 
 Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma exact :
 {
-  "content": "Énoncé adapté de l'exercice",
-  "options": ["Choix 1", "Choix 2", "Choix 3", "Choix 4"],
-  "correctAnswer": "Bonne réponse si QCM ou Vrai/Faux",
+  "content": "Énoncé adapté de l'exercice${targetType === 'fill_blanks' ? ' contenant exactement 4 à 6 blancs marqués par ___' : ''}",
+  "options": ["Choix contextuel 1", "Choix contextuel 2", "Choix contextuel 3", "Choix contextuel 4"],
+  "correctAnswer": "${targetType === 'true_false' ? (isEn ? 'True' : 'Vrai') : 'Choix contextuel 1'}",
   "legendPrompts": ["Repère 1", "Repère 2", "Repère 3", "Repère 4"],
-  "wordBank": ["mot 1", "mot 2", "mot 3", "mot 4"],
+  "wordBank": ["étiquette 1", "étiquette 2", "étiquette 3", "étiquette 4"],
   "answer": "Corrigé indicatif détaillé"${shouldKeepSubCount ? `,
   "subQuestions": [
     { "label": "1)", "content": "...", "strandIndex": "i", "strandText": "...", "type": "open" }
@@ -1621,13 +1624,20 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
     const response = await fetch('/api/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, task: 'evaluation_optimize' }),
+      body: JSON.stringify({
+        contents: prompt,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.5,
+        },
+      }),
     });
 
     if (response.ok) {
       const data = await response.json();
       const rawText: string = data?.text || data?.result || data?.response || '';
-      const jsonMatch = rawText.match(/\{[\s\S]*\}/);
+      const cleanedRaw = rawText.replace(/```json/gi, '').replace(/```/g, '').trim();
+      const jsonMatch = cleanedRaw.match(/\{[\s\S]*\}/);
       if (jsonMatch) {
         const parsed = JSON.parse(jsonMatch[0]);
         const result: Partial<AssessmentExercise> = {
@@ -1706,6 +1716,12 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
               ? parsed.wordBank.map((w: any) => stripHtmlTags(String(w)).trim()).filter(Boolean)
               : getNormalizedWordBank(exercise, isEn);
           result.wordBank = bank;
+          if (result.content && !/_{3,}|\[___\]|\[\.{2,}\]/.test(stripHtmlTags(result.content))) {
+            const blanksSentence = isEn
+              ? `<p>Drag each label into the matching blank to complete the text: ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.</p>`
+              : `<p>Glissez chaque étiquette au bon endroit pour compléter le texte : ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.</p>`;
+            result.content = `${result.content}${blanksSentence}`;
+          }
           result.subQuestions = undefined;
         } else if (targetType === 'drawing') {
           result.workspaceNeeded = true;
@@ -1750,6 +1766,265 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
     fallback.subQuestions = undefined;
   }
   return fallback;
+}
+
+/**
+ * Génère automatiquement par IA les propositions adaptées pour une SOUS-QUESTION
+ * lorsque l'enseignant choisit QCM, Vrai/Faux ou Texte à trous (étiquettes à glisser),
+ * en se basant sur le contexte de l'exercice parent et le texte de la sous-question.
+ */
+export async function generateSubQuestionProposalsWithAI(params: {
+  parentExercise: AssessmentExercise;
+  subQuestion: AssessmentSubQuestion;
+  targetType: 'multiple_choice' | 'true_false' | 'fill_blanks';
+  subject: string;
+  grade: string;
+  criterion: string;
+  criterionName?: string;
+}): Promise<Partial<AssessmentSubQuestion>> {
+  const { parentExercise, subQuestion, targetType, subject, grade, criterion, criterionName = '' } = params;
+  const isEn = isLanguageAcquisitionSubject(subject) || /english|anglais|acquisition/i.test(subject);
+
+  const parentPlain = stripHtmlTags(`${parentExercise.title || ''} ${parentExercise.content || ''}`).slice(0, 1000);
+  const subPlain = stripHtmlTags(subQuestion.content || '').slice(0, 600);
+
+  const typeSpec =
+    targetType === 'multiple_choice'
+      ? isEn
+        ? 'Transform this sub-question into a 4-option MCQ directly based on the exercise. Generate EXACTLY 4 distinct, realistic, exercise-specific options in "options" and the exact matching answer in "correctAnswer".'
+        : 'Transforme cette sous-question en QCM (4 choix) directement lié à l’exercice. Génère EXACTEMENT 4 propositions distinctes, réalistes et propres à l’exercice dans "options" et la bonne réponse exacte dans "correctAnswer".'
+      : targetType === 'true_false'
+      ? isEn
+        ? 'Transform this sub-question into a clear, unambiguous True/False statement directly based on the exercise inside "content", and set "correctAnswer" to "True" or "False".'
+        : 'Transforme cette sous-question en une affirmation précise et évaluable par Vrai ou Faux directement liée à l’exercice dans "content", et indique exactement "Vrai" ou "Faux" dans "correctAnswer".'
+      : isEn
+      ? 'Transform this sub-question into a fill-in-the-blanks text directly based on the exercise with 3 to 5 missing key words strictly marked as "___" inside "content", and put those exact missing words (shuffled) in "wordBank" so the student can drag them as labels into the text.'
+      : 'Transforme cette sous-question en texte à trous directement lié à l’exercice comportant 3 à 5 mots-clés manquants marqués strictement par "___" dans "content", et renseigne ces mots manquants (mélangés dans le désordre) dans "wordBank" pour que l’élève les glisse sous forme d’étiquettes dans le texte.';
+
+  const prompt = `Tu es un enseignant expert du PEI (IB MYP).
+Génère automatiquement le contenu et les propositions de cette sous-question selon l'exercice :
+- Matière : ${subject} | Niveau : ${grade} | Critère ${criterion} (${criterionName})
+- Sous-aspect : (${subQuestion.strandIndex || 'i'}) ${subQuestion.strandText || ''}
+- Contexte de l'exercice parent : ${parentPlain}
+- Sous-question actuelle (${subQuestion.label}) : ${subPlain}
+- Format demandé : ${targetType}
+- Consigne : ${typeSpec}
+- Langue : ${isEn ? '100% English' : 'Français'}. Aucun LaTeX brut ni Markdown **.
+
+Réponds UNIQUEMENT en JSON valide :
+{
+  "content": "...",
+  "options": [${targetType === 'multiple_choice' ? '"Choix 1", "Choix 2", "Choix 3", "Choix 4"' : ''}],
+  "wordBank": [${targetType === 'fill_blanks' ? '"mot 1", "mot 2", "mot 3", "mot 4"' : ''}],
+  "correctAnswer": "${targetType === 'true_false' ? (isEn ? 'True' : 'Vrai') : targetType === 'multiple_choice' ? 'Choix 1' : ''}",
+  "answer": "Corrigé bref"
+}`;
+
+  try {
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: prompt,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.5,
+        },
+      }),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const rawText = String(data?.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+      const match = rawText.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        const nextContent = parsed.content ? formatProfessionalHtml(String(parsed.content)) : subQuestion.content;
+        const result: Partial<AssessmentSubQuestion> = {
+          type: targetType,
+          content: nextContent,
+          answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : subQuestion.answer,
+        };
+        if (targetType === 'multiple_choice') {
+          const opts = ensureFourQcmOptions(
+            Array.isArray(parsed.options) ? parsed.options.map((o: any) => stripHtmlTags(String(o))) : undefined,
+            subQuestion.options,
+            isEn
+          );
+          const corr = parsed.correctAnswer ? stripHtmlTags(String(parsed.correctAnswer)).trim() : '';
+          result.options = opts;
+          result.correctAnswer = opts.includes(corr) ? corr : opts[0];
+        } else if (targetType === 'true_false') {
+          const tf = isEn ? ['True', 'False'] : ['Vrai', 'Faux'];
+          const rawC = String(parsed.correctAnswer || '').toLowerCase();
+          result.correctAnswer = rawC.includes('faux') || rawC.includes('false') ? tf[1] : tf[0];
+        } else if (targetType === 'fill_blanks') {
+          const bank = Array.isArray(parsed.wordBank) && parsed.wordBank.length > 0
+            ? parsed.wordBank.map((w: any) => stripHtmlTags(String(w)).trim()).filter(Boolean)
+            : getNormalizedWordBank(subQuestion.wordBank, isEn);
+          result.wordBank = bank;
+          if (!/_{3,}|\[___\]|\[\.{2,}\]/.test(stripHtmlTags(nextContent || ''))) {
+            result.content = `${nextContent}<p>${
+              isEn
+                ? `Complete the missing words: ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.`
+                : `Complétez avec les étiquettes : ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.`
+            }</p>`;
+          }
+        }
+        return result;
+      }
+    }
+  } catch (err) {
+    console.warn('Génération IA des propositions de sous-question indisponible:', err);
+  }
+
+  // Fallback propre
+  if (targetType === 'multiple_choice') {
+    const opts = ensureFourQcmOptions(subQuestion.options, parentExercise.options, isEn);
+    return { type: 'multiple_choice', options: opts, correctAnswer: subQuestion.correctAnswer || opts[0] };
+  }
+  if (targetType === 'true_false') {
+    return { type: 'true_false', correctAnswer: subQuestion.correctAnswer || (isEn ? 'True' : 'Vrai') };
+  }
+  return { type: 'fill_blanks', wordBank: getNormalizedWordBank(subQuestion.wordBank || parentExercise.wordBank, isEn) };
+}
+
+/**
+ * Génère automatiquement par IA un TABLEAU INTERACTIF À COMPLÉTER (en-têtes, lignes pré-remplies et cellules [...] à compléter)
+ * entièrement contextualisé selon le contenu exact de l'exercice, de la matière et du critère IB.
+ */
+export async function generateInteractiveTableForExerciseWithAI(params: {
+  exercise: AssessmentExercise;
+  subject: string;
+  grade: string;
+  unitTitle?: string;
+  criterion: string;
+  criterionName?: string;
+}): Promise<{ interactiveModule: InteractiveExerciseModule; answer?: string }> {
+  const { exercise, subject, grade, unitTitle = '', criterion, criterionName = '' } = params;
+  const isEn = isLanguageAcquisitionSubject(subject) || /english|anglais|acquisition/i.test(subject);
+
+  const plainContent = stripHtmlTags(exercise.content || '').slice(0, 1200);
+  const subText = Array.isArray(exercise.subQuestions)
+    ? exercise.subQuestions.map(sq => `${sq.label} ${stripHtmlTags(sq.content || '')}`).join('\n').slice(0, 800)
+    : '';
+
+  const prompt = `Tu es un enseignant expert du Programme d'Éducation Intermédiaire (PEI / IB MYP).
+L'enseignant souhaite joindre un TABLEAU INTERACTIF À COMPLÉTER PAR L'ÉLÈVE à cet exercice d'évaluation électronique.
+Tu dois générer AUTOMATIQUEMENT les colonnes, les lignes de départ (propositions/données issues de l'exercice) et les cellules vides à compléter ("[...]"), le tout 100% adapté à l'exercice ci-dessous :
+
+- Matière : ${subject} | Niveau : ${grade}
+- Unité : ${unitTitle}
+- Critère : Critère ${criterion} (${criterionName})
+- Titre de l'exercice : ${exercise.title}
+- Énoncé de l'exercice : ${plainContent}
+${exercise.documentContent ? `- Document support : ${stripHtmlTags(exercise.documentContent).slice(0, 700)}` : ''}
+${subText ? `- Sous-questions :\n${subText}` : ''}
+
+RÈGLES STRICTES :
+1. Propose 3 à 4 colonnes pertinentes ("tableHeaders") directement liées aux grandeurs, notions, critères ou étapes de CET exercice.
+2. Propose 3 à 5 lignes concrètes ("tableRows") : la première colonne (et éventuellement certaines données connues de l'exercice) contient de vrais éléments précis tirés de l'exercice, et les cellules que l'élève doit compléter contiennent EXACTEMENT "[...]".
+3. Ne mets JAMAIS de libellés génériques ("Point 1", "Case 1", "Mesure 1") : chaque intitulé de colonne et de ligne doit refléter exactement cet exercice !
+4. Fournis également dans "answer" le corrigé complet du tableau (en HTML propre) pour l'enseignant.
+5. Langue : ${isEn ? '100% English' : 'Français'}. Aucun LaTeX brut ni Markdown **.
+
+Réponds UNIQUEMENT en JSON valide :
+{
+  "title": "${isEn ? 'Interactive Table to Complete — [Exercise focus]' : 'Tableau à compléter — [Thème exact de l’exercice]'}",
+  "instructions": "${isEn ? 'Complete the empty cells [...] in the table below based on the exercise.' : 'Complétez les cases [...] du tableau ci-dessous à partir des données de l’exercice.'}",
+  "tableHeaders": ["Colonne contextuelle 1", "Colonne contextuelle 2", "Colonne contextuelle 3"],
+  "tableRows": [
+    ["Élément concret 1 de l'exercice", "[...]", "[...]"],
+    ["Élément concret 2 de l'exercice", "[...]", "[...]"],
+    ["Élément concret 3 de l'exercice", "[...]", "[...]"]
+  ],
+  "answer": "<p>Corrigé détaillé du tableau...</p>"
+}`;
+
+  try {
+    const res = await fetch('/api/generate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: prompt,
+        generationConfig: {
+          responseMimeType: 'application/json',
+          temperature: 0.5,
+        },
+      }),
+    });
+
+    if (res.ok) {
+      const data = await res.json();
+      const rawText = String(data?.text || '').replace(/```json/gi, '').replace(/```/g, '').trim();
+      const match = rawText.match(/\{[\s\S]*\}/);
+      if (match) {
+        const parsed = JSON.parse(match[0]);
+        const headers: string[] =
+          Array.isArray(parsed.tableHeaders) && parsed.tableHeaders.length >= 2
+            ? parsed.tableHeaders.map((h: any) => stripHtmlTags(String(h)).trim()).filter(Boolean)
+            : isEn
+            ? ['Element / Concept', 'Analysis / Value', 'Justification']
+            : ['Élément / Notion', 'Analyse / Valeur', 'Justification'];
+
+        const rows: string[][] =
+          Array.isArray(parsed.tableRows) && parsed.tableRows.length >= 2
+            ? parsed.tableRows.map((r: any) => {
+                const arr = Array.isArray(r) ? r.map((c: any) => stripHtmlTags(String(c ?? '')).trim()) : [];
+                while (arr.length < headers.length) arr.push('[...]');
+                return arr.slice(0, headers.length);
+              })
+            : [
+                [stripHtmlTags(exercise.title || (isEn ? 'Item 1' : 'Élément 1')).slice(0, 40), ...Array(headers.length - 1).fill('[...]')],
+                [isEn ? 'Element 2' : 'Élément 2', ...Array(headers.length - 1).fill('[...]')],
+                [isEn ? 'Element 3' : 'Élément 3', ...Array(headers.length - 1).fill('[...]')],
+              ];
+
+        // S'assurer qu'au moins une cellule par ligne est complétable par l'élève
+        const normalizedRows = rows.map(row => {
+          const hasBlank = row.some(c => !c || c.includes('[...]'));
+          if (!hasBlank && row.length >= 2) {
+            return [...row.slice(0, row.length - 1), '[...]'];
+          }
+          return row;
+        });
+
+        return {
+          interactiveModule: {
+            type: 'table',
+            title: stripHtmlTags(parsed.title || '') || (isEn ? `Table to Complete — ${exercise.title}` : `Tableau à compléter — ${exercise.title}`),
+            instructions:
+              stripHtmlTags(parsed.instructions || '') ||
+              (isEn
+                ? 'Complete the empty cells [...] in the table below. Your answers are saved automatically.'
+                : 'Complétez les cases [...] dans le tableau ci-dessous. Vos réponses sont enregistrées automatiquement.'),
+            tableHeaders: headers,
+            tableRows: normalizedRows,
+          },
+          answer: parsed.answer ? formatProfessionalHtml(String(parsed.answer)) : undefined,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Génération IA du tableau interactif indisponible, repli local:', err);
+  }
+
+  return {
+    interactiveModule: {
+      type: 'table',
+      title: isEn ? `Table to Complete — ${exercise.title}` : `Tableau à compléter — ${exercise.title}`,
+      instructions: isEn
+        ? 'Complete the empty cells [...] in the table below.'
+        : 'Complétez les cases [...] dans le tableau ci-dessous selon la consigne.',
+      tableHeaders: isEn
+        ? ['Element / Aspect', 'Observation / Calculation', 'Conclusion / Justification']
+        : ['Élément / Donnée', 'Analyse / Calcul', 'Conclusion / Justification'],
+      tableRows: [
+        [isEn ? 'Case 1' : 'Cas / Étape 1', '[...]', '[...]'],
+        [isEn ? 'Case 2' : 'Cas / Étape 2', '[...]', '[...]'],
+        [isEn ? 'Case 3' : 'Cas / Étape 3', '[...]', '[...]'],
+      ],
+    },
+  };
 }
 
 /**
