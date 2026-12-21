@@ -7,12 +7,33 @@ import {
 } from '../services/evaluationAiOptimizerService';
 
 export const INLINE_BLANK_REGEX =
-  /_{3,}|\[\s*_{2,}\s*\]|\[\.{2,}\]|\[\s*\]|\(\s*\.{2,}\s*\)|\[\d+\]/g;
+  /_{2,}|\[\s*[-–—_.]*\s*\]|\(\s*\.{2,}\s*\)|\.{4,}|\[\d+\]|(?:^|\s)_(?=\s|[.,;:!?)]|$)/g;
 
 export function hasInlineBlankPlaceholders(content?: string): boolean {
   if (!content) return false;
   const plain = content.replace(/<[^>]+>/g, ' ');
   return new RegExp(INLINE_BLANK_REGEX.source).test(plain);
+}
+
+/**
+ * Remplace les marqueurs de mots manquants (___, [...], _, etc.) par des pointillés rouges
+ * bien espacés et lisibles (pour l'impression ou l'affichage statique d'un texte à trous).
+ */
+export function formatFillBlanksHtmlWithRedDots(html?: string): string {
+  if (!html) return '';
+  const tokens = html.split(/(<[^>]+>)/g);
+  return tokens
+    .map(tok => {
+      if (tok.startsWith('<')) return tok;
+      return tok.replace(
+        new RegExp(INLINE_BLANK_REGEX.source, 'g'),
+        match => {
+          const leadingSpace = /^\s/.test(match) ? match[0] : '';
+          return `${leadingSpace}<span class="inline-block min-w-[140px] px-2 mx-1 text-center text-red-600 font-black tracking-[0.2em] border-b-2 border-dotted border-red-500">..................</span>`;
+        }
+      );
+    })
+    .join('');
 }
 
 interface FillBlanksDragTextWidgetProps {
@@ -366,25 +387,34 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
         }}
         onDrop={e => handleDropOnSlot(e, slotIdx)}
         onClick={() => handleSlotClick(slotIdx)}
-        className={`inline-flex items-center justify-center align-baseline mx-1 my-0.5 min-w-[96px] px-3 py-0.5 rounded-lg border-2 border-dashed font-bold transition-all select-none ${
-          compact ? 'text-xs min-w-[82px]' : 'text-xs sm:text-sm'
+        className={`inline-flex items-center justify-center gap-1.5 align-baseline mx-1.5 my-1 rounded-xl border-2 border-dotted font-bold transition-all select-none ${
+          compact ? 'min-w-[145px] px-3 py-0.5 text-xs' : 'min-w-[170px] sm:min-w-[195px] px-3.5 py-1 text-xs sm:text-sm'
         } ${
           isOver
-            ? 'bg-indigo-100 border-indigo-600 text-indigo-900 scale-105 shadow-md'
+            ? 'bg-red-100 border-red-600 text-red-800 scale-105 shadow-md'
             : isWaitingForPlacement
-            ? 'bg-amber-50 border-amber-500 text-amber-800 animate-pulse cursor-pointer hover:bg-amber-100'
-            : 'bg-slate-50 border-indigo-300 text-indigo-400 hover:border-indigo-500 hover:bg-indigo-50/60'
+            ? 'bg-amber-50 border-red-500 text-red-700 animate-pulse cursor-pointer hover:bg-red-50'
+            : 'bg-red-50/60 border-red-400 text-red-600 hover:border-red-600 hover:bg-red-50'
         } ${readOnly ? 'cursor-default' : 'cursor-pointer'}`}
       >
-        {isOver
-          ? isEn
-            ? 'Drop here'
-            : 'Déposer ici'
-          : isWaitingForPlacement
-          ? isEn
-            ? `Place #${slotIdx + 1}`
-            : `Placer (${slotIdx + 1})`
-          : `${slotIdx + 1}`}
+        {isOver ? (
+          <span className="font-extrabold tracking-normal">
+            {isEn ? 'Drop word here' : 'Déposer ici'}
+          </span>
+        ) : isWaitingForPlacement ? (
+          <span className="font-extrabold tracking-normal">
+            {isEn ? `Place here (${slotIdx + 1})` : `Placer ici (${slotIdx + 1})`}
+          </span>
+        ) : (
+          <>
+            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-red-600 text-white text-[10px] font-black flex-shrink-0">
+              {slotIdx + 1}
+            </span>
+            <span className="text-red-600 font-black tracking-[0.18em] leading-none">
+              ..................
+            </span>
+          </>
+        )}
       </span>
     );
   };
@@ -413,15 +443,18 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
         let matchNum = 0;
 
         while ((match = regex.exec(text)) !== null) {
-          if (match.index > lastIndex) {
-            parts.push(text.slice(lastIndex, match.index));
+          const leadingSpaceMatch = /^\s/.exec(match[0]);
+          const leadingLen = leadingSpaceMatch ? leadingSpaceMatch[0].length : 0;
+          const slotStart = match.index + leadingLen;
+          if (slotStart > lastIndex) {
+            parts.push(text.slice(lastIndex, slotStart));
           }
           if (currentSlot < 12) {
             const assignedSlot = currentSlot;
             currentSlot++;
             parts.push(renderInlineSlot(assignedSlot, `${pathKey}-slot-${assignedSlot}-${matchNum}`));
           } else {
-            parts.push(match[0]);
+            parts.push(match[0].slice(leadingLen));
           }
           lastIndex = match.index + match[0].length;
           matchNum++;
@@ -452,11 +485,11 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
 
         const extraClass =
           tag === 'p'
-            ? 'mb-2 last:mb-0 leading-8'
+            ? 'mb-3 last:mb-0 leading-10'
             : tag === 'ul'
-            ? 'list-disc pl-5 my-2 space-y-1'
+            ? 'list-disc pl-5 my-2 space-y-1.5'
             : tag === 'ol'
-            ? 'list-decimal pl-5 my-2 space-y-1'
+            ? 'list-decimal pl-5 my-2 space-y-1.5'
             : tag === 'table'
             ? 'w-full border-collapse my-2 text-xs border border-slate-300'
             : tag === 'th'

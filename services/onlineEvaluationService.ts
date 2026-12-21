@@ -319,10 +319,17 @@ export function normalizeEvaluationForCleanDisplay(
             imageUrl: ex.imageUrl,
             imageCaption: ex.imageCaption,
           });
+      const isAutoInjectedGenericDragLabels = Boolean(
+        ex.interactiveModule?.type === 'drag_labels' &&
+        /^(?:Étiquettes\s+(?:des\s+notions\s+cl[ée]s|m[ée]thodologiques|scientifiques|d['’]analyse\s+documentaire|de\s+rep[ée]rage)|Interactive\s+(?:Concept\s*&\s*Label\s+Matching|Labels\s+to\s+Match))/i.test(
+          stripHtmlTags(ex.interactiveModule.title || '').trim()
+        )
+      );
       return {
         ...ex,
         title: stripHtmlTags(ex.title || ''),
         content: formatProfessionalHtml(ex.content || ''),
+        interactiveModule: isAutoInjectedGenericDragLabels ? undefined : ex.interactiveModule,
         imageUrl: sanitizedVisual.imageUrl,
         imageCaption: sanitizedVisual.imageCaption ? stripHtmlTags(sanitizedVisual.imageCaption) : undefined,
         documentTitle: ex.documentTitle ? stripHtmlTags(ex.documentTitle) : undefined,

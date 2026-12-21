@@ -49,6 +49,8 @@ import {
   countFillBlanksSlots,
   parseFillBlanksAnswerMap,
   serializeFillBlanksAnswerMap,
+  parseTrueFalseAnswer,
+  serializeTrueFalseAnswer,
   EXERCISE_DIFFICULTY_META,
 } from '../services/evaluationAiOptimizerService';
 
@@ -3624,20 +3626,25 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                   })()}
 
                                   {/* A-BIS. EXERCICE DE LÉGENDES (CHAMPS NUMÉROTÉS POUR ÉCRIRE LES LÉGENDES) */}
-                                  {subQType === 'labeling' && (() => {
+                                  {(subQType === 'labeling' || (subQType === 'open' && isLabelingExercise(sub))) && (() => {
                                     const legendPrompts = getNormalizedLegendPrompts(sub, isEn);
                                     const legendMap = parseLegendAnswerMap(subAnswer, legendPrompts);
                                     return (
-                                      <div className="space-y-2.5 pt-1 bg-indigo-50/60 border-2 border-indigo-200 rounded-xl p-3.5">
-                                        <label className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
-                                          <span>🏷️</span>
-                                          <span>{isEn ? 'Write each label in the fields below:' : 'Écrivez vos légendes dans les emplacements prévus ci-dessous :'}</span>
-                                        </label>
-                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                      <div className="space-y-3 pt-1 bg-indigo-50/70 border-2 border-indigo-200 rounded-2xl p-4">
+                                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                                          <label className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
+                                            <span>🏷️</span>
+                                            <span>{isEn ? 'Write each label in the spaces below:' : 'Écrivez vos légendes dans les emplacements prévus ci-dessous :'}</span>
+                                          </label>
+                                          <span className="text-[11px] font-bold text-indigo-700 bg-white px-2.5 py-0.5 rounded-full border border-indigo-200">
+                                            {legendPrompts.length} {isEn ? 'labels' : 'légendes à écrire'}
+                                          </span>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                           {legendPrompts.map((promptLabel, lIdx) => (
-                                            <div key={lIdx} className="bg-white border border-indigo-200 rounded-xl p-2.5 space-y-1">
-                                              <label className="text-[11px] font-black text-indigo-800 flex items-center gap-1.5">
-                                                <span className="w-5 h-5 rounded-md bg-indigo-600 text-white flex items-center justify-center text-[10px]">
+                                            <div key={lIdx} className="bg-white border-2 border-indigo-200/80 rounded-xl p-3 space-y-1.5 shadow-2xs">
+                                              <label className="text-xs font-black text-indigo-900 flex items-center gap-2">
+                                                <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-[11px] flex-shrink-0">
                                                   {lIdx + 1}
                                                 </span>
                                                 <span>{promptLabel}</span>
@@ -3649,8 +3656,8 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                                   const nextMap = { ...legendMap, [lIdx]: e.target.value };
                                                   handleResponseChange(subKey, serializeLegendAnswerMap(nextMap, legendPrompts));
                                                 }}
-                                                placeholder={isEn ? `Type label ${lIdx + 1}...` : `Écrivez la légende ${lIdx + 1}...`}
-                                                className="w-full px-3 py-2 bg-slate-50 focus:bg-white border border-slate-300 focus:border-indigo-500 rounded-lg text-xs font-semibold text-slate-900 outline-none"
+                                                placeholder={isEn ? `Write label ${lIdx + 1} here...` : `Écrivez la légende n°${lIdx + 1} ici...`}
+                                                className="w-full px-3 py-2.5 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none transition"
                                               />
                                             </div>
                                           ))}
@@ -3760,70 +3767,74 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                     </div>
                                   )}
 
-                                  {/* B. VRAI OU FAUX */}
-                                  {subQType === 'true_false' && (
-                                    <div className="space-y-2.5 pt-1 bg-white p-3.5 rounded-xl border border-purple-200/80 shadow-2xs">
-                                      <label className="text-xs font-bold text-purple-950 uppercase tracking-wide block">
-                                        {isEn ? '⚖️ True or False — Select your answer:' : '⚖️ Vrai ou Faux — Indiquez votre choix :'}
-                                      </label>
-                                      <div className="grid grid-cols-2 gap-3 max-w-xs">
-                                        {(isEn ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
-                                          const isSelected = subAnswer.startsWith(opt);
-                                          const existingJustif = subAnswer.includes(' — ') ? subAnswer.split(' — ').slice(1).join(' — ') : '';
-                                          return (
-                                            <button
-                                              key={opt}
-                                              type="button"
-                                              onClick={() =>
-                                                handleResponseChange(
-                                                  subKey,
-                                                  existingJustif ? `${opt} — ${existingJustif}` : opt
-                                                )
-                                              }
-                                              className={`py-2.5 px-4 rounded-xl font-black text-xs border-2 transition flex items-center justify-center gap-2 ${
-                                                isSelected
-                                                  ? opt === 'Vrai' || opt === 'True'
-                                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
-                                                    : 'bg-rose-600 border-rose-600 text-white shadow-md'
-                                                  : 'bg-slate-50 border-slate-200 hover:border-purple-300 text-slate-700'
-                                              }`}
-                                            >
-                                              {isSelected && <Check size={14} />}
-                                              <span>{opt === 'Vrai' || opt === 'True' ? `✓ ${opt}` : `✕ ${opt}`}</span>
-                                            </button>
-                                          );
-                                        })}
+                                  {/* B. VRAI OU FAUX AVEC ESPACE DE JUSTIFICATION */}
+                                  {subQType === 'true_false' && (() => {
+                                    const parsedTf = parseTrueFalseAnswer(subAnswer);
+                                    return (
+                                      <div className="space-y-3 pt-1 bg-white p-4 rounded-2xl border-2 border-purple-200/80 shadow-2xs">
+                                        <label className="text-xs font-bold text-purple-950 uppercase tracking-wide block">
+                                          {isEn ? '⚖️ True or False — Select your answer:' : '⚖️ Vrai ou Faux — Indiquez votre choix :'}
+                                        </label>
+                                        <div className="grid grid-cols-2 gap-3 max-w-xs">
+                                          {(isEn ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
+                                            const isSelected = parsedTf.choice === opt;
+                                            return (
+                                              <button
+                                                key={opt}
+                                                type="button"
+                                                onClick={() =>
+                                                  handleResponseChange(
+                                                    subKey,
+                                                    serializeTrueFalseAnswer(opt, parsedTf.justification, isEn)
+                                                  )
+                                                }
+                                                className={`py-2.5 px-4 rounded-xl font-black text-xs border-2 transition flex items-center justify-center gap-2 ${
+                                                  isSelected
+                                                    ? opt === 'Vrai' || opt === 'True'
+                                                      ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
+                                                      : 'bg-rose-600 border-rose-600 text-white shadow-md'
+                                                    : 'bg-slate-50 border-slate-200 hover:border-purple-300 text-slate-700'
+                                                }`}
+                                              >
+                                                {isSelected && <Check size={14} />}
+                                                <span>{opt === 'Vrai' || opt === 'True' ? `✓ ${opt}` : `✕ ${opt}`}</span>
+                                              </button>
+                                            );
+                                          })}
+                                        </div>
+                                        <div className="space-y-1.5 pt-1">
+                                          <label
+                                            htmlFor={`tf_justif_${subKey}`}
+                                            className="text-[11px] font-bold text-slate-700 block"
+                                          >
+                                            {isEn
+                                              ? 'Justification (if needed):'
+                                              : 'Justification (si nécessaire) :'}
+                                          </label>
+                                          <textarea
+                                            id={`tf_justif_${subKey}`}
+                                            rows={2}
+                                            value={parsedTf.justification}
+                                            onChange={e =>
+                                              handleResponseChange(
+                                                subKey,
+                                                serializeTrueFalseAnswer(parsedTf.choice, e.target.value, isEn)
+                                              )
+                                            }
+                                            placeholder={
+                                              isEn
+                                                ? 'Write your justification here if required by the question...'
+                                                : 'Rédigez votre justification ici si nécessaire...'
+                                            }
+                                            className="w-full p-3 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-purple-500 rounded-xl text-sm text-slate-800 outline-none resize-y leading-relaxed transition"
+                                          />
+                                        </div>
                                       </div>
-                                      <input
-                                        type="text"
-                                        value={subAnswer.includes(' — ') ? subAnswer.split(' — ').slice(1).join(' — ') : ''}
-                                        onChange={e => {
-                                          const currentChoice = subAnswer.startsWith('Vrai')
-                                            ? 'Vrai'
-                                            : subAnswer.startsWith('Faux')
-                                            ? 'Faux'
-                                            : subAnswer.startsWith('True')
-                                            ? 'True'
-                                            : subAnswer.startsWith('False')
-                                            ? 'False'
-                                            : isEn
-                                            ? 'True'
-                                            : 'Vrai';
-                                          const j = e.target.value;
-                                          handleResponseChange(subKey, j ? `${currentChoice} — ${j}` : currentChoice);
-                                        }}
-                                        placeholder={
-                                          isEn
-                                            ? 'Optional: Briefly justify your choice (True/False)...'
-                                            : 'Justification brève (si demandée dans la consigne)...'
-                                        }
-                                        className="w-full px-3 py-2 bg-slate-50 border border-slate-200 focus:border-purple-500 rounded-xl text-xs text-slate-800 outline-none"
-                                      />
-                                    </div>
-                                  )}
+                                    );
+                                  })()}
 
                                   {/* C. RÉDACTION LIBRE AVEC PARENTHÈSES (), ACCOLADES {}, CROCHETS [], CALCULATRICE & GÉOMÉTRIE */}
-                                  {subQType === 'open' && (
+                                  {subQType === 'open' && !isLabelingExercise(sub) && (
                                     <div className="space-y-2 pt-1">
                                       {showMathToolbar && (
                                         <MathSymbolsAndBracketsToolbar
@@ -3972,13 +3983,13 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               );
                             })()}
 
-                            {/* TYPE LÉGENDER UN SCHÉMA (OU EXERCICE DEMANDANT DES LÉGENDES SANS MODULE INTERACTIF) */}
-                            {(ex.type === 'labeling' || ((!ex.type || ex.type === 'open') && isLabelingExercise(ex) && !ex.interactiveModule)) && (() => {
+                            {/* TYPE LÉGENDER UN SCHÉMA (OU EXERCICE DEMANDANT DES LÉGENDES) */}
+                            {(ex.type === 'labeling' || ((!ex.type || ex.type === 'open') && isLabelingExercise(ex) && ex.interactiveModule?.type !== 'drag_labels')) && (() => {
                               const answerKey = `${activeAssessment.criterion}_${exIdx}`;
                               const legendPrompts = getNormalizedLegendPrompts(ex, isEn);
                               const legendMap = parseLegendAnswerMap(answers[answerKey] || '', legendPrompts);
                               return (
-                                <div className="space-y-3 pt-1 bg-indigo-50/60 border-2 border-indigo-200 rounded-2xl p-4">
+                                <div className="space-y-3 pt-1 bg-indigo-50/70 border-2 border-indigo-200 rounded-2xl p-4 sm:p-5">
                                   <div className="flex items-center justify-between gap-2 flex-wrap">
                                     <label className="text-xs font-black text-indigo-950 uppercase tracking-wide flex items-center gap-1.5">
                                       <span>🏷️</span>
@@ -3990,7 +4001,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                   </div>
                                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                                     {legendPrompts.map((promptLabel, lIdx) => (
-                                      <div key={lIdx} className="bg-white border border-indigo-200 rounded-xl p-3 space-y-1.5 shadow-2xs">
+                                      <div key={lIdx} className="bg-white border-2 border-indigo-200/80 rounded-xl p-3 space-y-1.5 shadow-2xs">
                                         <label className="text-xs font-black text-indigo-900 flex items-center gap-2">
                                           <span className="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-[11px] flex-shrink-0">
                                             {lIdx + 1}
@@ -4004,8 +4015,8 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                             const nextMap = { ...legendMap, [lIdx]: e.target.value };
                                             handleResponseChange(answerKey, serializeLegendAnswerMap(nextMap, legendPrompts));
                                           }}
-                                          placeholder={isEn ? `Write label ${lIdx + 1} here...` : `Écrivez la légende ${lIdx + 1} ici...`}
-                                          className="w-full px-3 py-2 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none transition"
+                                          placeholder={isEn ? `Write label ${lIdx + 1} here...` : `Écrivez la légende n°${lIdx + 1} ici...`}
+                                          className="w-full px-3 py-2.5 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-indigo-500 rounded-xl text-sm font-semibold text-slate-900 outline-none transition"
                                         />
                                       </div>
                                     ))}
@@ -4014,36 +4025,72 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               );
                             })()}
 
-                            {/* TYPE VRAI / FAUX */}
-                            {ex.type === 'true_false' && (
-                              <div className="space-y-3 pt-1">
-                                <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
-                                  {isEn ? 'Select your answer:' : 'Indiquez votre réponse :'}
-                                </label>
-                                <div className="grid grid-cols-2 gap-3 max-w-md">
-                                  {(isEn ? ['True', 'False'] : ['Vrai', 'Faux']).map(option => {
-                                    const answerKey = `${activeAssessment.criterion}_${exIdx}`;
-                                    const currentAnswer = answers[answerKey] || '';
-                                    const isSelected = currentAnswer.startsWith(option);
-                                    return (
-                                      <button
-                                        key={option}
-                                        type="button"
-                                        onClick={() => handleResponseChange(answerKey, option)}
-                                        className={`py-3 px-4 rounded-xl font-bold text-sm border-2 transition flex items-center justify-center gap-2 ${
-                                          isSelected
-                                            ? 'bg-purple-600 border-purple-600 text-white shadow-md'
-                                            : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
-                                        }`}
-                                      >
-                                        {isSelected && <Check size={16} />}
-                                        <span>{option}</span>
-                                      </button>
-                                    );
-                                  })}
+                            {/* TYPE VRAI / FAUX AVEC ESPACE DE JUSTIFICATION */}
+                            {ex.type === 'true_false' && (() => {
+                              const answerKey = `${activeAssessment.criterion}_${exIdx}`;
+                              const parsedTf = parseTrueFalseAnswer(answers[answerKey] || '');
+                              return (
+                                <div className="space-y-3.5 pt-1 bg-white p-4 sm:p-5 rounded-2xl border-2 border-purple-200/80 shadow-2xs">
+                                  <label className="text-xs font-bold text-slate-700 uppercase tracking-wide block">
+                                    {isEn ? '⚖️ Select your answer:' : '⚖️ Indiquez votre réponse :'}
+                                  </label>
+                                  <div className="grid grid-cols-2 gap-3 max-w-md">
+                                    {(isEn ? ['True', 'False'] : ['Vrai', 'Faux']).map(option => {
+                                      const isSelected = parsedTf.choice === option;
+                                      return (
+                                        <button
+                                          key={option}
+                                          type="button"
+                                          onClick={() =>
+                                            handleResponseChange(
+                                              answerKey,
+                                              serializeTrueFalseAnswer(option, parsedTf.justification, isEn)
+                                            )
+                                          }
+                                          className={`py-3 px-4 rounded-xl font-black text-sm border-2 transition flex items-center justify-center gap-2 ${
+                                            isSelected
+                                              ? option === 'Vrai' || option === 'True'
+                                                ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
+                                                : 'bg-rose-600 border-rose-600 text-white shadow-md'
+                                              : 'bg-slate-50 border-slate-200 hover:border-purple-300 text-slate-700'
+                                          }`}
+                                        >
+                                          {isSelected && <Check size={16} />}
+                                          <span>{option === 'Vrai' || option === 'True' ? `✓ ${option}` : `✕ ${option}`}</span>
+                                        </button>
+                                      );
+                                    })}
+                                  </div>
+                                  <div className="space-y-1.5 pt-1">
+                                    <label
+                                      htmlFor={`tf_justif_${answerKey}`}
+                                      className="text-xs font-bold text-slate-700 block"
+                                    >
+                                      {isEn
+                                        ? 'Justification (if needed):'
+                                        : 'Justification (si nécessaire) :'}
+                                    </label>
+                                    <textarea
+                                      id={`tf_justif_${answerKey}`}
+                                      rows={3}
+                                      value={parsedTf.justification}
+                                      onChange={e =>
+                                        handleResponseChange(
+                                          answerKey,
+                                          serializeTrueFalseAnswer(parsedTf.choice, e.target.value, isEn)
+                                        )
+                                      }
+                                      placeholder={
+                                        isEn
+                                          ? 'Write your justification here if required by the question...'
+                                          : 'Rédigez votre justification ici si nécessaire...'
+                                      }
+                                      className="w-full p-3.5 bg-slate-50 focus:bg-white border-2 border-slate-200 focus:border-purple-500 rounded-xl text-sm text-slate-800 outline-none resize-y leading-relaxed transition"
+                                    />
+                                  </div>
                                 </div>
-                              </div>
-                            )}
+                              );
+                            })()}
 
                             {/* TYPE COMPLÉTER LE TEXTE PAR ÉTIQUETTES À GLISSER */}
                             {ex.type === 'fill_blanks' && (() => {
@@ -4151,7 +4198,7 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                             })()}
 
                             {/* TYPE RÉDACTION LIBRE AVEC PARENTHÈSES (), ACCOLADES {}, CROCHETS [], CALCULATRICE & GÉOMÉTRIE */}
-                            {(!ex.type || ex.type === 'open') && !(isLabelingExercise(ex) && !ex.interactiveModule) && (
+                            {(!ex.type || ex.type === 'open') && !(isLabelingExercise(ex) && ex.interactiveModule?.type !== 'drag_labels') && (
                               <div className="space-y-2.5">
                                 {showMathToolbar && (
                                   <MathSymbolsAndBracketsToolbar

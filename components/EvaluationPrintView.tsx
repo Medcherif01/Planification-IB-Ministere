@@ -26,6 +26,7 @@ import {
   parseRubricBandRange,
 } from '../services/onlineEvaluationService';
 import RichExerciseContent from './RichExerciseContent';
+import { formatFillBlanksHtmlWithRedDots } from './FillBlanksDragTextWidget';
 
 interface EvaluationPrintViewProps {
   evaluation: OnlineEvaluation;
@@ -1208,7 +1209,16 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                                     {sub.label}
                                   </span>
                                   <div className="font-bold text-slate-900 text-xs sm:text-[13px] leading-snug">
-                                    <CleanFormattedText text={sub.content} />
+                                    {sub.type === 'fill_blanks' ? (
+                                      <div
+                                        className="leading-8"
+                                        dangerouslySetInnerHTML={{
+                                          __html: formatFillBlanksHtmlWithRedDots(formatProfessionalHtml(sub.content || '')),
+                                        }}
+                                      />
+                                    ) : (
+                                      <CleanFormattedText text={sub.content} />
+                                    )}
                                   </div>
                                 </div>
 
@@ -1238,38 +1248,59 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                                   </div>
                                 )}
 
-                                {/* Légendes (feuille vierge : lignes numérotées) */}
-                                {sub.type === 'labeling' && !isCorrectedCopy && (
-                                  <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
-                                    <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
-                                      🏷️ {isEn ? 'Write the labels below:' : 'Écrivez les légendes ci-dessous :'}
+                                {/* Vrai / Faux (feuille vierge : cases + espace de justification) */}
+                                {sub.type === 'true_false' && !isCorrectedCopy && (
+                                  <div className="mt-1.5 p-2.5 border border-purple-200 rounded bg-purple-50/20 space-y-2 avoid-break">
+                                    <div className="flex items-center gap-6 text-xs font-bold text-slate-800">
+                                      <span className="flex items-center gap-1.5">
+                                        <span className="w-4 h-4 inline-block border border-slate-500 rounded-xs bg-white"></span>
+                                        {isEn ? 'True' : 'Vrai'}
+                                      </span>
+                                      <span className="flex items-center gap-1.5">
+                                        <span className="w-4 h-4 inline-block border border-slate-500 rounded-xs bg-white"></span>
+                                        {isEn ? 'False' : 'Faux'}
+                                      </span>
                                     </div>
-                                    <div className="grid grid-cols-2 gap-2">
+                                    <div className="space-y-1">
+                                      <div className="text-[9.5px] font-bold text-slate-600">
+                                        {isEn ? 'Justification (if needed):' : 'Justification (si nécessaire) :'}
+                                      </div>
+                                      <div className="border-b border-dashed border-slate-400 h-5"></div>
+                                      <div className="border-b border-dashed border-slate-400 h-5"></div>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Légendes (feuille vierge : emplacements espacés et numérotés) */}
+                                {(sub.type === 'labeling' || isLabelingExercise(sub)) && !isCorrectedCopy && sub.type !== 'multiple_choice' && (
+                                  <div className="mt-1.5 p-3 border border-indigo-200 rounded bg-indigo-50/30 space-y-2 avoid-break">
+                                    <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
+                                      🏷️ {isEn ? 'Write the labels below:' : 'Espace réservé aux légendes — Écrivez chaque légende ci-dessous :'}
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
                                       {getNormalizedLegendPrompts(sub, isEn).map((lp, lIdx) => (
-                                        <div key={lIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                        <div key={lIdx} className="flex items-end gap-2 text-[11px] text-slate-800">
                                           <span className="font-bold whitespace-nowrap">{lIdx + 1}. {lp} :</span>
-                                          <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                          <span className="flex-1 border-b-2 border-dotted border-slate-500 h-6"></span>
                                         </div>
                                       ))}
                                     </div>
                                   </div>
                                 )}
 
-                                {/* Mots donnés à compléter (feuille vierge) */}
+                                {/* Mots donnés à compléter (feuille vierge : étiquettes à placer dans les pointillés rouges) */}
                                 {sub.type === 'fill_blanks' && !isCorrectedCopy && (() => {
                                   const bank = getNormalizedWordBank(sub.wordBank || ex.wordBank, sub.content);
-                                  const slots = countFillBlanksSlots(sub.content, bank.length);
                                   return (
-                                    <div className="mt-1.5 p-2.5 border border-cyan-300 rounded bg-cyan-50/30 space-y-1.5 avoid-break">
-                                      <div className="text-[9.5px] font-bold text-cyan-950 uppercase">
-                                        🔤 {isEn ? 'Word Bank:' : 'Mots donnés :'} {bank.join(' · ')}
+                                    <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
+                                      <div className="text-[9.5px] font-bold text-indigo-950 uppercase">
+                                        🔤 {isEn ? 'Word labels to place in the text:' : 'Étiquettes de mots à replacer dans le texte :'}
                                       </div>
-                                      <div className="grid grid-cols-2 gap-2">
-                                        {Array.from({ length: slots }, (_, bIdx) => (
-                                          <div key={bIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
-                                            <span className="font-bold whitespace-nowrap">Vide {bIdx + 1} :</span>
-                                            <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
-                                          </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        {bank.map((w, wIdx) => (
+                                          <span key={wIdx} className="px-2 py-0.5 bg-white border border-indigo-300 rounded text-[10.5px] font-bold text-indigo-950">
+                                            {w}
+                                          </span>
                                         ))}
                                       </div>
                                     </div>
@@ -1287,7 +1318,8 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
 
                                 {/* Réponse libre */}
                                 {sub.type !== 'multiple_choice' &&
-                                  !(sub.type === 'labeling' && !isCorrectedCopy) &&
+                                  !(sub.type === 'true_false' && !isCorrectedCopy) &&
+                                  !((sub.type === 'labeling' || isLabelingExercise(sub)) && !isCorrectedCopy) &&
                                   !(sub.type === 'fill_blanks' && !isCorrectedCopy) &&
                                   !(sub.type === 'drawing' && !isCorrectedCopy) && (
                                   isCorrectedCopy ? (
@@ -1375,7 +1407,16 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                           {/* Énoncé de la question si pas de sous-questions */}
                           {ex.content && (
                             <div className="text-slate-900 font-medium text-xs sm:text-[13px] leading-relaxed">
-                              <CleanFormattedText text={ex.content} />
+                              {ex.type === 'fill_blanks' ? (
+                                <div
+                                  className="leading-8"
+                                  dangerouslySetInnerHTML={{
+                                    __html: formatFillBlanksHtmlWithRedDots(formatProfessionalHtml(ex.content || '')),
+                                  }}
+                                />
+                              ) : (
+                                <CleanFormattedText text={ex.content} />
+                              )}
                             </div>
                           )}
 
@@ -1405,38 +1446,59 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
                             </div>
                           )}
 
-                          {/* Exercice de légendes (feuille vierge : emplacements numérotés pour écrire les légendes) */}
-                          {(ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy && ex.type !== 'multiple_choice' && (
-                            <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
-                              <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
-                                🏷️ {isEn ? 'Write the diagram labels below:' : 'Espace réservé aux légendes à compléter :'}
+                          {/* Vrai / Faux (feuille vierge : cases + espace de justification) */}
+                          {ex.type === 'true_false' && !isCorrectedCopy && (
+                            <div className="mt-1.5 p-2.5 border border-purple-200 rounded bg-purple-50/20 space-y-2 avoid-break">
+                              <div className="flex items-center gap-6 text-xs font-bold text-slate-800">
+                                <span className="flex items-center gap-1.5">
+                                  <span className="w-4 h-4 inline-block border border-slate-500 rounded-xs bg-white"></span>
+                                  {isEn ? 'True' : 'Vrai'}
+                                </span>
+                                <span className="flex items-center gap-1.5">
+                                  <span className="w-4 h-4 inline-block border border-slate-500 rounded-xs bg-white"></span>
+                                  {isEn ? 'False' : 'Faux'}
+                                </span>
                               </div>
-                              <div className="grid grid-cols-2 gap-2">
+                              <div className="space-y-1">
+                                <div className="text-[9.5px] font-bold text-slate-600">
+                                  {isEn ? 'Justification (if needed):' : 'Justification (si nécessaire) :'}
+                                </div>
+                                <div className="border-b border-dashed border-slate-400 h-5"></div>
+                                <div className="border-b border-dashed border-slate-400 h-5"></div>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Exercice de légendes (feuille vierge : emplacements espacés et numérotés) */}
+                          {(ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy && ex.type !== 'multiple_choice' && (
+                            <div className="mt-1.5 p-3 border border-indigo-200 rounded bg-indigo-50/30 space-y-2 avoid-break">
+                              <div className="text-[9.5px] font-bold text-indigo-900 uppercase">
+                                🏷️ {isEn ? 'Write the diagram labels below:' : 'Espace réservé aux légendes — Écrivez chaque légende ci-dessous :'}
+                              </div>
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5">
                                 {getNormalizedLegendPrompts(ex, isEn).map((lp, lIdx) => (
-                                  <div key={lIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
+                                  <div key={lIdx} className="flex items-end gap-2 text-[11px] text-slate-800">
                                     <span className="font-bold whitespace-nowrap">{lIdx + 1}. {lp} :</span>
-                                    <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
+                                    <span className="flex-1 border-b-2 border-dotted border-slate-500 h-6"></span>
                                   </div>
                                 ))}
                               </div>
                             </div>
                           )}
 
-                          {/* Mots donnés à compléter (feuille vierge) */}
+                          {/* Mots donnés à compléter (feuille vierge : étiquettes à placer dans les pointillés rouges) */}
                           {ex.type === 'fill_blanks' && !isCorrectedCopy && (() => {
                             const bank = getNormalizedWordBank(ex.wordBank, ex.content);
-                            const slots = countFillBlanksSlots(ex.content, bank.length);
                             return (
-                              <div className="mt-1.5 p-2.5 border border-cyan-300 rounded bg-cyan-50/30 space-y-1.5 avoid-break">
-                                <div className="text-[9.5px] font-bold text-cyan-950 uppercase">
-                                  🔤 {isEn ? 'Word Bank:' : 'Banque de mots donnés :'} {bank.join(' · ')}
+                              <div className="mt-1.5 p-2.5 border border-indigo-200 rounded bg-indigo-50/30 space-y-1.5 avoid-break">
+                                <div className="text-[9.5px] font-bold text-indigo-950 uppercase">
+                                  🔤 {isEn ? 'Word labels to place in the text:' : 'Étiquettes de mots à replacer dans le texte :'}
                                 </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                  {Array.from({ length: slots }, (_, bIdx) => (
-                                    <div key={bIdx} className="flex items-end gap-1.5 text-[10.5px] text-slate-800">
-                                      <span className="font-bold whitespace-nowrap">Vide {bIdx + 1} :</span>
-                                      <span className="flex-1 border-b border-dashed border-slate-400 h-4"></span>
-                                    </div>
+                                <div className="flex flex-wrap gap-1.5">
+                                  {bank.map((w, wIdx) => (
+                                    <span key={wIdx} className="px-2 py-0.5 bg-white border border-indigo-300 rounded text-[10.5px] font-bold text-indigo-950">
+                                      {w}
+                                    </span>
                                   ))}
                                 </div>
                               </div>
@@ -1454,6 +1516,7 @@ const EvaluationPrintView: React.FC<EvaluationPrintViewProps> = ({
 
                           {/* Réponse libre */}
                           {ex.type !== 'multiple_choice' &&
+                            !(ex.type === 'true_false' && !isCorrectedCopy) &&
                             !((ex.type === 'labeling' || isLabelingExercise(ex)) && !isCorrectedCopy) &&
                             !(ex.type === 'fill_blanks' && !isCorrectedCopy) &&
                             !(ex.type === 'drawing' && !isCorrectedCopy) && (

@@ -50,6 +50,8 @@ import {
   countFillBlanksSlots,
   parseFillBlanksAnswerMap,
   serializeFillBlanksAnswerMap,
+  parseTrueFalseAnswer,
+  serializeTrueFalseAnswer,
   adaptExerciseFormatAndDifficultyWithAI,
   generateSubQuestionProposalsWithAI,
   generateInteractiveTableForExerciseWithAI,
@@ -3529,41 +3531,74 @@ Réponds en JSON strict avec ce format :
                                       );
                                     })()}
 
-                                    {/* Aperçu Vrai / Faux */}
-                                    {subType === 'true_false' && (
-                                      <div className="grid grid-cols-2 gap-2.5 max-w-xs pt-1">
-                                        {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
-                                          const isSelected = subAnswer === opt;
-                                          return (
-                                            <button
-                                              type="button"
-                                              key={opt}
-                                              onClick={() => setTestAnswers(prev => ({ ...prev, [subKey]: opt }))}
-                                              className={`py-2.5 px-4 rounded-xl font-black text-xs border-2 transition ${
-                                                isSelected
-                                                  ? 'bg-purple-600 border-purple-600 text-white'
-                                                  : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
-                                              }`}
-                                            >
-                                              {opt}
-                                            </button>
-                                          );
-                                        })}
-                                      </div>
-                                    )}
+                                    {/* Aperçu Vrai / Faux avec justification */}
+                                    {subType === 'true_false' && (() => {
+                                      const parsedTf = parseTrueFalseAnswer(subAnswer);
+                                      return (
+                                        <div className="space-y-2.5 pt-1 bg-white p-3.5 rounded-xl border border-purple-200">
+                                          <div className="grid grid-cols-2 gap-2.5 max-w-xs">
+                                            {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
+                                              const isSelected = parsedTf.choice === opt;
+                                              return (
+                                                <button
+                                                  type="button"
+                                                  key={opt}
+                                                  onClick={() =>
+                                                    setTestAnswers(prev => ({
+                                                      ...prev,
+                                                      [subKey]: serializeTrueFalseAnswer(opt, parsedTf.justification, isEnPreview),
+                                                    }))
+                                                  }
+                                                  className={`py-2.5 px-4 rounded-xl font-black text-xs border-2 transition ${
+                                                    isSelected
+                                                      ? opt === 'Vrai' || opt === 'True'
+                                                        ? 'bg-emerald-600 border-emerald-600 text-white'
+                                                        : 'bg-rose-600 border-rose-600 text-white'
+                                                      : 'bg-slate-50 border-slate-200 hover:border-purple-300 text-slate-700'
+                                                  }`}
+                                                >
+                                                  {opt}
+                                                </button>
+                                              );
+                                            })}
+                                          </div>
+                                          <div className="space-y-1">
+                                            <label className="text-[11px] font-bold text-slate-700 block">
+                                              {isEnPreview ? 'Justification (if needed):' : 'Justification (si nécessaire) :'}
+                                            </label>
+                                            <textarea
+                                              rows={2}
+                                              value={parsedTf.justification}
+                                              onChange={e =>
+                                                setTestAnswers(prev => ({
+                                                  ...prev,
+                                                  [subKey]: serializeTrueFalseAnswer(parsedTf.choice, e.target.value, isEnPreview),
+                                                }))
+                                              }
+                                              placeholder={
+                                                isEnPreview
+                                                  ? 'Write your justification here if needed...'
+                                                  : 'Rédigez votre justification ici si nécessaire...'
+                                              }
+                                              className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs outline-none focus:border-purple-500"
+                                            />
+                                          </div>
+                                        </div>
+                                      );
+                                    })()}
 
                                     {/* Aperçu Légendes */}
-                                    {subType === 'labeling' && (() => {
+                                    {(subType === 'labeling' || (subType === 'open' && isLabelingExercise(sub))) && (() => {
                                       const prompts = getNormalizedLegendPrompts(sub, isEnPreview);
                                       const legendMap = parseLegendAnswerMap(subAnswer, prompts);
                                       return (
-                                        <div className="bg-indigo-50/60 border border-indigo-200 rounded-xl p-3 space-y-2">
+                                        <div className="bg-indigo-50/70 border-2 border-indigo-200 rounded-xl p-3.5 space-y-2.5">
                                           <div className="text-[11px] font-black text-indigo-900 uppercase">
-                                            🏷️ Écrivez vos légendes :
+                                            🏷️ Écrivez vos légendes dans les emplacements prévus :
                                           </div>
-                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                                             {prompts.map((lp, lIdx) => (
-                                              <div key={lIdx} className="bg-white border border-indigo-200 rounded-lg p-2 space-y-1">
+                                              <div key={lIdx} className="bg-white border border-indigo-200 rounded-lg p-2.5 space-y-1">
                                                 <label className="text-[11px] font-bold text-indigo-800 block">{lIdx + 1}. {lp}</label>
                                                 <input
                                                   type="text"
@@ -3572,8 +3607,8 @@ Réponds en JSON strict avec ce format :
                                                     const nextMap = { ...legendMap, [lIdx]: e.target.value };
                                                     setTestAnswers(prev => ({ ...prev, [subKey]: serializeLegendAnswerMap(nextMap, prompts) }));
                                                   }}
-                                                  placeholder={`Légende ${lIdx + 1}...`}
-                                                  className="w-full px-2.5 py-1.5 bg-slate-50 border border-slate-300 rounded-lg text-xs outline-none focus:border-indigo-500"
+                                                  placeholder={`Écrivez la légende n°${lIdx + 1} ici...`}
+                                                  className="w-full px-2.5 py-2 bg-slate-50 border border-slate-300 rounded-lg text-xs outline-none focus:border-indigo-500"
                                                 />
                                               </div>
                                             ))}
@@ -3607,7 +3642,7 @@ Réponds en JSON strict avec ce format :
                                     )}
 
                                     {/* Aperçu Rédaction */}
-                                    {subType === 'open' && (
+                                    {subType === 'open' && !isLabelingExercise(sub) && (
                                       <>
                                         {layout.showMathToolbar !== false && (
                                           <MathSymbolsAndBracketsToolbar
@@ -3641,7 +3676,7 @@ Réponds en JSON strict avec ce format :
                             const currentVal = testAnswers[editKey] || '';
                             const showLegendBox =
                               exType === 'labeling' ||
-                              (exType === 'open' && isLabelingExercise(ex) && !ex.interactiveModule);
+                              (exType === 'open' && isLabelingExercise(ex) && ex.interactiveModule?.type !== 'drag_labels');
 
                             return (
                               <div className="space-y-2.5">
@@ -3689,28 +3724,61 @@ Réponds en JSON strict avec ce format :
                                   );
                                 })()}
 
-                                {/* Aperçu Vrai / Faux */}
-                                {exType === 'true_false' && (
-                                  <div className="grid grid-cols-2 gap-3 max-w-md pt-1">
-                                    {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
-                                      const isSelected = currentVal === opt;
-                                      return (
-                                        <button
-                                          type="button"
-                                          key={opt}
-                                          onClick={() => setTestAnswers(prev => ({ ...prev, [editKey]: opt }))}
-                                          className={`py-3 px-4 rounded-xl font-bold text-sm border-2 transition ${
-                                            isSelected
-                                              ? 'bg-purple-600 border-purple-600 text-white shadow-md'
-                                              : 'bg-white border-slate-200 hover:border-purple-300 text-slate-700'
-                                          }`}
-                                        >
-                                          {opt}
-                                        </button>
-                                      );
-                                    })}
-                                  </div>
-                                )}
+                                {/* Aperçu Vrai / Faux avec espace de justification */}
+                                {exType === 'true_false' && (() => {
+                                  const parsedTf = parseTrueFalseAnswer(currentVal);
+                                  return (
+                                    <div className="space-y-3 pt-1 bg-white p-4 rounded-2xl border-2 border-purple-200">
+                                      <div className="grid grid-cols-2 gap-3 max-w-md">
+                                        {(isEnPreview ? ['True', 'False'] : ['Vrai', 'Faux']).map(opt => {
+                                          const isSelected = parsedTf.choice === opt;
+                                          return (
+                                            <button
+                                              type="button"
+                                              key={opt}
+                                              onClick={() =>
+                                                setTestAnswers(prev => ({
+                                                  ...prev,
+                                                  [editKey]: serializeTrueFalseAnswer(opt, parsedTf.justification, isEnPreview),
+                                                }))
+                                              }
+                                              className={`py-3 px-4 rounded-xl font-black text-sm border-2 transition ${
+                                                isSelected
+                                                  ? opt === 'Vrai' || opt === 'True'
+                                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-md'
+                                                    : 'bg-rose-600 border-rose-600 text-white shadow-md'
+                                                  : 'bg-slate-50 border-slate-200 hover:border-purple-300 text-slate-700'
+                                              }`}
+                                            >
+                                              {opt}
+                                            </button>
+                                          );
+                                        })}
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="text-xs font-bold text-slate-700 block">
+                                          {isEnPreview ? 'Justification (if needed):' : 'Justification (si nécessaire) :'}
+                                        </label>
+                                        <textarea
+                                          rows={2}
+                                          value={parsedTf.justification}
+                                          onChange={e =>
+                                            setTestAnswers(prev => ({
+                                              ...prev,
+                                              [editKey]: serializeTrueFalseAnswer(parsedTf.choice, e.target.value, isEnPreview),
+                                            }))
+                                          }
+                                          placeholder={
+                                            isEnPreview
+                                              ? 'Write your justification here if needed...'
+                                              : 'Rédigez votre justification ici si nécessaire...'
+                                          }
+                                          className="w-full p-3 bg-slate-50 border border-slate-300 rounded-xl text-sm outline-none focus:border-purple-500"
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
 
                                 {/* Aperçu Légendes */}
                                 {showLegendBox && (() => {

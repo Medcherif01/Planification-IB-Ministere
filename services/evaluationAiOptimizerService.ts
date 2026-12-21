@@ -207,7 +207,10 @@ function reconstructSquishedAndRawTables(text: string): string {
  * en balises HTML sémantiques propres (<strong>, <em>, <code>) et élimine tout symbole résiduel.
  */
 function convertMarkdownInlineToHtml(text: string): string {
-  return text
+  // Protéger les trous de texte à compléter (___, ____, etc.) contre la conversion Markdown "__gras__"
+  const BLANK_SENTINEL = '@@FILLBLANKSLOT@@';
+  const protectedText = text.replace(/_{3,}/g, BLANK_SENTINEL);
+  return protectedText
     .replace(/```[a-z]*\n?([\s\S]*?)```/gi, '<pre><code>$1</code></pre>')
     .replace(/(?:^|<p>|<br\s*\/?>|\n)\s*#{1,6}\s+([^<\n]+)/gi, '<p><strong>$1</strong></p>')
     .replace(/\*\*\*([\s\S]+?)\*\*\*/g, '<strong><em>$1</em></strong>')
@@ -218,7 +221,9 @@ function convertMarkdownInlineToHtml(text: string): string {
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*/g, '')
     .replace(/__/g, '')
-    .replace(/#{2,6}\s*/g, '');
+    .replace(/#{2,6}\s*/g, '')
+    .split(BLANK_SENTINEL)
+    .join('___');
 }
 
 /**
@@ -1005,16 +1010,12 @@ export function autoStructureExerciseAndInteractiveTypes(
       ? ex.type
       : (!subQuestions || subQuestions.length === 0) && isTrueFalseQuestionText(formattedContent)
       ? 'true_false'
+      : (!subQuestions || subQuestions.length === 0) && isLabelingExercise({ title: ex.title, content: formattedContent, legendPrompts: ex.legendPrompts })
+      ? 'labeling'
       : ex.type || 'open';
 
-  let interactiveModule = ex.interactiveModule;
-  if (!interactiveModule && detectedMainType !== 'multiple_choice' && needsDragLabelsActivity(combinedText)) {
-    interactiveModule = buildContextualDragLabelsModule(
-      { ...ex, content: formattedContent, subQuestions },
-      subject,
-      unitTitle
-    );
-  }
+  // Ne plus injecter automatiquement de bloc "étiquettes" (drag_labels) non demandé par l'enseignant
+  const interactiveModule = ex.interactiveModule;
 
   const mainStrandMeta = resolveStrandMeta(exIdx, ex.strandIndex, ex.strandText);
 
@@ -1028,9 +1029,12 @@ export function autoStructureExerciseAndInteractiveTypes(
       detectedMainType === 'multiple_choice'
         ? ensureFourQcmOptions(ex.options ? ex.options.map(o => stripHtmlTags(o)) : undefined, undefined, isEn)
         : ex.options,
-    legendPrompts: Array.isArray(ex.legendPrompts)
-      ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
-      : undefined,
+    legendPrompts:
+      Array.isArray(ex.legendPrompts) && ex.legendPrompts.length > 0
+        ? ex.legendPrompts.map(p => stripHtmlTags(p)).filter(Boolean)
+        : detectedMainType === 'labeling'
+        ? getNormalizedLegendPrompts({ title: ex.title, content: formattedContent }, isEn)
+        : undefined,
     interactiveModule,
     subQuestions,
   };
@@ -1058,39 +1062,21 @@ export function autoEnrichAssessmentsWithLabelsAndTrueFalse(
     ),
   }));
 
-  // 2. Vérifier si l'évaluation possède déjà une question Vrai/Faux et un module d'étiquettes
+  // 2. Vérifier si l'évaluation possède déjà une question Vrai/Faux
   let hasAnyTrueFalse = false;
-  let hasAnyDragLabels = false;
 
   structured.forEach(crit => {
     (crit.exercises || []).forEach(ex => {
       if (ex.type === 'true_false') hasAnyTrueFalse = true;
-      if (ex.interactiveModule?.type === 'drag_labels') hasAnyDragLabels = true;
       (ex.subQuestions || []).forEach(sq => {
         if (sq.type === 'true_false') hasAnyTrueFalse = true;
       });
     });
   });
 
-  // 3. Si aucun module d'étiquettes n'est présent, en attacher un sur l'exercice le plus adapté (avec figure/schéma ou Critère A Ex 1)
-  if (!hasAnyDragLabels && structured[0]?.exercises?.length > 0) {
-    let targetCritIdx = 0;
-    let targetExIdx = 0;
-    for (let c = 0; c < structured.length; c++) {
-      const foundIdx = (structured[c].exercises || []).findIndex(e => Boolean(e.imageUrl) && !e.interactiveModule);
-      if (foundIdx !== -1) {
-        targetCritIdx = c;
-        targetExIdx = foundIdx;
-        break;
-      }
-    }
-    const targetEx = structured[targetCritIdx].exercises[targetExIdx];
-    if (targetEx && !targetEx.interactiveModule) {
-      targetEx.interactiveModule = buildContextualDragLabelsModule(targetEx, subject, unitTitle);
-    }
-  }
+  // Note: On n'attache plus automatiquement d'étiquettes mobiles (drag_labels) au début de l'examen.
 
-  // 4. Si aucune question Vrai/Faux n'est présente dans toute l'évaluation, ajouter une sous-question de vérification Vrai/Faux
+  // 3. Si aucune question Vrai/Faux n'est présente dans toute l'évaluation, ajouter une sous-question de vérification Vrai/Faux
   if (!hasAnyTrueFalse && structured[0]?.exercises?.length > 0) {
     const firstCrit = structured[0];
     const targetEx = firstCrit.exercises[0];
@@ -1379,7 +1365,7 @@ export function countFillBlanksSlots(
   const rawContent = typeof contentOrItem === 'string' ? contentOrItem : contentOrItem?.content || '';
   const itemBank = typeof contentOrItem === 'object' && contentOrItem ? contentOrItem.wordBank : undefined;
   const plain = stripHtmlTags(rawContent);
-  const matches = plain.match(/_{3,}|\[\.{2,}\]|\[\s*\]|\(\s*\.{2,}\s*\)|\[\d+\]/g);
+  const matches = plain.match(/_{2,}|\[\s*[-–—_.]*\s*\]|\(\s*\.{2,}\s*\)|\.{4,}|\[\d+\]|(?:^|\s)_(?=\s|[.,;:!?)]|$)/g);
   if (matches && matches.length > 0) {
     return Math.min(12, matches.length);
   }
@@ -1440,7 +1426,7 @@ export function isLabelingExercise(item: {
   if (item.type === 'labeling') return true;
   if (Array.isArray(item.legendPrompts) && item.legendPrompts.length > 0) return true;
   const plain = stripHtmlTags(`${item.title || ''} ${item.content || ''}`).toLowerCase();
-  return /(?:l[ée]gend(?:e|es|er|ez)|compl[ée]t(?:er|ez)\s+(?:les\s+)?l[ée]gendes|annot(?:er|ez)\s+(?:le\s+sch[ée]ma|la\s+figure|le\s+diagramme|l['’]image)|nomm(?:er|ez)\s+les\s+(?:parties|[ée]l[ée]ments|structures|organes|rep[èe]res)\s+(?:num[ée]rot[ée]s?|du\s+sch[ée]ma)|label\s+the\s+(?:diagram|figure|parts))/i.test(
+  return /(?:l[ée]gend(?:e|es|er|ez)|compl[ée]t(?:er|ez)\s+(?:les\s+)?l[ée]gendes|indiqu(?:er|ez)\s+(?:les\s+)?l[ée]gendes|donn(?:er|ez)\s+(?:les\s+)?l[ée]gendes|[ée]cri(?:re|vez)\s+(?:les\s+)?l[ée]gendes|annot(?:er|ez)\s+(?:le\s+sch[ée]ma|la\s+figure|le\s+diagramme|le\s+croquis|l['’]image)|nomm(?:er|ez)\s+les\s+(?:parties|[ée]l[ée]ments|structures|organes|rep[èe]res)\s+(?:num[ée]rot[ée]s?|du\s+sch[ée]ma|de\s+la\s+figure)|label\s+the\s+(?:diagram|figure|parts|sketch)|write\s+the\s+labels)/i.test(
     plain
   );
 }
@@ -1518,6 +1504,55 @@ export function serializeLegendAnswerMap(map: Record<number, string>, prompts: s
     }
   });
   return entries.join('\n');
+}
+
+/**
+ * Parse une réponse Vrai / Faux pouvant inclure une justification optionnelle
+ * (formats pris en charge : "Vrai", "Faux — ...", "True\nJustification: ...").
+ */
+export function parseTrueFalseAnswer(rawAnswer: string): { choice: string; justification: string } {
+  const raw = (rawAnswer || '').trim();
+  if (!raw) return { choice: '', justification: '' };
+
+  const choiceMatch = raw.match(/^(Vrai|Faux|True|False)\b/i);
+  if (!choiceMatch) {
+    return {
+      choice: '',
+      justification: raw.replace(/^Justification\s*:\s*/i, '').trim(),
+    };
+  }
+
+  const normalizedChoiceRaw = choiceMatch[1].toLowerCase();
+  const choice =
+    normalizedChoiceRaw === 'vrai'
+      ? 'Vrai'
+      : normalizedChoiceRaw === 'faux'
+      ? 'Faux'
+      : normalizedChoiceRaw === 'true'
+      ? 'True'
+      : 'False';
+
+  const rest = raw
+    .slice(choiceMatch[0].length)
+    .replace(/^\s*(?:—|-|:|\r?\n)\s*/i, '')
+    .replace(/^Justification\s*:\s*/i, '')
+    .trim();
+
+  return { choice, justification: rest };
+}
+
+/**
+ * Sérialise un choix Vrai/Faux + justification optionnelle dans une chaîne lisible et compatible avec la correction.
+ */
+export function serializeTrueFalseAnswer(choice: string, justification: string, isEn = false): string {
+  const cleanChoice = (choice || '').trim();
+  const cleanJustif = (justification || '').trim();
+  if (cleanChoice && cleanJustif) {
+    return `${cleanChoice} — ${isEn ? 'Justification:' : 'Justification :'} ${cleanJustif}`;
+  }
+  if (cleanChoice) return cleanChoice;
+  if (cleanJustif) return `${isEn ? 'Justification:' : 'Justification :'} ${cleanJustif}`;
+  return '';
 }
 
 /**
