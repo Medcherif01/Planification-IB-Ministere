@@ -10,6 +10,7 @@ import {
   formatProfessionalHtml,
   ensureFourQcmOptions,
   getNormalizedWordBank,
+  injectMissingBlanksIntoText,
 } from './evaluationAiOptimizerService';
 import { resolveArtworkOrImage } from './artworkService';
 
@@ -598,13 +599,7 @@ ${subQuestionsSchemaSample}
     let normalizedWordBank: string[] | undefined;
     if (resolvedType === 'fill_blanks') {
       normalizedWordBank = getNormalizedWordBank(parsed.wordBank, cleanContent);
-      if (!/_{3,}|\[___\]/.test(stripHtmlTags(cleanContent))) {
-        cleanContent = `${cleanContent}<p>${
-          isEn
-            ? 'Complete the missing terms: 1) ___ · 2) ___ · 3) ___.'
-            : 'Complétez les espaces vides à l’aide des mots donnés : 1) ___ · 2) ___ · 3) ___.'
-        }</p>`;
-      }
+      cleanContent = injectMissingBlanksIntoText(cleanContent, normalizedWordBank);
     }
 
     let normalizedLegends: string[] | undefined;

@@ -15,6 +15,7 @@ import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
 import FillBlanksDragTextWidget, { hasInlineBlankPlaceholders } from './FillBlanksDragTextWidget';
 import DesignWorkUploader from './DesignWorkUploader';
+import ArtworkDrawingOrPhotoPicker from './ArtworkDrawingOrPhotoPicker';
 import {
   resolveArtworkOrImage,
   findMatchingArtwork,
@@ -1471,13 +1472,27 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
     handleResponseChange(key, updated);
   };
 
-  // Sauvegarde d'un tracé géométrique ou dessin d'art (synchronisation SYNCHRONE des refs + enregistrement serveur immédiat)
-  const handleSaveDrawing = (dataUrl: string) => {
-    if (!drawingModalTarget || isLockedAlreadyRef.current) return;
-    const next = { ...drawingsRef.current, [drawingModalTarget]: dataUrl };
+  // Sauvegarde d'un tracé géométrique, dessin d'art ou photo importée (synchronisation SYNCHRONE des refs + enregistrement serveur immédiat)
+  const handleAttachDrawingForKey = (targetKey: string, dataUrl: string) => {
+    if (!targetKey || isLockedAlreadyRef.current) return;
+    const next = { ...drawingsRef.current, [targetKey]: dataUrl };
     drawingsRef.current = next;
     setDrawings(next);
     autoSaveDraftAnswers(answersRef.current, next, true);
+  };
+
+  const handleRemoveDrawingForKey = (targetKey: string) => {
+    if (!targetKey || isLockedAlreadyRef.current) return;
+    const next = { ...drawingsRef.current };
+    delete next[targetKey];
+    drawingsRef.current = next;
+    setDrawings(next);
+    autoSaveDraftAnswers(answersRef.current, next, true);
+  };
+
+  const handleSaveDrawing = (dataUrl: string) => {
+    if (!drawingModalTarget || isLockedAlreadyRef.current) return;
+    handleAttachDrawingForKey(drawingModalTarget, dataUrl);
     setDrawingModalTarget(null);
   };
 
@@ -3681,87 +3696,28 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                     );
                                   })()}
 
-                                  {/* A-QUATER. DESSIN / CROQUIS DE CONCEPTION (SOUS-QUESTION) */}
+                                  {/* A-QUATER. DESSIN / CROQUIS / PHOTO (SOUS-QUESTION) */}
                                   {subQType === 'drawing' && (
-                                    <div className="space-y-3 pt-1 bg-teal-50/70 border-2 border-teal-300 rounded-xl p-4">
-                                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                                        <div>
-                                          <div className="text-xs font-black text-teal-950 flex items-center gap-1.5">
-                                            <span>✏️</span>
-                                            <span>{isEn ? 'Design Sketch / Drawing Area' : 'Espace Dessin / Croquis de conception'}</span>
-                                          </div>
-                                          <p className="text-[11px] text-teal-800/80">
-                                            {isEn
-                                              ? 'Draw your concept sketch, dimensions and labels in the interactive studio.'
-                                              : 'Réalisez votre croquis de conception, schéma technique ou maquette annotée directement dans l’atelier de dessin.'}
-                                          </p>
-                                        </div>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDrawingModalTarget(subKey);
-                                            setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
-                                          }}
-                                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-xs transition flex-shrink-0"
-                                        >
-                                          <Palette size={14} />
-                                          <span>{subDrawing ? 'Modifier mon dessin' : 'Ouvrir l’atelier de dessin'}</span>
-                                        </button>
-                                      </div>
-
-                                      {subDrawing ? (
-                                        <div className="bg-white border-2 border-teal-200 rounded-xl p-3 text-center space-y-2">
-                                          <img
-                                            src={subDrawing}
-                                            alt="Croquis de conception élève"
-                                            className="max-h-72 max-w-full mx-auto rounded-lg border border-slate-200 bg-white"
-                                          />
-                                          <div className="flex items-center justify-center gap-4">
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                setDrawingModalTarget(subKey);
-                                                setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
-                                              }}
-                                              className="text-xs text-teal-700 hover:text-teal-900 font-black"
-                                            >
-                                              ✏️ Retoucher le dessin
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={() => {
-                                                const next = { ...drawingsRef.current };
-                                                delete next[subKey];
-                                                drawingsRef.current = next;
-                                                setDrawings(next);
-                                                autoSaveDraftAnswers(answersRef.current, next, true);
-                                              }}
-                                              className="text-xs text-rose-600 hover:text-rose-800 font-bold"
-                                            >
-                                              Supprimer le dessin
-                                            </button>
-                                          </div>
-                                        </div>
-                                      ) : (
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDrawingModalTarget(subKey);
-                                            setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
-                                          }}
-                                          className="w-full py-8 border-2 border-dashed border-teal-300 bg-white/80 hover:bg-white rounded-xl text-teal-800 text-xs font-bold flex flex-col items-center justify-center gap-2 transition"
-                                        >
-                                          <Palette size={26} className="text-teal-600" />
-                                          <span>Cliquez ici pour dessiner votre croquis de conception</span>
-                                        </button>
-                                      )}
+                                    <div className="space-y-3 pt-1">
+                                      <ArtworkDrawingOrPhotoPicker
+                                        imageDataUrl={subDrawing}
+                                        onOpenDrawingStudio={() => {
+                                          setDrawingModalTarget(subKey);
+                                          setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
+                                        }}
+                                        onAttachImage={dataUrl => handleAttachDrawingForKey(subKey, dataUrl)}
+                                        onRemoveImage={() => handleRemoveDrawingForKey(subKey)}
+                                        isEn={isEn}
+                                        isDesign={isDesignEval}
+                                        compact
+                                      />
 
                                       <textarea
                                         id={`textarea_${subKey}`}
                                         value={subAnswer}
                                         onChange={e => handleResponseChange(subKey, e.target.value)}
                                         rows={2}
-                                        placeholder={isEn ? 'Optional annotations, materials or dimensions explaining your sketch...' : 'Annotations, matériaux, dimensions ou explications de votre dessin (optionnel)...'}
+                                        placeholder={isEn ? 'Optional annotations, materials or dimensions explaining your sketch or photo...' : 'Annotations, matériaux, dimensions ou explications de votre dessin / photo (optionnel)...'}
                                         className="w-full p-2.5 bg-white border border-teal-200 focus:border-teal-500 rounded-xl text-xs outline-none"
                                       />
                                     </div>
@@ -3878,10 +3834,23 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                         className="w-full p-3.5 bg-white border-2 border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200 rounded-xl text-sm outline-none transition font-sans leading-relaxed"
                                       />
 
-                                      {subDrawing && (
+                                      {isArtSubject ? (
+                                        <ArtworkDrawingOrPhotoPicker
+                                          imageDataUrl={subDrawing}
+                                          onOpenDrawingStudio={() => {
+                                            setDrawingModalTarget(subKey);
+                                            setDrawingModalLabel(`Exercice ${exerciseNum} - ${sub.label || sIdx + 1}`);
+                                          }}
+                                          onAttachImage={dataUrl => handleAttachDrawingForKey(subKey, dataUrl)}
+                                          onRemoveImage={() => handleRemoveDrawingForKey(subKey)}
+                                          isEn={isEn}
+                                          isDesign={isDesignEval}
+                                          compact
+                                        />
+                                      ) : subDrawing ? (
                                         <div className="relative inline-block bg-white border border-slate-300 rounded-xl p-2.5 text-center mt-1 shadow-2xs">
                                           <span className="text-[10px] font-bold text-slate-600 block mb-1">
-                                            {isArtSubject ? '🎨 Dessin / Croquis rattaché :' : '📐 Figure géométrique rattachée :'}
+                                            📐 Figure géométrique rattachée :
                                           </span>
                                           <img
                                             src={subDrawing}
@@ -3901,20 +3870,14 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                             </button>
                                             <button
                                               type="button"
-                                              onClick={() => {
-                                                const next = { ...drawingsRef.current };
-                                                delete next[subKey];
-                                                drawingsRef.current = next;
-                                                setDrawings(next);
-                                                autoSaveDraftAnswers(answersRef.current, next, true);
-                                              }}
+                                              onClick={() => handleRemoveDrawingForKey(subKey)}
                                               className="text-[11px] text-rose-600 hover:text-rose-800 font-bold"
                                             >
                                               Supprimer
                                             </button>
                                           </div>
                                         </div>
-                                      )}
+                                      ) : null}
                                     </div>
                                   )}
                                 </div>
@@ -4107,90 +4070,30 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                               );
                             })()}
 
-                            {/* TYPE DESSIN / CROQUIS DE CONCEPTION */}
+                            {/* TYPE DESSIN / CROQUIS / PHOTO */}
                             {ex.type === 'drawing' && (() => {
                               const answerKey = `${activeAssessment.criterion}_${exIdx}`;
                               const mainDrawing = drawings[answerKey];
                               return (
-                                <div className="space-y-3 pt-1 bg-teal-50/70 border-2 border-teal-300 rounded-2xl p-4 sm:p-5">
-                                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                                    <div>
-                                      <div className="text-xs font-black text-teal-950 uppercase tracking-wide flex items-center gap-1.5">
-                                        <span>✏️</span>
-                                        <span>{isEn ? 'Design Sketch & Drawing Studio' : 'Atelier de Dessin / Croquis de conception'}</span>
-                                      </div>
-                                      <p className="text-xs text-teal-800/80 mt-0.5">
-                                        {isEn
-                                          ? 'Sketch your concept, add labels, dimensions and colors using the interactive drawing board.'
-                                          : 'Dessinez vos idées de conception, croquis annotés ou vues techniques directement sur la toile interactive.'}
-                                      </p>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDrawingModalTarget(answerKey);
-                                        setDrawingModalLabel(`Exercice ${exerciseNum}`);
-                                      }}
-                                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-sm transition flex-shrink-0"
-                                    >
-                                      <Palette size={15} />
-                                      <span>{mainDrawing ? 'Modifier mon dessin' : 'Ouvrir l’atelier de dessin'}</span>
-                                    </button>
-                                  </div>
-
-                                  {mainDrawing ? (
-                                    <div className="bg-white border-2 border-teal-200 rounded-2xl p-3 text-center space-y-2 shadow-2xs">
-                                      <img
-                                        src={mainDrawing}
-                                        alt="Dessin de conception élève"
-                                        className="max-h-80 max-w-full mx-auto rounded-xl border border-slate-200 bg-white"
-                                      />
-                                      <div className="flex items-center justify-center gap-4">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setDrawingModalTarget(answerKey);
-                                            setDrawingModalLabel(`Exercice ${exerciseNum}`);
-                                          }}
-                                          className="text-xs text-teal-700 hover:text-teal-900 font-black"
-                                        >
-                                          ✏️ Retoucher le dessin
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            const next = { ...drawingsRef.current };
-                                            delete next[answerKey];
-                                            drawingsRef.current = next;
-                                            setDrawings(next);
-                                            autoSaveDraftAnswers(answersRef.current, next, true);
-                                          }}
-                                          className="text-xs text-rose-600 hover:text-rose-800 font-bold"
-                                        >
-                                          Supprimer le dessin
-                                        </button>
-                                      </div>
-                                    </div>
-                                  ) : (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setDrawingModalTarget(answerKey);
-                                        setDrawingModalLabel(`Exercice ${exerciseNum}`);
-                                      }}
-                                      className="w-full py-10 border-2 border-dashed border-teal-300 bg-white/85 hover:bg-white rounded-2xl text-teal-900 text-xs font-black flex flex-col items-center justify-center gap-2 transition"
-                                    >
-                                      <Palette size={30} className="text-teal-600" />
-                                      <span>Cliquez ici pour ouvrir la feuille de dessin / croquis</span>
-                                    </button>
-                                  )}
+                                <div className="space-y-3 pt-1">
+                                  <ArtworkDrawingOrPhotoPicker
+                                    imageDataUrl={mainDrawing}
+                                    onOpenDrawingStudio={() => {
+                                      setDrawingModalTarget(answerKey);
+                                      setDrawingModalLabel(`Exercice ${exerciseNum}`);
+                                    }}
+                                    onAttachImage={dataUrl => handleAttachDrawingForKey(answerKey, dataUrl)}
+                                    onRemoveImage={() => handleRemoveDrawingForKey(answerKey)}
+                                    isEn={isEn}
+                                    isDesign={isDesignEval}
+                                  />
 
                                   <textarea
                                     id={`textarea_${answerKey}`}
                                     value={answers[answerKey] || ''}
                                     onChange={e => handleResponseChange(answerKey, e.target.value)}
                                     rows={3}
-                                    placeholder={isEn ? 'Explain your sketch choices, materials, dimensions or design rationale (optional)...' : 'Annotations, légendes, matériaux, dimensions ou justification de votre croquis (optionnel)...'}
+                                    placeholder={isEn ? 'Explain your sketch or photo choices, materials, dimensions or rationale (optional)...' : 'Annotations, légendes, matériaux, dimensions ou justification de votre dessin / photo (optionnel)...'}
                                     className="w-full p-3 bg-white border-2 border-teal-200 focus:border-teal-500 rounded-xl text-sm outline-none transition"
                                   />
                                 </div>
@@ -4241,10 +4144,23 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                   className="w-full p-4 border-2 border-slate-300 focus:border-purple-600 focus:ring-2 focus:ring-purple-200 rounded-xl text-sm outline-none transition leading-relaxed resize-y font-sans"
                                 />
 
-                                {drawings[`${activeAssessment.criterion}_${exIdx}`] && (
+                                {isArtSubject ? (
+                                  <ArtworkDrawingOrPhotoPicker
+                                    imageDataUrl={drawings[`${activeAssessment.criterion}_${exIdx}`]}
+                                    onOpenDrawingStudio={() => {
+                                      setDrawingModalTarget(`${activeAssessment.criterion}_${exIdx}`);
+                                      setDrawingModalLabel(`Exercice ${exerciseNum}`);
+                                    }}
+                                    onAttachImage={dataUrl => handleAttachDrawingForKey(`${activeAssessment.criterion}_${exIdx}`, dataUrl)}
+                                    onRemoveImage={() => handleRemoveDrawingForKey(`${activeAssessment.criterion}_${exIdx}`)}
+                                    isEn={isEn}
+                                    isDesign={isDesignEval}
+                                    compact
+                                  />
+                                ) : drawings[`${activeAssessment.criterion}_${exIdx}`] ? (
                                   <div className="relative inline-block bg-slate-50 border border-slate-300 rounded-xl p-2 text-center mt-2">
                                     <span className="text-[10px] font-bold text-slate-600 block mb-1">
-                                      {isArtSubject ? '🎨 Dessin / Croquis rattaché :' : '📐 Figure géométrique rattachée :'}
+                                      📐 Figure géométrique rattachée :
                                     </span>
                                     <img
                                       src={drawings[`${activeAssessment.criterion}_${exIdx}`]}
@@ -4264,20 +4180,14 @@ const StudentEvaluationPortal: React.FC<StudentEvaluationPortalProps> = ({ initi
                                       </button>
                                       <button
                                         type="button"
-                                        onClick={() => {
-                                          const next = { ...drawingsRef.current };
-                                          delete next[`${activeAssessment.criterion}_${exIdx}`];
-                                          drawingsRef.current = next;
-                                          setDrawings(next);
-                                          autoSaveDraftAnswers(answersRef.current, next, true);
-                                        }}
+                                        onClick={() => handleRemoveDrawingForKey(`${activeAssessment.criterion}_${exIdx}`)}
                                         className="text-[11px] text-rose-600 hover:text-rose-800 font-bold"
                                       >
                                         Supprimer
                                       </button>
                                     </div>
                                   </div>
-                                )}
+                                ) : null}
                               </div>
                             )}
                           </div>

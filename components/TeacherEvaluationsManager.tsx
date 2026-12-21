@@ -1859,8 +1859,13 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     try {
       const aiResult = await generateAIGradingWithGemini(selectedEvaluation, activeSubmission);
 
-      // Appliquer les notes indépendantes par critère (0–8 chacun, jamais divisées)
-      setEditedCriteriaScores(aiResult.criteriaScores);
+      // Appliquer les notes indépendantes par critère (1–8 chacun, note minimale = 1, jamais 0 ni divisées)
+      const clampedCriteriaScores: Record<string, number> = {};
+      Object.entries(aiResult.criteriaScores || {}).forEach(([crit, sc]) => {
+        const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === crit);
+        clampedCriteriaScores[crit] = Math.max(1, Math.min(critObj?.maxPoints || 8, Math.round(Number(sc) || 1)));
+      });
+      setEditedCriteriaScores(clampedCriteriaScores);
 
       // Appliquer l'appréciation globale et les conseils
       let feedbackText = aiResult.overallFeedback;
@@ -1872,7 +1877,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       }
       setEditedOverallFeedback(feedbackText);
 
-      // Appliquer les niveaux individuels (0–8), descripteurs de réalisation et commentaires par question
+      // Appliquer les niveaux individuels (1–8, note minimale = 1), descripteurs de réalisation et commentaires par question
       const newComments: Record<string, string> = {};
       const newQuestionScores: Record<string, number> = {};
       const gradingByKey = new Map<string, typeof aiResult.answersGrading[number]>();
@@ -1883,7 +1888,7 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           newComments[key] = g.comment.trim();
         }
         if (g.suggestedScore !== undefined && !Number.isNaN(Number(g.suggestedScore))) {
-          newQuestionScores[key] = Math.max(0, Math.min(8, Math.round(Number(g.suggestedScore))));
+          newQuestionScores[key] = Math.max(1, Math.min(8, Math.round(Number(g.suggestedScore))));
         }
       });
       setEditedComments(newComments);
@@ -1896,11 +1901,13 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
         const key = `${ans.criterion}_${ans.exerciseIndex}`;
         const matchedGrading = gradingByKey.get(key);
         const comment = newComments[key] || ans.teacherComment || '';
-        const qScore =
+        const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
+        const maxPts = critObj?.maxPoints || 8;
+        const rawQScore =
           matchedGrading?.suggestedScore !== undefined
             ? matchedGrading.suggestedScore
-            : aiResult.criteriaScores[ans.criterion] ?? ans.score ?? 0;
-        const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
+            : clampedCriteriaScores[ans.criterion] ?? ans.score ?? 1;
+        const qScore = Math.max(1, Math.min(maxPts, Math.round(Number(rawQScore) || 1)));
         const rubricRows = getEffectiveRubricRowsForCriterion(critObj, selectedEvaluation.subject, selectedEvaluation.grade);
         const rubricMatch = findRubricRowForScore(rubricRows, qScore, isEnEval);
         return {
@@ -1908,16 +1915,16 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           teacherComment: comment,
           aiFeedback: comment || ans.aiFeedback,
           score: qScore,
-          aiSuggestedScore: matchedGrading?.suggestedScore ?? qScore,
-          levelBand: matchedGrading?.levelBand || rubricMatch.levelBand,
+          aiSuggestedScore: qScore,
+          levelBand: rubricMatch.levelBand,
           matchedDescriptor: matchedGrading?.matchedDescriptor || rubricMatch.descriptor,
         };
       });
 
-      const total = Object.values(aiResult.criteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
+      const total = Object.values(clampedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
 
       const graded = await gradeSubmission(activeSubmission.id, {
-        criteriaScores: aiResult.criteriaScores,
+        criteriaScores: clampedCriteriaScores,
         criteriaDescriptors: aiResult.criteriaDescriptors,
         totalScore: total,
         overallFeedback: feedbackText,

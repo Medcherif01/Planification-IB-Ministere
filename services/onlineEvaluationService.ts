@@ -1,6 +1,6 @@
 import { OnlineEvaluation, StudentSubmission, StudentAnswer, AssessmentData, AssessmentExercise, AssessmentSubQuestion, CriterionRubricAssessment } from '../types';
 import { sanitizeExerciseVisualsForDisplay, stripHtmlTags } from './educationalDiagramService';
-import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse, ensureFourQcmOptions } from './evaluationAiOptimizerService';
+import { formatProfessionalHtml, autoEnrichAssessmentsWithLabelsAndTrueFalse, ensureFourQcmOptions, cleanFillBlanksContent } from './evaluationAiOptimizerService';
 import { isMuseumPlaceholderSvg } from './artworkService';
 import { getCriteriaSync, createFallbackAssessmentForCriterion } from './ibCriteriaService';
 
@@ -328,7 +328,7 @@ export function normalizeEvaluationForCleanDisplay(
       return {
         ...ex,
         title: stripHtmlTags(ex.title || ''),
-        content: formatProfessionalHtml(ex.content || ''),
+        content: ex.type === 'fill_blanks' ? cleanFillBlanksContent(formatProfessionalHtml(ex.content || '')) : formatProfessionalHtml(ex.content || ''),
         interactiveModule: isAutoInjectedGenericDragLabels ? undefined : ex.interactiveModule,
         imageUrl: sanitizedVisual.imageUrl,
         imageCaption: sanitizedVisual.imageCaption ? stripHtmlTags(sanitizedVisual.imageCaption) : undefined,
@@ -355,7 +355,7 @@ export function normalizeEvaluationForCleanDisplay(
         subQuestions: ex.subQuestions?.map(sq => ({
           ...sq,
           label: stripHtmlTags(sq.label || ''),
-          content: formatProfessionalHtml(sq.content || ''),
+          content: sq.type === 'fill_blanks' ? cleanFillBlanksContent(formatProfessionalHtml(sq.content || '')) : formatProfessionalHtml(sq.content || ''),
           strandText: sq.strandText ? stripHtmlTags(sq.strandText) : undefined,
           options:
             sq.type === 'multiple_choice'
@@ -1513,19 +1513,19 @@ function generateSmartLocalIBGrading(
       scoresByCriterion[critKey] = [];
     }
 
-    // Cas 0 : Aucune réponse fournie ni dessin -> Niveau 0 selon le descripteur officiel IB
+    // Cas 0 : Aucune réponse fournie ni dessin -> Note minimale 1/8 (jamais 0) alignée sur la bande 1–2 de la grille du critère
     if ((!fullStudentText || fullStudentText === '(Aucune réponse fournie)' || fullStudentText === '(Sans réponse)') && !hasDrawing) {
-      const matched = findRubricRowForScore(rubricRows, 0, isEn);
-      scoresByCriterion[critKey].push(0);
+      const matched = findRubricRowForScore(rubricRows, 1, isEn);
+      scoresByCriterion[critKey].push(1);
       answersGrading.push({
         criterion: ans.criterion,
         exerciseIndex: ans.exerciseIndex,
-        suggestedScore: 0,
+        suggestedScore: 1,
         levelBand: matched.levelBand,
         matchedDescriptor: matched.descriptor,
         comment: isEn
-          ? `Level 0/8 (Band ${matched.levelBand}) — No answer provided for "${cleanTitle}". Descriptor: "${matched.descriptor}" Be sure to address every required aspect of Criterion ${critKey}.`
-          : `Niveau 0/8 (Bande ${matched.levelBand}) — Aucune réponse fournie pour « ${cleanTitle} ». Descripteur correspondant : « ${matched.descriptor} ». Veillez à traiter chaque aspect du Critère ${critKey}.`,
+          ? `Level 1/8 (Band ${matched.levelBand}) — No answer provided for "${cleanTitle}" (minimum level 1 applied in accordance with Criterion ${critKey}'s rubric). Descriptor: "${matched.descriptor}" Be sure to address every required aspect of Criterion ${critKey}.`
+          : `Niveau 1/8 (Bande ${matched.levelBand}) — Aucune réponse fournie pour « ${cleanTitle} » (note minimale de 1 appliquée dans le respect de la grille du Critère ${critKey}). Descripteur correspondant : « ${matched.descriptor} ». Veillez à traiter chaque aspect du Critère ${critKey}.`,
       });
       return;
     }
@@ -1622,7 +1622,7 @@ function generateSmartLocalIBGrading(
         }
       });
 
-      const suggestedScore = gradedSubs > 0 ? Math.max(0, Math.min(8, Math.round(subScoreSum / gradedSubs))) : 0;
+      const suggestedScore = gradedSubs > 0 ? Math.max(1, Math.min(8, Math.round(subScoreSum / gradedSubs))) : 1;
       const matched = findRubricRowForScore(rubricRows, suggestedScore, isEn);
       scoresByCriterion[critKey].push(suggestedScore);
 
@@ -1711,7 +1711,7 @@ function generateSmartLocalIBGrading(
     const critKey = normalizeCriterionCode(a.criterion) || a.criterion;
     const rubricRows = rubricCache[critKey] || getEffectiveRubricRowsForCriterion(a, evaluation.subject, evaluation.grade);
     const arr = scoresByCriterion[critKey] || [];
-    const finalCritScore = computeBestFitCriterionLevel(arr, a.maxPoints || 8);
+    const finalCritScore = Math.max(1, computeBestFitCriterionLevel(arr, a.maxPoints || 8));
     criteriaScores[critKey] = finalCritScore;
 
     const matchedCritRow = findRubricRowForScore(rubricRows, finalCritScore, isEn);
@@ -1837,9 +1837,19 @@ function answerHasDrawing(ans: StudentAnswer): boolean {
   );
 }
 
+function isZeroLevelDescriptorText(text?: string): boolean {
+  const norm = String(text || '').toLowerCase();
+  return (
+    norm.includes("n'atteint aucun") ||
+    norm.includes('n’atteint aucun') ||
+    norm.includes('does not reach a standard') ||
+    norm.includes('aucun des niveaux')
+  );
+}
+
 /**
- * Aligne de manière résiliente les notes (0–8), descripteurs de niveau et commentaires renvoyés par l'IA
- * sur les questions exactes de la copie (tolère "Critère A" vs "A", index 0-based vs 1-based, et préserve strictement le Niveau 0).
+ * Aligne de manière résiliente les notes (1–8 pour la correction IA, 0–8 sinon), descripteurs de niveau et commentaires renvoyés par l'IA
+ * sur les questions exactes de la copie (tolère "Critère A" vs "A" et index 0-based vs 1-based).
  */
 function alignAnswersGradingToSubmission(
   evaluation: OnlineEvaluation,
@@ -1852,7 +1862,8 @@ function alignAnswersGradingToSubmission(
     matchedDescriptor?: string;
     comment?: string;
   }>,
-  fallbackAnswersGrading: AIGradingResult['answersGrading']
+  fallbackAnswersGrading: AIGradingResult['answersGrading'],
+  minScore = 0
 ): AIGradingResult['answersGrading'] {
   const isEn = isEnglishEvaluationSubject(evaluation.subject);
   const rawList = Array.isArray(rawAnswersGrading) ? rawAnswersGrading : [];
@@ -1905,13 +1916,16 @@ function alignAnswersGradingToSubmission(
         ? Number(matched.suggestedScore)
         : NaN;
       const finalScore = !Number.isNaN(parsedScore)
-        ? Math.max(0, Math.min(critObj?.maxPoints || 8, Math.round(parsedScore)))
-        : (fallback?.suggestedScore ?? 0);
+        ? Math.max(minScore, Math.min(critObj?.maxPoints || 8, Math.round(parsedScore)))
+        : Math.max(minScore, fallback?.suggestedScore ?? minScore);
 
       // Toujours aligner levelBand et matchedDescriptor sur la grille officielle du critère pour ce niveau
       const rubricMatch = findRubricRowForScore(rubricRows, finalScore, isEn);
+      const rawMatchedDesc = String(matched.matchedDescriptor || '').trim();
       const finalDescriptor =
-        String(matched.matchedDescriptor || '').trim() || rubricMatch.descriptor;
+        rawMatchedDesc && !(finalScore >= 1 && isZeroLevelDescriptorText(rawMatchedDesc))
+          ? rawMatchedDesc
+          : rubricMatch.descriptor;
 
       return {
         criterion: ans.criterion,
@@ -1926,14 +1940,17 @@ function alignAnswersGradingToSubmission(
       };
     }
 
-    const fbScore = fallback?.suggestedScore ?? 0;
+    const fbScore = Math.max(minScore, fallback?.suggestedScore ?? minScore);
     const fbRubric = findRubricRowForScore(rubricRows, fbScore, isEn);
     return {
       criterion: ans.criterion,
       exerciseIndex: ans.exerciseIndex,
       suggestedScore: fbScore,
-      levelBand: fallback?.levelBand || fbRubric.levelBand,
-      matchedDescriptor: fallback?.matchedDescriptor || fbRubric.descriptor,
+      levelBand: fbRubric.levelBand,
+      matchedDescriptor:
+        fallback?.matchedDescriptor && !(fbScore >= 1 && isZeroLevelDescriptorText(fallback.matchedDescriptor))
+          ? fallback.matchedDescriptor
+          : fbRubric.descriptor,
       comment:
         fallback?.comment ||
         `Niveau ${fbScore}/8 (${fbRubric.levelBand}) — ${fbRubric.descriptor}`,
@@ -1980,8 +1997,8 @@ function buildScoreAwareFallbackComments(
       const matched = findRubricRowForScore(rubricRows, nScore, isEn);
       if (!fullText && !hasDraw) {
         questionComments[key] = isEn
-          ? `Level 0/8 (Band 0) — No answer provided for "${cleanTitle}". Descriptor: "${matched.descriptor}"`
-          : `Niveau 0/8 (Bande 0) — Aucune réponse rédigée pour « ${cleanTitle} ». Descripteur : « ${matched.descriptor} »`;
+          ? `Level ${nScore}/8 (Band ${matched.levelBand}) — No answer provided for "${cleanTitle}". Descriptor: "${matched.descriptor}"`
+          : `Niveau ${nScore}/8 (Bande ${matched.levelBand}) — Aucune réponse rédigée pour « ${cleanTitle} ». Descripteur : « ${matched.descriptor} »`;
       } else {
         questionComments[key] = isEn
           ? `Level ${nScore}/8 (Band ${matched.levelBand}) on "${cleanTitle}". Matched descriptor: "${matched.descriptor}"`
@@ -2414,35 +2431,39 @@ export async function generateAIGradingWithGemini(
   });
 
   const systemInstruction = `Tu es un examinateur officiel expert et rigoureux du Programme d'Éducation Intermédiaire (PEI / MYP) du Baccalauréat International (IB).
-Ta mission est de corriger avec une PRÉCISION ABSOLUE la copie d'un élève en ${langLabel}, en appliquant strictement les grilles officielles « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8) de l'IB.
+Ta mission est de corriger avec une PRÉCISION ABSOLUE la copie d'un élève en ${langLabel}, en appliquant strictement les grilles officielles « Niveau | Descripteur de réalisation » (1–2, 3–4, 5–6, 7–8) de chaque critère.
 
 RÈGLES FONDAMENTALES ET NON NÉGOCIABLES :
 
-1. NE JAMAIS DIVISER UNE NOTE ENTRE PLUSIEURS CRITÈRES (NI FAIRE DE SOMME) :
+1. NE JAMAIS DONNER 0 — LA NOTE MINIMALE EST TOUJOURS 1 (EN RESPECTANT LA GRILLE DE CHAQUE CRITÈRE) :
+   - INTERDICTION ABSOLUE d'attribuer la note **0** (ni pour une question individuelle dans "suggestedScore", ni pour un critère dans "criteriaScores").
+   - La note minimale est TOUJOURS **1/8** (bande **1–2** de la grille du critère), même si une réponse est absente, incomplète ou hors-sujet.
+   - Respecte toujours fidèlement la grille « Niveau | Descripteur de réalisation » propre à CHAQUE critère pour choisir le niveau exact entre **1 et 8**.
+
+2. NE JAMAIS DIVISER UNE NOTE ENTRE PLUSIEURS CRITÈRES (NI FAIRE DE SOMME) :
    - S'il y a 2, 3 ou 4 critères dans l'évaluation (ex: Critères A, B et C), NE DIVISE JAMAIS une note (comme /8 ou /20) entre ces critères (ex: INTERDIT de répartir 8 points en 3 + 3 + 2 ou de réduire le barème d'un critère).
-   - CHAQUE critère présent dans l'évaluation (A, B, C, D) est évalué de manière 100 % INDÉPENDANTE sur la TOTALITÉ de l'échelle officielle de **0 à 8** selon sa PROPRE table « Niveau | Descripteur de réalisation » (0, 1–2, 3–4, 5–6, 7–8).
-   - Par exemple, un élève qui maîtrise excellemment les 3 critères peut obtenir Critère A = 8/8, Critère B = 7/8, Critère C = 8/8 ; un élève qui n'a pas traité le Critère B mais a très bien réussi le Critère A obtient Critère A = 7/8 et Critère B = 0/8.
+   - CHAQUE critère présent dans l'évaluation (A, B, C, D) est évalué de manière 100 % INDÉPENDANTE sur l'échelle de **1 à 8** selon sa PROPRE table « Niveau | Descripteur de réalisation » (1–2, 3–4, 5–6, 7–8).
+   - Par exemple, un élève qui maîtrise excellemment les 3 critères peut obtenir Critère A = 8/8, Critère B = 7/8, Critère C = 8/8 ; un élève qui n'a pas traité le Critère B mais a très bien réussi le Critère A obtient Critère A = 7/8 et Critère B = 1/8 (jamais 0).
    - INTERDICTION ABSOLUE d'afficher ou mentionner une somme cumulée (jamais 13/16, 18/24 ou 25/32). Cite toujours chaque critère séparément sur /8.
 
-2. CORRECTION PRÉCISE QUESTION PAR QUESTION SELON LE DESCRIPTEUR DE NIVEAU QUI LUI CONVIENT :
+3. CORRECTION PRÉCISE QUESTION PAR QUESTION SELON LE DESCRIPTEUR DE NIVEAU QUI LUI CONVIENT :
    - Pour CHAQUE question/exercice individuellement (chaque entrée de "answersGrading") :
      a) Vérifie avec rigueur le contenu exact de la réponse de l'élève (justesse des calculs, exactitude du choix QCM / Vrai-Faux, complétude des sous-questions, précision des légendes, qualité du raisonnement et du vocabulaire disciplinaire).
-     b) Confronte directement la réponse de l'élève aux lignes du tableau « Niveau | Descripteur de réalisation » du critère concerné (0, 1–2, 3–4, 5–6, 7–8).
-     c) Choisis le niveau exact de **0 à 8** ("suggestedScore") qui correspond au descripteur réellement atteint par l'élève sur CETTE question :
-        - **0** : aucune réponse, hors-sujet total, ou ne satisfait aucun descripteur.
-        - **1 ou 2** : correspond au descripteur de la bande 1–2 (1 = tout juste ébauché / très lacunaire ; 2 = atteint le haut de la bande 1–2).
-        - **3 ou 4** : correspond au descripteur de la bande 3–4 (3 = début de la bande ; 4 = maîtrise complète de la bande 3–4).
-        - **5 ou 6** : correspond au descripteur de la bande 5–6 (5 = satisfaisant ; 6 = solide, proche du niveau supérieur).
-        - **7 ou 8** : correspond au descripteur de la bande 7–8 (7 = très rigoureux avec nuance mineure ; 8 = maîtrise complète et irréprochable de tous les attendus).
-     d) Indique la bande exacte ("levelBand" : "0", "1–2", "3–4", "5–6", "7–8").
+     b) Confronte directement la réponse de l'élève aux lignes du tableau « Niveau | Descripteur de réalisation » du critère concerné (1–2, 3–4, 5–6, 7–8).
+     c) Choisis le niveau exact de **1 à 8** ("suggestedScore", JAMAIS 0) qui correspond au descripteur réellement atteint par l'élève sur CETTE question :
+        - **1 ou 2** : correspond au descripteur de la bande 1–2 de la grille du critère (**1** = note minimale obligatoire : aucune réponse, hors-sujet ou tout juste ébauché / très lacunaire ; **2** = atteint le haut de la bande 1–2).
+        - **3 ou 4** : correspond au descripteur de la bande 3–4 de la grille du critère (3 = début de la bande ; 4 = maîtrise complète de la bande 3–4).
+        - **5 ou 6** : correspond au descripteur de la bande 5–6 de la grille du critère (5 = satisfaisant ; 6 = solide, proche du niveau supérieur).
+        - **7 ou 8** : correspond au descripteur de la bande 7–8 de la grille du critère (7 = très rigoureux avec nuance mineure ; 8 = maîtrise complète et irréprochable de tous les attendus).
+     d) Indique la bande exacte ("levelBand" : "1–2", "3–4", "5–6" ou "7–8" — jamais "0").
      e) Recopie ou cite fidèlement dans "matchedDescriptor" le **Descripteur de réalisation** de la table du critère qui convient à cette réponse.
      f) Rédige un "comment" précis, constructif et personnalisé qui justifie ce niveau en citant les éléments réels (réussis, incomplets ou erronés) de la réponse de l'élève par rapport au descripteur et aux sous-aspects (i, ii, iii, iv).
 
-3. NIVEAU FINAL DE CHAQUE CRITÈRE PAR MEILLEUR AJUSTEMENT (BEST-FIT IB) :
-   - Pour chaque critère présent dans "criteriaData", examine l'ensemble des questions de CE critère uniquement et attribue le niveau final entier de **0 à 8** dans "criteriaScores" selon le principe officiel du « meilleur ajustement » (best-fit) de la grille « Niveau | Descripteur de réalisation » de ce critère.
+4. NIVEAU FINAL DE CHAQUE CRITÈRE PAR MEILLEUR AJUSTEMENT (BEST-FIT IB) :
+   - Pour chaque critère présent dans "criteriaData", examine l'ensemble des questions de CE critère uniquement et attribue le niveau final entier de **1 à 8** (JAMAIS 0) dans "criteriaScores" selon le principe officiel du « meilleur ajustement » (best-fit) de la grille « Niveau | Descripteur de réalisation » de ce critère.
    - Renseigne "criteriaDescriptors" pour CHAQUE critère avec la bande ("levelBand"), le "descriptor" exact de la table atteint par l'élève, et une courte "justification" de ce niveau.
 
-4. APPRÉCIATION GÉNÉRALE :
+5. APPRÉCIATION GÉNÉRALE :
    - Rédige "overallFeedback" en ${langLabel} en présentant le bilan de chaque critère séparément sur 8 (sans jamais faire de somme ni de division), accompagné de "strengths" (2 points forts concrets) et "areasForImprovement" (2 axes d'amélioration concrets).
 
 IMPORTANT : Réponds UNIQUEMENT en JSON valide strict, sans aucun texte ni balise autour.`;
@@ -2454,7 +2475,7 @@ MATIÈRE : ${evaluation.subject}
 NIVEAU : ${evaluation.grade}
 ÉNONCÉ DE RECHERCHE : ${stripHtmlTags(evaluation.statementOfInquiry || 'Non spécifié')}
 
-CRITÈRES ET TABLES OFFICIELLES « NIVEAU | DESCRIPTEUR DE RÉALISATION » (CHAQUE CRITÈRE EST NOTÉ SÉPARÉMENT DE 0 À 8 — NE JAMAIS DIVISER) :
+CRITÈRES ET TABLES OFFICIELLES « NIVEAU | DESCRIPTEUR DE RÉALISATION » (CHAQUE CRITÈRE EST NOTÉ SÉPARÉMENT DE 1 À 8 — NOTE MINIMALE = 1, NE JAMAIS DONNER 0, NE JAMAIS DIVISER) :
 ${JSON.stringify(criteriaData)}
 
 COPIE COMPLÈTE DE L'ÉLÈVE (${submission.studentName}) :
@@ -2535,15 +2556,16 @@ Réponds en JSON STRICT avec la structure exacte suivante :
     }
     const parsed = JSON.parse(text) as Partial<AIGradingResult>;
 
-    // 1. Aligner d'abord les corrections question par question (0–8 + levelBand + matchedDescriptor + comment)
+    // 1. Aligner d'abord les corrections question par question (1–8, note minimale = 1 + levelBand + matchedDescriptor + comment)
     const alignedAnswersGrading = alignAnswersGradingToSubmission(
       evaluation,
       submission.answers || [],
       Array.isArray(parsed.answersGrading) ? parsed.answersGrading : [],
-      localFallback.answersGrading
+      localFallback.answersGrading,
+      1
     );
 
-    // 2. Normaliser les scores par critère (0–8 indépendamment, JAMAIS divisés) + associer leur Descripteur de réalisation officiel
+    // 2. Normaliser les scores par critère (1–8 indépendamment, note minimale = 1, JAMAIS 0 ni divisés) + associer leur Descripteur de réalisation officiel
     const normalizedScores: Record<string, number> = {};
     const normalizedDescriptors: Record<string, CriterionRubricAssessment> = {};
     const rawScores = parsed.criteriaScores || {};
@@ -2561,12 +2583,12 @@ Réponds en JSON STRICT avec la structure exacte suivante :
         .map(g => g.suggestedScore);
       const computedFromQuestions =
         critQuestionScores.length > 0
-          ? computeBestFitCriterionLevel(critQuestionScores, a.maxPoints || 8)
-          : (localFallback.criteriaScores[targetCrit] ?? 0);
+          ? Math.max(1, computeBestFitCriterionLevel(critQuestionScores, a.maxPoints || 8))
+          : Math.max(1, localFallback.criteriaScores[targetCrit] ?? 1);
 
       const finalScore =
         !Number.isNaN(rawVal) && rawVal >= 0
-          ? Math.max(0, Math.min(a.maxPoints || 8, Math.round(rawVal)))
+          ? Math.max(1, Math.min(a.maxPoints || 8, Math.round(rawVal)))
           : computedFromQuestions;
 
       normalizedScores[targetCrit] = finalScore;
@@ -2574,10 +2596,14 @@ Réponds en JSON STRICT avec la structure exacte suivante :
       const rubricRow = findRubricRowForScore(rubricRows, finalScore, isEn);
       const rawDescKey = Object.keys(rawDescs).find(k => normalizeCriterionCode(k) === targetCrit);
       const rawDescObj = rawDescKey ? rawDescs[rawDescKey] : undefined;
+      const rawCritDescText = String(rawDescObj?.descriptor || '').trim();
 
       normalizedDescriptors[targetCrit] = {
         levelBand: rubricRow.levelBand,
-        descriptor: String(rawDescObj?.descriptor || '').trim() || rubricRow.descriptor,
+        descriptor:
+          rawCritDescText && !isZeroLevelDescriptorText(rawCritDescText)
+            ? rawCritDescText
+            : rubricRow.descriptor,
         justification: String(rawDescObj?.justification || '').trim() || undefined,
       };
     });

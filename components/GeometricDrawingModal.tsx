@@ -73,7 +73,7 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   // Détection du mode initial selon la matière
-  const isArtSubject = /art|plastique|visuel|dessin/i.test(subject);
+  const isArtSubject = /art|plastique|visuel|dessin|design/i.test(subject);
   const [activeTab, setActiveTab] = useState<'math' | 'art'>(isArtSubject ? 'art' : 'math');
 
   // Outil actif
@@ -129,7 +129,12 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
     if (initialDrawing) {
       const img = new Image();
       img.onload = () => {
-        ctx.drawImage(img, 0, 0);
+        const scale = Math.min(canvas.width / img.width, canvas.height / img.height, 1);
+        const drawW = img.width * scale;
+        const drawH = img.height * scale;
+        const offsetX = (canvas.width - drawW) / 2;
+        const offsetY = (canvas.height - drawH) / 2;
+        ctx.drawImage(img, offsetX, offsetY, drawW, drawH);
         saveState();
       };
       img.src = initialDrawing;
@@ -170,16 +175,25 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
     saveState();
   };
 
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const getCoordsFromClientPoint = (clientX: number, clientY: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     const scaleX = canvas.width / rect.width;
     const scaleY = canvas.height / rect.height;
     return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
     };
+  };
+
+  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
+    if ('touches' in e) {
+      const touch = e.touches[0] || e.changedTouches[0];
+      if (!touch) return { x: 0, y: 0 };
+      return getCoordsFromClientPoint(touch.clientX, touch.clientY);
+    }
+    return getCoordsFromClientPoint(e.clientX, e.clientY);
   };
 
   // Convertir couleur hex + opacité en rgba
@@ -194,7 +208,7 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
     return `rgba(${r}, ${g}, ${b}, ${a})`;
   };
 
-  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const startDrawing = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     const { x, y } = getCanvasCoords(e);
 
     if (tool === 'text') {
@@ -262,7 +276,7 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
     ctx.lineJoin = 'round';
   };
 
-  const draw = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const draw = (e: React.MouseEvent<HTMLCanvasElement> | React.TouchEvent<HTMLCanvasElement>) => {
     if (!isDrawing) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -911,7 +925,17 @@ const GeometricDrawingModal: React.FC<GeometricDrawingModalProps> = ({
               onMouseMove={draw}
               onMouseUp={stopDrawing}
               onMouseLeave={stopDrawing}
-              className="cursor-crosshair block max-w-full h-auto bg-white"
+              onTouchStart={e => {
+                e.preventDefault();
+                startDrawing(e);
+              }}
+              onTouchMove={e => {
+                e.preventDefault();
+                draw(e);
+              }}
+              onTouchEnd={stopDrawing}
+              onTouchCancel={stopDrawing}
+              className="cursor-crosshair block max-w-full h-auto bg-white touch-none"
             />
           </div>
 

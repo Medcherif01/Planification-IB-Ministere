@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import {
@@ -18,6 +18,8 @@ import {
   AlertCircle,
   Loader2,
   FolderArchive,
+  Camera,
+  Palette,
 } from 'lucide-react';
 import { DesignStudentAttachment } from '../types';
 import {
@@ -26,6 +28,8 @@ import {
   syncDesignFileToAdminDrive,
 } from '../services/onlineEvaluationService';
 import { convertGoogleDriveUrl, extractGoogleDriveId } from '../services/studentRosterService';
+import GeometricDrawingModal from './GeometricDrawingModal';
+import { PhoneCameraCaptureModal } from './ArtworkDrawingOrPhotoPicker';
 
 interface DesignWorkUploaderProps {
   attachments: DesignStudentAttachment[];
@@ -175,7 +179,10 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
   const [copiedFolder, setCopiedFolder] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isDrawingModalOpen, setIsDrawingModalOpen] = useState(false);
+  const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [notice, setNotice] = useState<{ type: 'info' | 'error'; text: string } | null>(null);
+  const phoneCameraInputRef = useRef<HTMLInputElement | null>(null);
 
   const effectiveDossierName =
     dossierTitle?.trim() || formatDesignDossierTitle(unitTitle || '', unitNumber);
@@ -276,6 +283,63 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
       });
     } finally {
       setIsImporting(false);
+    }
+  };
+
+  const handleAttachCapturedImage = async (dataUrl: string, fileName: string, sourceLabel: string) => {
+    if (!dataUrl || !onChange) return;
+    setIsImporting(true);
+    setNotice(null);
+    try {
+      const mimeType = dataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg';
+      const syncResult = await syncDesignFileToAdminDrive({
+        studentName: cleanStudent,
+        dossierName: effectiveDossierName,
+        folderPath: recommendedFolderName,
+        fileName,
+        mimeType,
+        dataUrl,
+      });
+
+      const approxBytes = Math.round((dataUrl.length * 3) / 4);
+      const newAttachment: DesignStudentAttachment = {
+        id: `des_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        name: fileName,
+        fileType: 'image',
+        mimeType,
+        dataUrl,
+        sizeBytes: approxBytes,
+        driveFolderLabel: syncResult.folderPath || recommendedFolderName,
+        driveSyncStatus: syncResult.synced ? 'synced' : 'saved_server',
+        driveFileUrl: syncResult.driveFileUrl,
+        uploadedAt: new Date().toISOString(),
+      };
+
+      onChange([...attachments, newAttachment]);
+      setNotice({
+        type: 'info',
+        text: syncResult.synced
+          ? `${sourceLabel} transféré automatiquement dans le Drive Admin sous « ${recommendedFolderName} ».`
+          : `${sourceLabel} enregistré dans votre dossier de conception sous « ${recommendedFolderName} ».`,
+      });
+    } catch (err: any) {
+      setNotice({
+        type: 'error',
+        text: err?.message || "Erreur lors de l'enregistrement de l'image.",
+      });
+    } finally {
+      setIsImporting(false);
+    }
+  };
+
+  const handlePhoneCameraClick = () => {
+    const isLikelyMobilePhone =
+      typeof navigator !== 'undefined' &&
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+    if (isLikelyMobilePhone && phoneCameraInputRef.current) {
+      phoneCameraInputRef.current.click();
+    } else {
+      setIsCameraModalOpen(true);
     }
   };
 
@@ -401,14 +465,14 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
             <FolderOpen size={18} className="text-teal-700 flex-shrink-0" />
             <span>
               {readOnly
-                ? `📁 Travaux importés dans le Dossier de conception — ${cleanStudent} (${attachments.length})`
-                : '📁 Importer mes travaux enregistrés sur mon ordinateur (Images, Vidéos, PDF, Word, PPT...)'}
+                ? `📁 Travaux joints au Dossier de conception — ${cleanStudent} (${attachments.length})`
+                : '📁 Dessiner directement, importer de mon ordinateur ou prendre une photo (Caméra téléphone)'}
             </span>
           </h3>
           <p className="text-xs text-teal-900/80 mt-0.5">
             {readOnly
               ? `Classement automatique sur le Drive Admin : ${recommendedFolderName}`
-              : 'Importez tout travail déjà réalisé sur votre ordinateur : vos fichiers sont sauvegardés automatiquement et classés sur le Drive de l’administrateur sous votre nom et le nom du dossier de conception.'}
+              : 'Réalisez votre croquis directement sur l’atelier de dessin, importez un fichier depuis votre ordinateur ou prenez une photo avec la caméra de votre téléphone.'}
           </p>
         </div>
 
@@ -458,35 +522,92 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
 
       {/* Contrôles d'import (uniquement en mode élève actif) */}
       {!readOnly && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {/* Option 1 : Importer des travaux depuis l'ordinateur */}
-          <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-2.5">
-            <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
-              <Upload size={14} className="text-teal-700" />
-              <span>1. Importer un travail depuis mon ordinateur</span>
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {/* Choix 1 : Dessiner directement */}
+            <div className="bg-white border border-teal-200 rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                  <Palette size={14} className="text-teal-700" />
+                  <span>1. Dessiner directement</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Réalisez votre croquis, plan ou maquette directement sur la toile interactive (couleurs, formes, règle, compas).
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={() => setIsDrawingModalOpen(true)}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-teal-700 hover:bg-teal-800 text-white rounded-xl text-xs font-black shadow-xs transition disabled:opacity-50"
+              >
+                <Palette size={14} />
+                <span>Ouvrir l’atelier de dessin</span>
+              </button>
             </div>
-            <p className="text-[11px] text-slate-600 leading-relaxed">
-              Images, croquis scannés, vidéos, PDF, documents Word, présentations PowerPoint, tableurs, fichiers 3D/SVG ou archives ZIP (≤ 8 Mo). Sauvegarde et classement automatiques sous votre nom et le dossier de conception.
-            </p>
-            <label className="inline-flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-teal-600 to-cyan-600 hover:from-teal-700 hover:to-cyan-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs transition">
-              {isImporting ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              <span>{isImporting ? 'Importation & classement...' : 'Importer depuis mon ordinateur'}</span>
+
+            {/* Choix 2 : Importer depuis l'ordinateur */}
+            <div className="bg-white border border-cyan-200 rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                  <Upload size={14} className="text-cyan-700" />
+                  <span>2. Importer depuis mon ordinateur</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Images, croquis scannés, vidéos, PDF, Word, PowerPoint, fichiers 3D/SVG ou ZIP (≤ 8 Mo).
+                </p>
+              </div>
+              <label className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-gradient-to-r from-cyan-600 to-indigo-600 hover:from-cyan-700 hover:to-indigo-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs transition">
+                {isImporting ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                <span>{isImporting ? 'Importation...' : 'Choisir sur l’ordinateur'}</span>
+                <input
+                  type="file"
+                  accept="image/*,video/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.txt,.csv,.zip,.svg,.stl,.obj,.dxf"
+                  multiple
+                  disabled={isImporting}
+                  onChange={handleFilesSelected}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {/* Choix 3 : Prendre une photo avec la caméra du téléphone */}
+            <div className="bg-white border border-purple-200 rounded-2xl p-4 space-y-2.5 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                  <Camera size={14} className="text-purple-700" />
+                  <span>3. Photo via caméra téléphone</span>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Photographiez directement votre dessin sur papier ou votre prototype avec la caméra de votre téléphone.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isImporting}
+                onClick={handlePhoneCameraClick}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-black shadow-xs transition disabled:opacity-50"
+              >
+                <Camera size={14} />
+                <span>Prendre une photo (Caméra)</span>
+              </button>
               <input
+                ref={phoneCameraInputRef}
                 type="file"
-                accept="image/*,video/*,.pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.odt,.odp,.ods,.txt,.csv,.zip,.svg,.stl,.obj,.dxf"
-                multiple
+                accept="image/*"
+                capture="environment"
                 disabled={isImporting}
                 onChange={handleFilesSelected}
                 className="hidden"
               />
-            </label>
+            </div>
           </div>
 
-          {/* Option 2 : Coller un lien Google Drive (fichiers volumineux / vidéos lourdes) */}
+          {/* Option 4 : Coller un lien Google Drive (fichiers volumineux / vidéos lourdes) */}
           <div className="bg-white border border-indigo-200 rounded-2xl p-4 space-y-2.5">
             <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
               <LinkIcon size={14} className="text-indigo-700" />
-              <span>2. Joindre un lien Google Drive (vidéos ou fichiers &gt; 8 Mo)</span>
+              <span>4. Joindre un lien Google Drive (vidéos ou fichiers &gt; 8 Mo)</span>
             </div>
             <div className="space-y-2">
               <input
@@ -676,8 +797,35 @@ export const DesignWorkUploader: React.FC<DesignWorkUploaderProps> = ({
         <div className="text-center py-4 bg-white/70 rounded-2xl border border-dashed border-teal-300 text-xs text-slate-500">
           {readOnly
             ? "Aucun fichier ou lien Design n'a été joint à ce dossier de conception."
-            : 'Aucun travail importé pour le moment. Vous pouvez importer vos fichiers depuis votre ordinateur ou joindre un lien Google Drive ci-dessus.'}
+            : 'Aucun travail joint pour le moment. Vous pouvez dessiner directement, importer un fichier depuis votre ordinateur ou prendre une photo avec votre téléphone ci-dessus.'}
         </div>
+      )}
+
+      {!readOnly && (
+        <>
+          <GeometricDrawingModal
+            isOpen={isDrawingModalOpen}
+            onClose={() => setIsDrawingModalOpen(false)}
+            subject="Design"
+            questionLabel={effectiveDossierName}
+            onSaveDrawing={dataUrl => {
+              setIsDrawingModalOpen(false);
+              const fileName = `croquis_design_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-')}.png`;
+              handleAttachCapturedImage(dataUrl, fileName, 'Votre dessin');
+            }}
+          />
+          <PhoneCameraCaptureModal
+            isOpen={isCameraModalOpen}
+            onClose={() => setIsCameraModalOpen(false)}
+            onCaptureDataUrl={(dataUrl, fileName) => {
+              handleAttachCapturedImage(
+                dataUrl,
+                fileName || `photo_design_${Date.now()}.jpg`,
+                'Votre photo'
+              );
+            }}
+          />
+        </>
       )}
     </div>
   );

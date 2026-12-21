@@ -1355,6 +1355,64 @@ export function getNormalizedWordBank(
     : ['besoin', 'prototype', 'utilisateur', 'spécification'];
 }
 
+const FILL_BLANK_SLOT_REGEX =
+  /_{2,}|\[\s*[-–—_.]*\s*\]|\(\s*\.{2,}\s*\)|\.{4,}|\[\d+\]|(?:^|\s)_(?=\s|[.,;:!?)]|$)/g;
+
+/**
+ * Supprime les lignes redondantes du type « Complétez avec les étiquettes : (1) ___ · (2) ___ · (3) ___ »
+ * ajoutées en fin de texte lorsque le texte comporte déjà ses propres emplacements de mots manquants.
+ */
+export function cleanFillBlanksContent(html?: string): string {
+  if (!html) return '';
+  const redundantTrailingPattern =
+    /(?:<p[^>]*>\s*)?(?:<(?:strong|b)[^>]*>\s*)?(?:Compl[ée]tez(?:\s+(?:avec\s+les\s+[ée]tiquettes|les\s+espaces\s+vides(?:\s+[àa]\s+l['’]aide\s+des\s+mots\s+donn[ée]s)?))?|Glissez\s+chaque\s+[ée]tiquette[^:<]*(?:texte)?|Complete\s+the\s+missing\s+(?:words|terms)|Drag\s+each\s+label[^:<]*)(?:\s*<\/(?:strong|b)>)?[^<]*:\s*(?:\(?\s*1\s*\)\s*(?:_+|\.{2,}|\[[^\]]*\]))[\s\S]*?(?:<\/p>|$)/gi;
+
+  const stripped = html.replace(redundantTrailingPattern, '').trim();
+  if (stripped && stripped !== html.trim()) {
+    const remainingPlain = stripHtmlTags(stripped);
+    if (new RegExp(FILL_BLANK_SLOT_REGEX.source).test(remainingPlain)) {
+      return stripped;
+    }
+  }
+  return html;
+}
+
+/**
+ * S'assure qu'un texte à trous comporte des marqueurs ___ directement aux endroits convenables dans le texte
+ * sans jamais ajouter de ligne supplémentaire (1) ___ · (2) ___ sous le texte.
+ */
+export function injectMissingBlanksIntoText(html: string, wordBank: string[]): string {
+  const cleaned = cleanFillBlanksContent(html || '');
+  const plain = stripHtmlTags(cleaned);
+  if (new RegExp(FILL_BLANK_SLOT_REGEX.source).test(plain)) {
+    return cleaned;
+  }
+  if (!cleaned.trim() || !Array.isArray(wordBank) || wordBank.length === 0) {
+    return cleaned;
+  }
+
+  let updated = cleaned;
+  for (const rawWord of wordBank) {
+    const word = stripHtmlTags(String(rawWord || '')).trim();
+    if (!word || word.length < 2) continue;
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const tokens = updated.split(/(<[^>]+>)/g);
+    let replaced = false;
+    updated = tokens
+      .map(tok => {
+        if (replaced || tok.startsWith('<')) return tok;
+        const re = new RegExp(`(^|[^\\p{L}\\p{N}_])(${escaped})(?=$|[^\\p{L}\\p{N}_])`, 'iu');
+        if (re.test(tok)) {
+          replaced = true;
+          return tok.replace(re, '$1___');
+        }
+        return tok;
+      })
+      .join('');
+  }
+  return updated;
+}
+
 /**
  * Compte le nombre de vides (___, [...], (1), etc.) dans un énoncé de texte à trous.
  */
@@ -1363,9 +1421,10 @@ export function countFillBlanksSlots(
   fallbackCount?: number
 ): number {
   const rawContent = typeof contentOrItem === 'string' ? contentOrItem : contentOrItem?.content || '';
+  const cleanedContent = cleanFillBlanksContent(rawContent);
   const itemBank = typeof contentOrItem === 'object' && contentOrItem ? contentOrItem.wordBank : undefined;
-  const plain = stripHtmlTags(rawContent);
-  const matches = plain.match(/_{2,}|\[\s*[-–—_.]*\s*\]|\(\s*\.{2,}\s*\)|\.{4,}|\[\d+\]|(?:^|\s)_(?=\s|[.,;:!?)]|$)/g);
+  const plain = stripHtmlTags(cleanedContent);
+  const matches = plain.match(FILL_BLANK_SLOT_REGEX);
   if (matches && matches.length > 0) {
     return Math.min(12, matches.length);
   }
@@ -1611,7 +1670,7 @@ export async function adaptExerciseFormatAndDifficultyWithAI(params: {
     labeling:
       'Format LÉGENDER UN SCHÉMA : conserver exactement le MÊME exercice et son support visuel, demander à l’élève d’écrire les légendes correspondantes et fournir 4 à 6 repères clairs dans "legendPrompts" ainsi que le corrigé dans "answer".',
     fill_blanks:
-      'Format COMPLÉTER UN TEXTE AVEC DES ÉTIQUETTES À GLISSER : conserver exactement le MÊME exercice et ses notions, rédiger un texte cohérent et complet (1 à 2 paragraphes courts) directement lié à l’exercice dans lequel 4 à 6 mots-clés essentiels sont remplacés strictement par "___" dans "content". Fournir ces EXACTEMENT 4 à 6 mots manquants (mélangés dans le désordre) dans "wordBank" afin que l’élève glisse chaque étiquette au bon endroit pour rendre le texte complet, et donner l’ordre exact dans "answer".',
+      'Format COMPLÉTER UN TEXTE AVEC DES ÉTIQUETTES À GLISSER : conserver exactement le MÊME exercice et ses notions, rédiger un texte cohérent et complet (1 à 2 paragraphes courts) directement lié à l’exercice dans lequel 3 à 5 mots-clés essentiels sont remplacés strictement par "___" directement dans les phrases de "content" (NE JAMAIS ajouter de ligne séparée du type « Complétez avec les étiquettes : (1) ___ · (2) ___ » sous le texte). Fournir UNIQUEMENT ces mots manquants exacts (nombre strictement égal au nombre de "___", aucun mot intrus en plus, mélangés dans le désordre) dans "wordBank" afin que l’élève glisse chaque étiquette au bon endroit pour rendre le texte complet, et donner l’ordre exact dans "answer".',
     drawing:
       'Format DESSIN / CROQUIS DE CONCEPTION : conserver exactement le MÊME exercice, demander à l’élève de réaliser un croquis, schéma annoté ou dessin de conception précis sur la toile de dessin intégrée (avec légendes/dimensions attendues) et fournir les critères de réussite dans "answer".',
   };
@@ -1751,11 +1810,8 @@ Réponds UNIQUEMENT en JSON valide (sans texte avant ni après) selon ce schéma
               ? parsed.wordBank.map((w: any) => stripHtmlTags(String(w)).trim()).filter(Boolean)
               : getNormalizedWordBank(exercise, isEn);
           result.wordBank = bank;
-          if (result.content && !/_{3,}|\[___\]|\[\.{2,}\]/.test(stripHtmlTags(result.content))) {
-            const blanksSentence = isEn
-              ? `<p>Drag each label into the matching blank to complete the text: ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.</p>`
-              : `<p>Glissez chaque étiquette au bon endroit pour compléter le texte : ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.</p>`;
-            result.content = `${result.content}${blanksSentence}`;
+          if (result.content) {
+            result.content = injectMissingBlanksIntoText(result.content, bank);
           }
           result.subQuestions = undefined;
         } else if (targetType === 'drawing') {
@@ -1833,8 +1889,8 @@ export async function generateSubQuestionProposalsWithAI(params: {
         ? 'Transform this sub-question into a clear, unambiguous True/False statement directly based on the exercise inside "content", and set "correctAnswer" to "True" or "False".'
         : 'Transforme cette sous-question en une affirmation précise et évaluable par Vrai ou Faux directement liée à l’exercice dans "content", et indique exactement "Vrai" ou "Faux" dans "correctAnswer".'
       : isEn
-      ? 'Transform this sub-question into a fill-in-the-blanks text directly based on the exercise with 3 to 5 missing key words strictly marked as "___" inside "content", and put those exact missing words (shuffled) in "wordBank" so the student can drag them as labels into the text.'
-      : 'Transforme cette sous-question en texte à trous directement lié à l’exercice comportant 3 à 5 mots-clés manquants marqués strictement par "___" dans "content", et renseigne ces mots manquants (mélangés dans le désordre) dans "wordBank" pour que l’élève les glisse sous forme d’étiquettes dans le texte.';
+      ? 'Transform this sub-question into a fill-in-the-blanks text directly based on the exercise with 3 to 5 missing key words strictly marked as "___" directly inside the sentences of "content" (NEVER add a separate numbered line like "(1) ___ · (2) ___" below the text), and put ONLY those exact missing words (shuffled, no extra distractors) in "wordBank" so the student drags each label into the matching blank in the text.'
+      : 'Transforme cette sous-question en texte à trous directement lié à l’exercice comportant 3 à 5 mots-clés manquants marqués strictement par "___" directement dans les phrases de "content" (NE JAMAIS ajouter de ligne séparée du type « Complétez avec les étiquettes : (1) ___ · (2) ___ » sous le texte), et renseigne UNIQUEMENT ces mots manquants exacts (mélangés dans le désordre, aucun mot intrus en plus) dans "wordBank" pour que l’élève glisse chaque étiquette dans le bon emplacement du texte.';
 
   const prompt = `Tu es un enseignant expert du PEI (IB MYP).
 Génère automatiquement le contenu et les propositions de cette sous-question selon l'exercice :
@@ -1897,13 +1953,7 @@ Réponds UNIQUEMENT en JSON valide :
             ? parsed.wordBank.map((w: any) => stripHtmlTags(String(w)).trim()).filter(Boolean)
             : getNormalizedWordBank(subQuestion.wordBank, isEn);
           result.wordBank = bank;
-          if (!/_{3,}|\[___\]|\[\.{2,}\]/.test(stripHtmlTags(nextContent || ''))) {
-            result.content = `${nextContent}<p>${
-              isEn
-                ? `Complete the missing words: ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.`
-                : `Complétez avec les étiquettes : ${bank.map((_, i) => `(${i + 1}) ___`).join(' · ')}.`
-            }</p>`;
-          }
+          result.content = injectMissingBlanksIntoText(nextContent || '', bank);
         }
         return result;
       }

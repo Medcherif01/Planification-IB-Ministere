@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { GripVertical, RotateCcw, X, CheckCircle2, Sparkles } from 'lucide-react';
 import {
+  cleanFillBlanksContent,
   countFillBlanksSlots,
   parseFillBlanksAnswerMap,
   serializeFillBlanksAnswerMap,
@@ -11,7 +12,7 @@ export const INLINE_BLANK_REGEX =
 
 export function hasInlineBlankPlaceholders(content?: string): boolean {
   if (!content) return false;
-  const plain = content.replace(/<[^>]+>/g, ' ');
+  const plain = cleanFillBlanksContent(content).replace(/<[^>]+>/g, ' ');
   return new RegExp(INLINE_BLANK_REGEX.source).test(plain);
 }
 
@@ -21,7 +22,8 @@ export function hasInlineBlankPlaceholders(content?: string): boolean {
  */
 export function formatFillBlanksHtmlWithRedDots(html?: string): string {
   if (!html) return '';
-  const tokens = html.split(/(<[^>]+>)/g);
+  const cleaned = cleanFillBlanksContent(html);
+  const tokens = cleaned.split(/(<[^>]+>)/g);
   return tokens
     .map(tok => {
       if (tok.startsWith('<')) return tok;
@@ -106,16 +108,18 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [isDraggingOverBank, setIsDraggingOverBank] = useState(false);
 
+  const cleanedContent = useMemo(() => cleanFillBlanksContent(content), [content]);
+
   const cleanWordBank = useMemo(
     () => (Array.isArray(wordBank) ? wordBank.map(w => String(w || '').trim()).filter(Boolean) : []),
     [wordBank]
   );
 
-  const inlineDetected = useMemo(() => hasInlineBlankPlaceholders(content), [content]);
+  const inlineDetected = useMemo(() => hasInlineBlankPlaceholders(cleanedContent), [cleanedContent]);
 
   const slotCount = useMemo(
-    () => countFillBlanksSlots(content, cleanWordBank.length || 4),
-    [content, cleanWordBank.length]
+    () => countFillBlanksSlots(cleanedContent, cleanWordBank.length || 4),
+    [cleanedContent, cleanWordBank.length]
   );
 
   const answerMap = useMemo(
@@ -425,7 +429,7 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
       return null;
     }
 
-    const html = normalizeContentToHtml(content);
+    const html = normalizeContentToHtml(cleanedContent);
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<div>${html}</div>`, 'text/html');
     const root = doc.body.firstElementChild;
@@ -505,7 +509,7 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
     };
 
     return Array.from(root.childNodes).map((child, idx) => transformNode(child, `n-${idx}`));
-  }, [content, inlineDetected, answerMap, dragOverSlot, selectedWord, selectedFromSlot, readOnly, compact, isEn]);
+  }, [cleanedContent, inlineDetected, answerMap, dragOverSlot, selectedWord, selectedFromSlot, readOnly, compact, isEn]);
 
   const allCompleted = slotCount > 0 && filledCount >= slotCount;
 
@@ -622,10 +626,10 @@ const FillBlanksDragTextWidget: React.FC<FillBlanksDragTextWidgetProps> = ({
       ) : (
         /* Repli si le texte ne contient pas encore de marqueurs ___ */
         <div className="bg-white rounded-2xl border-2 border-slate-200 p-4 space-y-3">
-          {content && (
+          {cleanedContent && (
             <div
               className="text-sm text-slate-800 leading-relaxed prose prose-sm max-w-none"
-              dangerouslySetInnerHTML={{ __html: normalizeContentToHtml(content) }}
+              dangerouslySetInnerHTML={{ __html: normalizeContentToHtml(cleanedContent) }}
             />
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-100">
