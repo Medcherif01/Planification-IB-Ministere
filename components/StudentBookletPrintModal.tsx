@@ -46,10 +46,10 @@ export const COVER_PAGE_LOGOS = [
   },
 ] as const;
 
-const ORDERED_SUBJECT_ENTRIES: { name: string; isRtl?: boolean }[] = [
+const ORDERED_SUBJECT_ENTRIES: { name: string; isRtl?: boolean; isEnglish?: boolean }[] = [
   { name: 'Langue et littérature (Français)' },
   { name: 'Acquisition de langue (اللغة العربية)', isRtl: true },
-  { name: 'Acquisition de langues (Anglais)' },
+  { name: 'Acquisition de langues (Anglais)', isEnglish: true },
   { name: 'Individus et sociétés' },
   { name: 'Sciences' },
   { name: 'Mathématiques' },
@@ -65,7 +65,7 @@ type BookletPagePlan =
       kind: 'atl_and_subjects';
       pageNumber: number;
       includeAtlMatrix: boolean;
-      subjects: { name: string; isRtl?: boolean }[];
+      subjects: { name: string; isRtl?: boolean; isEnglish?: boolean }[];
     }
   | { kind: 'summary_and_signatures'; pageNumber: number; includeSummary: boolean; includeSignatures: boolean };
 
@@ -107,6 +107,10 @@ interface ResolvedSubjectMetrics {
 }
 
 function resolveSubjectMetrics(subjectName: string, report?: StudentSubjectReport): ResolvedSubjectMetrics {
+  const lowerSub = subjectName.toLowerCase();
+  const isArabicSub = lowerSub.includes('عربي') || lowerSub.includes('arabe') || lowerSub.includes('arabic');
+  const isEnglishSub = !isArabicSub && (lowerSub.includes('anglais') || lowerSub.includes('english'));
+
   const defaultCriteria = SUBJECT_CRITERIA_NAMES[subjectName] || {
     A: 'Analyse',
     B: 'Organisation',
@@ -120,8 +124,10 @@ function resolveSubjectMetrics(subjectName: string, report?: StudentSubjectRepor
     const finalVal = raw?.final ?? raw?.t1 ?? null;
     const t1Val = raw?.t1 ?? finalVal;
     const t2Val = raw?.t2 ?? null;
+    const resolvedName =
+      isArabicSub || isEnglishSub ? defaultCriteria[key] : raw?.name || defaultCriteria[key];
     return {
-      name: raw?.name || defaultCriteria[key],
+      name: resolvedName,
       t1: t1Val !== null && t1Val !== undefined ? t1Val : '—',
       t2: t2Val !== null && t2Val !== undefined ? t2Val : '—',
       final: finalVal !== null && finalVal !== undefined ? finalVal : '—',
@@ -878,6 +884,165 @@ const BOOKLET_PRINT_STYLES = `
     color: #94a3b8;
   }
 
+  /* ── MODÈLE OFFICIEL ARABE RTL (اكتساب اللغة — اللغة العربية) ── */
+  .bk-subject-block.bk-ar-block {
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    border: 1.15pt solid #0b2a4a;
+    border-radius: 2.8mm;
+    overflow: hidden;
+    background: #ffffff;
+  }
+
+  .bk-ar-block .bk-subject-bar {
+    direction: rtl;
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    padding: 2.3mm 4mm;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+  }
+
+  .bk-ar-block .bk-subject-name {
+    font-size: 11.2pt;
+    font-weight: 800;
+    letter-spacing: 0;
+  }
+
+  .bk-ar-block .bk-subject-teacher {
+    font-size: 9.8pt;
+    font-weight: 700;
+    color: #ffffff !important;
+    display: inline-flex;
+    align-items: baseline;
+    gap: 1.8mm;
+  }
+
+  .bk-ar-teacher-line {
+    display: inline-block;
+    width: 28mm;
+    border-bottom: 0.9pt solid #ffffff;
+    height: 1px;
+    transform: translateY(-0.5mm);
+  }
+
+  .bk-ar-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bk-ar-table th,
+  .bk-ar-table td {
+    border: 0.7pt solid #0b2a4a;
+    text-align: center;
+    vertical-align: middle;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+
+  .bk-ar-table thead th {
+    background: #cce2fb !important;
+    color: #0b2a4a !important;
+    font-size: 8.6pt;
+    font-weight: 800;
+    line-height: 1.32;
+    padding: 2mm 1.5mm;
+    border-top: none;
+  }
+
+  .bk-ar-table tbody td {
+    background: #ffffff !important;
+    color: #0b2a4a;
+    font-size: 9.4pt;
+    font-weight: 700;
+    padding: 1.8mm 1.5mm;
+  }
+
+  .bk-ar-table tbody td.bk-ar-letter {
+    background: #cce2fb !important;
+    color: #0b2a4a !important;
+    font-family: 'Plus Jakarta Sans', 'Segoe UI', sans-serif;
+    font-size: 11.2pt;
+    font-weight: 800;
+  }
+
+  .bk-ar-table tbody td.bk-ar-crit-name {
+    font-size: 9.8pt;
+    font-weight: 700;
+    color: #0b2a4a;
+    text-align: center;
+  }
+
+  .bk-ar-table tbody td.bk-ar-total {
+    font-size: 12.5pt;
+    font-weight: 800;
+    color: #0b2a4a;
+    background: #ffffff !important;
+  }
+
+  .bk-ar-table tbody td.bk-ar-final {
+    font-size: 14pt;
+    font-weight: 800;
+    color: #0b2a4a;
+    background: #ffffff !important;
+  }
+
+  .bk-ar-table th:first-child,
+  .bk-ar-table td:first-child {
+    border-right: none;
+  }
+
+  .bk-ar-table th:last-child,
+  .bk-ar-table td:last-child {
+    border-left: none;
+  }
+
+  .bk-ar-obs-wrap {
+    border-top: none;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .bk-ar-obs-head {
+    background: #cce2fb !important;
+    color: #0b2a4a !important;
+    padding: 1.7mm 3.8mm;
+    font-size: 9.5pt;
+    font-weight: 800;
+    text-align: right;
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    border-bottom: 0.7pt solid #0b2a4a;
+  }
+
+  .bk-ar-obs-body {
+    padding: 3.2mm 4mm;
+    min-height: 17mm;
+    background: #ffffff !important;
+    color: #0b2a4a;
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    font-size: 9.4pt;
+    line-height: 1.6;
+    text-align: right;
+    white-space: pre-line;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+
+  .bk-ar-obs-body.bk-ar-obs-empty-wrap {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    font-weight: 700;
+    color: #0b2a4a;
+    font-size: 9.5pt;
+  }
+
   /* ── PAGE FINALE : SYNTHÈSE + SIGNATURES ── */
   .bk-sign-card {
     border: 0.9pt solid #0b2a4a;
@@ -1099,18 +1264,101 @@ export function generateBookletPrintHtml(
         </footer>
       `;
 
-      const renderSubjectHtml = (subjectName: string, isRtl = false) => {
+      const renderSubjectHtml = (subjectName: string, isRtl = false, isEnglish = false) => {
         const m = resolveSubjectMetrics(subjectName, booklet.subjects?.[subjectName]);
-        const teacherLabel = isRtl
-          ? m.teacher
-            ? `الأستاذ(ة) : ${escapeHtml(m.teacher)}`
-            : 'الأستاذ(ة) : —'
+
+        if (isRtl) {
+          const arTeacherHtml = m.teacher
+            ? `<span>الأستاذ :</span><span>${escapeHtml(m.teacher)}</span>`
+            : `<span>الأستاذ :</span><span class="bk-ar-teacher-line"></span>`;
+
+          const arRows = [
+            { letter: 'A', data: m.cA },
+            { letter: 'B', data: m.cB },
+            { letter: 'C', data: m.cC },
+            { letter: 'D', data: m.cD },
+          ];
+
+          return `
+            <section class="bk-subject-block bk-ar-block" dir="rtl">
+              <div class="bk-subject-bar">
+                <span class="bk-subject-name">اكتساب اللغة (اللغة العربية)</span>
+                <span class="bk-subject-teacher">${arTeacherHtml}</span>
+              </div>
+              <table class="bk-ar-table" dir="rtl">
+                <colgroup>
+                  <col style="width: 14mm;" />
+                  <col style="width: 46mm;" />
+                  <col style="width: 26mm;" />
+                  <col style="width: 26mm;" />
+                  <col style="width: 28mm;" />
+                  <col style="width: 25mm;" />
+                  <col style="width: 25mm;" />
+                </colgroup>
+                <thead>
+                  <tr>
+                    <th>المعيار</th>
+                    <th>معايير التقييم<br />— الأهداف المحددة لـ IB</th>
+                    <th>الفصل الدراسي<br />الأول<br />/ 8</th>
+                    <th>الفصل الدراسي<br />الثاني<br />/ 8</th>
+                    <th>المستوى النهائي<br />/ 8</th>
+                    <th>حدّ الإسناد<br />/ 32</th>
+                    <th>الدرجة النهائية<br />/ 8</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${arRows
+                    .map(
+                      (row, idx) => `
+                    <tr>
+                      <td class="bk-ar-letter">${row.letter}</td>
+                      <td class="bk-ar-crit-name">${escapeHtml(row.data.name)}</td>
+                      <td>${escapeHtml(String(row.data.t1))}</td>
+                      <td>${escapeHtml(String(row.data.t2))}</td>
+                      <td>${escapeHtml(String(row.data.final))}</td>
+                      ${
+                        idx === 0
+                          ? `<td rowspan="4" class="bk-ar-total">${escapeHtml(String(m.seuil))}</td>
+                             <td rowspan="4" class="bk-ar-final">${escapeHtml(String(m.noteFinale))}</td>`
+                          : ''
+                      }
+                    </tr>
+                  `
+                    )
+                    .join('')}
+                </tbody>
+              </table>
+              <div class="bk-ar-obs-wrap">
+                <div class="bk-ar-obs-head">الملاحظات التربوية</div>
+                ${
+                  m.observations
+                    ? `<div class="bk-ar-obs-body">${escapeHtml(m.observations)}</div>`
+                    : `<div class="bk-ar-obs-body bk-ar-obs-empty-wrap">لا توجد ملاحظات مسجلة لهذه المادة</div>`
+                }
+              </div>
+            </section>
+          `;
+        }
+
+        const displayTitle = isEnglish ? 'Language Acquisition (English)' : subjectName;
+        const teacherLabel = isEnglish
+          ? `Teacher : ${escapeHtml(m.teacher || '—')}`
           : `Enseignant(e) : ${escapeHtml(m.teacher || '—')}`;
+        const criteriaHeading = isEnglish ? 'Assessment Criteria' : "Critères d'évaluation";
+        const objectivesHeading = isEnglish ? 'IB Specific Objectives' : 'Objectifs spécifiques IB';
+        const descriptorsHeading = isEnglish ? 'Descriptors /8' : 'Descripteurs /8';
+        const finalLevelHeading = isEnglish ? 'Final Level /8' : 'Niveau final /8';
+        const boundaryHeading = isEnglish ? 'Grade Boundary /32' : 'Seuil d’attribution /32';
+        const finalGradeHeading = isEnglish ? 'Final Grade /8' : 'Note finale /8';
+        const obsHeading = isEnglish ? 'Pedagogical Observations' : 'Observations pédagogiques';
+        const obsEmptyText = isEnglish
+          ? 'No observations recorded for this subject.'
+          : 'Aucune observation enregistrée pour cette matière.';
 
         return `
           <section class="bk-subject-block">
-            <div class="bk-subject-bar ${isRtl ? 'bk-rtl' : ''}">
-              <span class="bk-subject-name">${escapeHtml(subjectName)}</span>
+            <div class="bk-subject-bar">
+              <span class="bk-subject-name">${escapeHtml(displayTitle)}</span>
               <span class="bk-subject-teacher">${teacherLabel}</span>
             </div>
             <table class="bk-subject-table">
@@ -1125,14 +1373,14 @@ export function generateBookletPrintHtml(
               </colgroup>
               <thead>
                 <tr class="bk-th-soft">
-                  <th colspan="2" style="text-align: ${isRtl ? 'right' : 'left'}; padding: 1.5mm 2.5mm;">Critères d'évaluation</th>
-                  <th colspan="2" style="padding: 1.3mm 1mm;">Descripteurs /8</th>
-                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Niveau final /8</th>
-                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Seuil d’attribution /32</th>
-                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Note finale /8</th>
+                  <th colspan="2" style="text-align: left; padding: 1.5mm 2.5mm;">${criteriaHeading}</th>
+                  <th colspan="2" style="padding: 1.3mm 1mm;">${descriptorsHeading}</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">${finalLevelHeading}</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">${boundaryHeading}</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">${finalGradeHeading}</th>
                 </tr>
                 <tr class="bk-th-soft" style="font-size: 7.5pt; font-weight: 600;">
-                  <th colspan="2" style="text-align: ${isRtl ? 'right' : 'left'}; padding: 1mm 2.5mm; font-weight: 500; color: #475569;">Objectifs spécifiques IB</th>
+                  <th colspan="2" style="text-align: left; padding: 1mm 2.5mm; font-weight: 500; color: #475569;">${objectivesHeading}</th>
                   <th style="padding: 1mm;">Sem. 1</th>
                   <th style="padding: 1mm;">Sem. 2</th>
                 </tr>
@@ -1140,7 +1388,7 @@ export function generateBookletPrintHtml(
               <tbody>
                 <tr>
                   <td class="bk-cell-grade">A</td>
-                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cA.name)}</td>
+                  <td style="text-align: left; padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cA.name)}</td>
                   <td>${escapeHtml(String(m.cA.t1))}</td>
                   <td>${escapeHtml(String(m.cA.t2))}</td>
                   <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cA.final))}</td>
@@ -1149,21 +1397,21 @@ export function generateBookletPrintHtml(
                 </tr>
                 <tr class="bk-zebra">
                   <td class="bk-cell-grade">B</td>
-                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cB.name)}</td>
+                  <td style="text-align: left; padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cB.name)}</td>
                   <td>${escapeHtml(String(m.cB.t1))}</td>
                   <td>${escapeHtml(String(m.cB.t2))}</td>
                   <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cB.final))}</td>
                 </tr>
                 <tr>
                   <td class="bk-cell-grade">C</td>
-                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cC.name)}</td>
+                  <td style="text-align: left; padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cC.name)}</td>
                   <td>${escapeHtml(String(m.cC.t1))}</td>
                   <td>${escapeHtml(String(m.cC.t2))}</td>
                   <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cC.final))}</td>
                 </tr>
                 <tr class="bk-zebra">
                   <td class="bk-cell-grade">D</td>
-                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cD.name)}</td>
+                  <td style="text-align: left; padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cD.name)}</td>
                   <td>${escapeHtml(String(m.cD.t1))}</td>
                   <td>${escapeHtml(String(m.cD.t2))}</td>
                   <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cD.final))}</td>
@@ -1171,14 +1419,14 @@ export function generateBookletPrintHtml(
               </tbody>
             </table>
             <div class="bk-obs-wrap">
-              <div class="bk-obs-head ${isRtl ? 'bk-rtl' : ''}">
-                ${isRtl ? 'الملاحظات التربوية — Observations' : 'Observations pédagogiques'}
+              <div class="bk-obs-head">
+                ${obsHeading}
               </div>
-              <div class="bk-obs-body ${isRtl ? 'bk-rtl' : ''}">
+              <div class="bk-obs-body">
                 ${
                   m.observations
                     ? escapeHtml(m.observations)
-                    : '<span class="bk-obs-empty">Aucune observation enregistrée pour cette matière.</span>'
+                    : `<span class="bk-obs-empty">${obsEmptyText}</span>`
                 }
               </div>
             </div>
@@ -1525,7 +1773,7 @@ export function generateBookletPrintHtml(
                   ${renderRunningHead()}
                   <div class="bk-page-body">
                     ${plan.includeAtlMatrix ? renderAtlMatrixHtml() : ''}
-                    ${plan.subjects.map(s => renderSubjectHtml(s.name, s.isRtl)).join('')}
+                    ${plan.subjects.map(s => renderSubjectHtml(s.name, s.isRtl, s.isEnglish)).join('')}
                   </div>
                   ${renderRunningFoot(plan.pageNumber)}
                 </div>
@@ -2212,6 +2460,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                       subjectName={subEntry.name}
                       report={booklet.subjects?.[subEntry.name]}
                       isRtl={subEntry.isRtl}
+                      isEnglish={subEntry.isEnglish}
                     />
                   ))}
                 </div>
@@ -2356,13 +2605,9 @@ const SubjectEvaluationBlock: React.FC<{
   subjectName: string;
   report?: StudentSubjectReport;
   isRtl?: boolean;
-}> = ({ subjectName, report, isRtl = false }) => {
+  isEnglish?: boolean;
+}> = ({ subjectName, report, isRtl = false, isEnglish = false }) => {
   const m = resolveSubjectMetrics(subjectName, report);
-  const teacherLabel = isRtl
-    ? m.teacher
-      ? `الأستاذ(ة) : ${m.teacher}`
-      : 'الأستاذ(ة) : —'
-    : `Enseignant(e) : ${m.teacher || '—'}`;
 
   const critRows: Array<{ letter: 'A' | 'B' | 'C' | 'D'; data: typeof m.cA; zebra: boolean }> = [
     { letter: 'A', data: m.cA, zebra: false },
@@ -2371,10 +2616,114 @@ const SubjectEvaluationBlock: React.FC<{
     { letter: 'D', data: m.cD, zebra: true },
   ];
 
+  if (isRtl) {
+    return (
+      <section className="bk-subject-block bk-ar-block" dir="rtl">
+        <div className="bk-subject-bar">
+          <span className="bk-subject-name">اكتساب اللغة (اللغة العربية)</span>
+          <span className="bk-subject-teacher">
+            <span>الأستاذ :</span>
+            {m.teacher ? <span>{m.teacher}</span> : <span className="bk-ar-teacher-line" />}
+          </span>
+        </div>
+
+        <table className="bk-ar-table" dir="rtl">
+          <colgroup>
+            <col style={{ width: '14mm' }} />
+            <col style={{ width: '46mm' }} />
+            <col style={{ width: '26mm' }} />
+            <col style={{ width: '26mm' }} />
+            <col style={{ width: '28mm' }} />
+            <col style={{ width: '25mm' }} />
+            <col style={{ width: '25mm' }} />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>المعيار</th>
+              <th>
+                معايير التقييم
+                <br />— الأهداف المحددة لـ IB
+              </th>
+              <th>
+                الفصل الدراسي
+                <br />
+                الأول
+                <br />/ 8
+              </th>
+              <th>
+                الفصل الدراسي
+                <br />
+                الثاني
+                <br />/ 8
+              </th>
+              <th>
+                المستوى النهائي
+                <br />/ 8
+              </th>
+              <th>
+                حدّ الإسناد
+                <br />/ 32
+              </th>
+              <th>
+                الدرجة النهائية
+                <br />/ 8
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {critRows.map((row, idx) => (
+              <tr key={row.letter}>
+                <td className="bk-ar-letter">{row.letter}</td>
+                <td className="bk-ar-crit-name">{row.data.name}</td>
+                <td>{row.data.t1}</td>
+                <td>{row.data.t2}</td>
+                <td>{row.data.final}</td>
+                {idx === 0 && (
+                  <>
+                    <td rowSpan={4} className="bk-ar-total">
+                      {m.seuil}
+                    </td>
+                    <td rowSpan={4} className="bk-ar-final">
+                      {m.noteFinale}
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+
+        <div className="bk-ar-obs-wrap">
+          <div className="bk-ar-obs-head">الملاحظات التربوية</div>
+          {m.observations ? (
+            <div className="bk-ar-obs-body">{m.observations}</div>
+          ) : (
+            <div className="bk-ar-obs-body bk-ar-obs-empty-wrap">لا توجد ملاحظات مسجلة لهذه المادة</div>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  const displayTitle = isEnglish ? 'Language Acquisition (English)' : subjectName;
+  const teacherLabel = isEnglish
+    ? `Teacher : ${m.teacher || '—'}`
+    : `Enseignant(e) : ${m.teacher || '—'}`;
+  const criteriaHeading = isEnglish ? 'Assessment Criteria' : "Critères d'évaluation";
+  const objectivesHeading = isEnglish ? 'IB Specific Objectives' : 'Objectifs spécifiques IB';
+  const descriptorsHeading = isEnglish ? 'Descriptors /8' : 'Descripteurs /8';
+  const finalLevelHeading = isEnglish ? 'Final Level /8' : 'Niveau final /8';
+  const boundaryHeading = isEnglish ? 'Grade Boundary /32' : 'Seuil d’attribution /32';
+  const finalGradeHeading = isEnglish ? 'Final Grade /8' : 'Note finale /8';
+  const obsHeading = isEnglish ? 'Pedagogical Observations' : 'Observations pédagogiques';
+  const obsEmptyText = isEnglish
+    ? 'No observations recorded for this subject.'
+    : 'Aucune observation enregistrée pour cette matière.';
+
   return (
     <section className="bk-subject-block">
-      <div className={`bk-subject-bar ${isRtl ? 'bk-rtl' : ''}`}>
-        <span className="bk-subject-name">{subjectName}</span>
+      <div className="bk-subject-bar">
+        <span className="bk-subject-name">{displayTitle}</span>
         <span className="bk-subject-teacher">{teacherLabel}</span>
       </div>
 
@@ -2390,33 +2739,33 @@ const SubjectEvaluationBlock: React.FC<{
         </colgroup>
         <thead>
           <tr className="bk-th-soft">
-            <th colSpan={2} style={{ textAlign: isRtl ? 'right' : 'left', padding: '1.5mm 2.5mm' }}>
-              Critères d'évaluation
+            <th colSpan={2} style={{ textAlign: 'left', padding: '1.5mm 2.5mm' }}>
+              {criteriaHeading}
             </th>
             <th colSpan={2} style={{ padding: '1.3mm 1mm' }}>
-              Descripteurs /8
+              {descriptorsHeading}
             </th>
             <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
-              Niveau final /8
+              {finalLevelHeading}
             </th>
             <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
-              Seuil d’attribution /32
+              {boundaryHeading}
             </th>
             <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
-              Note finale /8
+              {finalGradeHeading}
             </th>
           </tr>
           <tr className="bk-th-soft" style={{ fontSize: '7.5pt', fontWeight: 600 }}>
             <th
               colSpan={2}
               style={{
-                textAlign: isRtl ? 'right' : 'left',
+                textAlign: 'left',
                 padding: '1mm 2.5mm',
                 fontWeight: 500,
                 color: '#475569',
               }}
             >
-              Objectifs spécifiques IB
+              {objectivesHeading}
             </th>
             <th style={{ padding: '1mm' }}>Sem. 1</th>
             <th style={{ padding: '1mm' }}>Sem. 2</th>
@@ -2428,8 +2777,7 @@ const SubjectEvaluationBlock: React.FC<{
               <td className="bk-cell-grade">{row.letter}</td>
               <td
                 style={{
-                  textAlign: isRtl ? 'right' : 'left',
-                  fontFamily: isRtl ? "'Cairo', 'Tahoma', sans-serif" : undefined,
+                  textAlign: 'left',
                   padding: '1.5mm 2.5mm',
                   fontWeight: 500,
                 }}
@@ -2463,14 +2811,12 @@ const SubjectEvaluationBlock: React.FC<{
       </table>
 
       <div className="bk-obs-wrap">
-        <div className={`bk-obs-head ${isRtl ? 'bk-rtl' : ''}`}>
-          {isRtl ? 'الملاحظات التربوية — Observations' : 'Observations pédagogiques'}
-        </div>
-        <div className={`bk-obs-body ${isRtl ? 'bk-rtl' : ''}`}>
+        <div className="bk-obs-head">{obsHeading}</div>
+        <div className="bk-obs-body">
           {m.observations ? (
             m.observations
           ) : (
-            <span className="bk-obs-empty">Aucune observation enregistrée pour cette matière.</span>
+            <span className="bk-obs-empty">{obsEmptyText}</span>
           )}
         </div>
       </div>

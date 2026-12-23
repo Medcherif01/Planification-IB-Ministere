@@ -254,6 +254,15 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   const currentStudent = students.find(s => s.id === selectedStudentId) || students[0];
   const currentBooklet = currentStudent ? booklets[currentStudent.id] : null;
 
+  const selectedSubLower = (selectedSubject || '').toLowerCase();
+  const isArabicSubject =
+    selectedSubLower.includes('عربي') ||
+    selectedSubLower.includes('arabe') ||
+    selectedSubLower.includes('arabic');
+  const isEnglishSubject =
+    !isArabicSubject &&
+    (selectedSubLower.includes('anglais') || selectedSubLower.includes('english'));
+
   // Selected subject report for current booklet
   const currentSubjectReport = currentBooklet?.subjects?.[selectedSubject] || {
     subject: selectedSubject,
@@ -947,77 +956,206 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
 
                 {/* Grille des critères A, B, C, D */}
                 <div className="overflow-x-auto">
-                  <table className="w-full text-xs border-collapse border border-slate-300 rounded-xl overflow-hidden">
-                    <thead>
-                      <tr className="bg-slate-100 text-slate-800 font-bold text-center border-b border-slate-300">
-                        <th className="p-2.5 text-left border-r border-slate-300 w-12">Critère</th>
-                        <th className="p-2.5 text-left border-r border-slate-300">Intitulé officiel</th>
-                        <th className="p-2.5 border-r border-slate-300 w-28">Trimestre 1 (/8)</th>
-                        <th className="p-2.5 border-r border-slate-300 w-28">Trimestre 2 (/8)</th>
-                        <th className="p-2.5 border-r border-slate-300 w-28">Niveau Final (/8)</th>
-                        <th className="p-2.5 border-r border-slate-300 w-28 bg-blue-50/50">Seuil (/32)</th>
-                        <th className="p-2.5 w-24 bg-blue-100 text-blue-900">Note Finale (/8)</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {(['A', 'B', 'C', 'D'] as const).map((critLetter, idx) => {
-                        const critData = currentSubjectReport.criteria[critLetter];
-                        return (
-                          <tr key={critLetter} className="border-b border-slate-200 text-slate-800 text-center">
-                            <td className="p-2 border-r border-slate-300 font-bold bg-slate-50">{critLetter}</td>
-                            <td className="p-2 border-r border-slate-300 text-left font-medium text-slate-900">
-                              {critData.name}
-                            </td>
-                            <td className="p-2 border-r border-slate-300">
-                              <input
-                                type="number"
-                                min={0}
-                                max={8}
-                                value={critData.t1 ?? ''}
-                                onChange={e => handleUpdateCriteria(critLetter, 't1', e.target.value)}
-                                placeholder="—"
-                                className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </td>
-                            <td className="p-2 border-r border-slate-300">
-                              <input
-                                type="number"
-                                min={0}
-                                max={8}
-                                value={critData.t2 ?? ''}
-                                onChange={e => handleUpdateCriteria(critLetter, 't2', e.target.value)}
-                                placeholder="—"
-                                className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </td>
-                            <td className="p-2 border-r border-slate-300">
-                              <input
-                                type="number"
-                                min={0}
-                                max={8}
-                                value={critData.final ?? ''}
-                                onChange={e => handleUpdateCriteria(critLetter, 'final', e.target.value)}
-                                placeholder="—"
-                                className="w-16 p-1 text-center font-bold text-xs border border-blue-400 bg-blue-50/40 rounded outline-none focus:ring-2 focus:ring-blue-500"
-                              />
-                            </td>
-                            {idx === 0 && (
-                              <>
-                                <td rowSpan={4} className="p-3 border-r border-slate-300 font-black text-xl bg-slate-50 text-slate-800">
-                                  {currentSubjectReport.seuil32 ?? 0}
-                                  <span className="text-[10px] text-slate-400 block font-normal">sur 32</span>
-                                </td>
-                                <td rowSpan={4} className="p-3 font-black text-2xl bg-blue-50 text-blue-900">
-                                  {currentSubjectReport.finalGrade ?? 0}
-                                  <span className="text-[10px] text-blue-600 block font-bold">Niveau IB (1-7/8)</span>
-                                </td>
-                              </>
-                            )}
+                  {isArabicSubject ? (
+                    <div
+                      dir="rtl"
+                      className="border-2 border-[#0b2a4a] rounded-2xl overflow-hidden bg-white shadow-xs"
+                    >
+                      <div className="bg-[#0b2a4a] text-white px-4 py-2.5 flex items-center justify-between text-sm font-extrabold">
+                        <span>اكتساب اللغة (اللغة العربية)</span>
+                        <span className="text-xs font-bold">
+                          الأستاذ : {currentSubjectReport.teacherName || '________________'}
+                        </span>
+                      </div>
+                      <table className="w-full text-xs border-collapse" dir="rtl">
+                        <thead>
+                          <tr className="bg-[#cce2fb] text-[#0b2a4a] font-extrabold text-center border-b border-[#0b2a4a]">
+                            <th className="p-2.5 border-l border-[#0b2a4a] w-14">المعيار</th>
+                            <th className="p-2.5 border-l border-[#0b2a4a]">
+                              معايير التقييم
+                              <span className="block font-bold">— الأهداف المحددة لـ IB</span>
+                            </th>
+                            <th className="p-2.5 border-l border-[#0b2a4a] w-28">
+                              الفصل الدراسي الأول
+                              <span className="block">/ 8</span>
+                            </th>
+                            <th className="p-2.5 border-l border-[#0b2a4a] w-28">
+                              الفصل الدراسي الثاني
+                              <span className="block">/ 8</span>
+                            </th>
+                            <th className="p-2.5 border-l border-[#0b2a4a] w-28">
+                              المستوى النهائي
+                              <span className="block">/ 8</span>
+                            </th>
+                            <th className="p-2.5 border-l border-[#0b2a4a] w-24">
+                              حدّ الإسناد
+                              <span className="block">/ 32</span>
+                            </th>
+                            <th className="p-2.5 w-24">
+                              الدرجة النهائية
+                              <span className="block">/ 8</span>
+                            </th>
                           </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+                        </thead>
+                        <tbody>
+                          {(['A', 'B', 'C', 'D'] as const).map((critLetter, idx) => {
+                            const critData = currentSubjectReport.criteria[critLetter];
+                            const arabicCritName =
+                              SUBJECT_CRITERIA_NAMES['Acquisition de langue (اللغة العربية)']?.[critLetter] ||
+                              critData.name;
+                            return (
+                              <tr key={critLetter} className="border-b border-[#0b2a4a] text-[#0b2a4a] text-center">
+                                <td className="p-2.5 border-l border-[#0b2a4a] font-black text-base bg-[#cce2fb]">
+                                  {critLetter}
+                                </td>
+                                <td className="p-2.5 border-l border-[#0b2a4a] font-bold text-sm text-[#0b2a4a]">
+                                  {arabicCritName}
+                                </td>
+                                <td className="p-2 border-l border-[#0b2a4a]">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={8}
+                                    value={critData.t1 ?? ''}
+                                    onChange={e => handleUpdateCriteria(critLetter, 't1', e.target.value)}
+                                    placeholder="—"
+                                    className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="p-2 border-l border-[#0b2a4a]">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={8}
+                                    value={critData.t2 ?? ''}
+                                    onChange={e => handleUpdateCriteria(critLetter, 't2', e.target.value)}
+                                    placeholder="—"
+                                    className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </td>
+                                <td className="p-2 border-l border-[#0b2a4a]">
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    max={8}
+                                    value={critData.final ?? ''}
+                                    onChange={e => handleUpdateCriteria(critLetter, 'final', e.target.value)}
+                                    placeholder="—"
+                                    className="w-16 p-1 text-center font-bold text-xs border border-blue-400 bg-blue-50/40 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  />
+                                </td>
+                                {idx === 0 && (
+                                  <>
+                                    <td rowSpan={4} className="p-3 border-l border-[#0b2a4a] font-black text-xl bg-white text-[#0b2a4a]">
+                                      {currentSubjectReport.seuil32 ?? '—'}
+                                      <span className="text-[10px] text-slate-400 block font-normal">من 32</span>
+                                    </td>
+                                    <td rowSpan={4} className="p-3 font-black text-2xl bg-white text-[#0b2a4a]">
+                                      {currentSubjectReport.finalGrade ?? '—'}
+                                      <span className="text-[10px] text-blue-700 block font-bold">IB (1-7)</span>
+                                    </td>
+                                  </>
+                                )}
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <table className="w-full text-xs border-collapse border border-slate-300 rounded-xl overflow-hidden">
+                      <thead>
+                        <tr className="bg-slate-100 text-slate-800 font-bold text-center border-b border-slate-300">
+                          <th className="p-2.5 text-left border-r border-slate-300 w-12">
+                            {isEnglishSubject ? 'Crit.' : 'Critère'}
+                          </th>
+                          <th className="p-2.5 text-left border-r border-slate-300">
+                            {isEnglishSubject ? 'Assessment Criteria — IB Objectives' : 'Intitulé officiel'}
+                          </th>
+                          <th className="p-2.5 border-r border-slate-300 w-28">
+                            {isEnglishSubject ? 'Semester 1 (/8)' : 'Semestre 1 (/8)'}
+                          </th>
+                          <th className="p-2.5 border-r border-slate-300 w-28">
+                            {isEnglishSubject ? 'Semester 2 (/8)' : 'Semestre 2 (/8)'}
+                          </th>
+                          <th className="p-2.5 border-r border-slate-300 w-28">
+                            {isEnglishSubject ? 'Final Level (/8)' : 'Niveau Final (/8)'}
+                          </th>
+                          <th className="p-2.5 border-r border-slate-300 w-28 bg-blue-50/50">
+                            {isEnglishSubject ? 'Boundary (/32)' : 'Seuil (/32)'}
+                          </th>
+                          <th className="p-2.5 w-24 bg-blue-100 text-blue-900">
+                            {isEnglishSubject ? 'Final Grade (/8)' : 'Note Finale (/8)'}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(['A', 'B', 'C', 'D'] as const).map((critLetter, idx) => {
+                          const critData = currentSubjectReport.criteria[critLetter];
+                          const displayCritName = isEnglishSubject
+                            ? SUBJECT_CRITERIA_NAMES['Acquisition de langues (Anglais)']?.[critLetter] || critData.name
+                            : critData.name;
+                          return (
+                            <tr key={critLetter} className="border-b border-slate-200 text-slate-800 text-center">
+                              <td className="p-2 border-r border-slate-300 font-bold bg-slate-50">{critLetter}</td>
+                              <td className="p-2 border-r border-slate-300 text-left font-medium text-slate-900">
+                                {displayCritName}
+                              </td>
+                              <td className="p-2 border-r border-slate-300">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={8}
+                                  value={critData.t1 ?? ''}
+                                  onChange={e => handleUpdateCriteria(critLetter, 't1', e.target.value)}
+                                  placeholder="—"
+                                  className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                              </td>
+                              <td className="p-2 border-r border-slate-300">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={8}
+                                  value={critData.t2 ?? ''}
+                                  onChange={e => handleUpdateCriteria(critLetter, 't2', e.target.value)}
+                                  placeholder="—"
+                                  className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                              </td>
+                              <td className="p-2 border-r border-slate-300">
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={8}
+                                  value={critData.final ?? ''}
+                                  onChange={e => handleUpdateCriteria(critLetter, 'final', e.target.value)}
+                                  placeholder="—"
+                                  className="w-16 p-1 text-center font-bold text-xs border border-blue-400 bg-blue-50/40 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                />
+                              </td>
+                              {idx === 0 && (
+                                <>
+                                  <td rowSpan={4} className="p-3 border-r border-slate-300 font-black text-xl bg-slate-50 text-slate-800">
+                                    {currentSubjectReport.seuil32 ?? 0}
+                                    <span className="text-[10px] text-slate-400 block font-normal">
+                                      {isEnglishSubject ? 'out of 32' : 'sur 32'}
+                                    </span>
+                                  </td>
+                                  <td rowSpan={4} className="p-3 font-black text-2xl bg-blue-50 text-blue-900">
+                                    {currentSubjectReport.finalGrade ?? 0}
+                                    <span className="text-[10px] text-blue-600 block font-bold">
+                                      {isEnglishSubject ? 'IB Level (1-7)' : 'Niveau IB (1-7/8)'}
+                                    </span>
+                                  </td>
+                                </>
+                              )}
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  )}
                 </div>
               </div>
 
@@ -1027,10 +1165,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                   <div>
                     <h3 className="font-extrabold text-sm text-slate-800 flex items-center gap-2">
                       <FileCheck size={18} className="text-indigo-600" />
-                      Observations Pédagogiques de l'Enseignant ({selectedSubject})
+                      {isArabicSubject
+                        ? 'الملاحظات التربوية — Observations (Arabe)'
+                        : isEnglishSubject
+                        ? 'Pedagogical Observations (English)'
+                        : `Observations Pédagogiques de l'Enseignant (${selectedSubject})`}
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Synthèse générée par l'IA à partir des deux tableaux ci-dessus (Compétences ATL + Notes par Critère IB &amp; Note Finale).
+                      {isArabicSubject
+                        ? "Commentaire généré automatiquement en arabe par l'IA à partir des deux tableaux ci-dessus (ATL + Critères IB)."
+                        : isEnglishSubject
+                        ? "Commentaire généré automatiquement en anglais par l'IA à partir des deux tableaux ci-dessus (ATL + Critères IB)."
+                        : "Synthèse générée par l'IA à partir des deux tableaux ci-dessus (Compétences ATL + Notes par Critère IB & Note Finale)."}
                     </p>
                   </div>
 
@@ -1049,7 +1195,13 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       className="flex items-center gap-1.5 px-4 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-bold rounded-xl shadow-xs hover:from-violet-500 hover:to-indigo-500 transition disabled:opacity-60"
                     >
                       {isGeneratingAI ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
-                      {isGeneratingAI ? 'Génération en cours...' : 'Générer commentaire'}
+                      {isGeneratingAI
+                        ? 'Génération en cours...'
+                        : isArabicSubject
+                        ? 'Générer commentaire (العربية)'
+                        : isEnglishSubject
+                        ? 'Générer commentaire (English)'
+                        : 'Générer commentaire'}
                     </button>
                   </div>
                 </div>
@@ -1062,7 +1214,14 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                     </p>
                     <input
                       type="text"
-                      placeholder="Ex: Encourager davantage l'expression orale, féliciter pour la rigueur des devoirs..."
+                      placeholder={
+                        isArabicSubject
+                          ? 'مثال: تشجيع مهارة التعبير الشفهي والكتابة الإبداعية...'
+                          : isEnglishSubject
+                          ? 'e.g. Encourage speaking fluency and praise consistent written work...'
+                          : "Ex: Encourager davantage l'expression orale, féliciter pour la rigueur des devoirs..."
+                      }
+                      dir={isArabicSubject ? 'rtl' : 'ltr'}
                       value={customAIGuidance}
                       onChange={e => setCustomAIGuidance(e.target.value)}
                       className="w-full text-xs p-2 border border-violet-300 rounded-lg outline-none bg-white"
@@ -1072,10 +1231,19 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
 
                 <textarea
                   rows={5}
+                  dir={isArabicSubject ? 'rtl' : 'ltr'}
                   value={currentSubjectReport.observations}
                   onChange={e => handleUpdateObservation(e.target.value)}
-                  placeholder={`Rédigez ici votre observation pédagogique pour ${currentStudent.name} en ${selectedSubject}...`}
-                  className="w-full p-3.5 text-xs sm:text-sm border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed font-sans"
+                  placeholder={
+                    isArabicSubject
+                      ? `اكتب الملاحظات التربوية باللغة العربية للتلميذ ${currentStudent.name} أو اضغط على زر التوليد التلقائي...`
+                      : isEnglishSubject
+                      ? `Write pedagogical observations in English for ${currentStudent.name} or click Generate comment...`
+                      : `Rédigez ici votre observation pédagogique pour ${currentStudent.name} en ${selectedSubject}...`
+                  }
+                  className={`w-full p-3.5 text-xs sm:text-sm border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 leading-relaxed font-sans ${
+                    isArabicSubject ? 'text-right' : 'text-left'
+                  }`}
                 />
               </div>
 

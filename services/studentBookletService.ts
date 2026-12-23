@@ -765,18 +765,30 @@ export async function generateBookletObservationWithAI(params: {
     customGuidance,
   } = params;
 
-  const isArabic = subject.includes('العربية') || subject.includes('Arabe');
-  const isEnglish = subject.includes('Anglais') || subject.includes('English');
+  const subjectLower = (subject || '').toLowerCase();
+  const isArabic =
+    subjectLower.includes('عربي') ||
+    subjectLower.includes('arabe') ||
+    subjectLower.includes('arabic');
+  const isEnglish =
+    !isArabic && (subjectLower.includes('anglais') || subjectLower.includes('english'));
 
-  const defaultCritMeta = SUBJECT_CRITERIA_NAMES[subject] || {
-    A: 'Critère A',
-    B: 'Critère B',
-    C: 'Critère C',
-    D: 'Critère D',
+  const defaultCritMeta = SUBJECT_CRITERIA_NAMES[subject] || (
+    isArabic
+      ? { A: 'الاستماع', B: 'القراءة', C: 'التحدث', D: 'الكتابة' }
+      : isEnglish
+      ? { A: 'Listening', B: 'Reading', C: 'Speaking', D: 'Writing' }
+      : { A: 'Critère A', B: 'Critère B', C: 'Critère C', D: 'Critère D' }
+  );
+
+  const formatScore = (val?: number | null) => {
+    if (typeof val === 'number' && !isNaN(val)) return `${val}/8`;
+    if (isArabic) return 'غير مُقيَّم';
+    if (isEnglish) return 'Not assessed';
+    return 'Non évalué';
   };
 
-  const formatScore = (val?: number | null) =>
-    typeof val === 'number' && !isNaN(val) ? `${val}/8` : 'Non évalué';
+  const isSem2Term = String(term || '').includes('2') || String(term || '').includes('3');
 
   const atlLabelFr: Record<string, string> = {
     E: 'E (Excellent)',
@@ -791,10 +803,10 @@ export async function generateBookletObservationWithAI(params: {
     I: 'I (Below expectations / Insufficient)',
   };
   const atlLabelAr: Record<string, string> = {
-    E: 'ممتاز (E)',
-    A: 'مكتسب (A)',
-    PA: 'مكتسب جزئياً (PA)',
-    I: 'غير كافٍ (I)',
+    E: 'ممتاز',
+    A: 'مكتسب',
+    PA: 'مكتسب جزئياً',
+    I: 'غير كافٍ',
   };
 
   const scoreA = criteriaDetails?.A?.final ?? criteriaScores.A ?? null;
@@ -802,10 +814,10 @@ export async function generateBookletObservationWithAI(params: {
   const scoreC = criteriaDetails?.C?.final ?? criteriaScores.C ?? null;
   const scoreD = criteriaDetails?.D?.final ?? criteriaScores.D ?? null;
 
-  const nameA = criteriaDetails?.A?.name || defaultCritMeta.A;
-  const nameB = criteriaDetails?.B?.name || defaultCritMeta.B;
-  const nameC = criteriaDetails?.C?.name || defaultCritMeta.C;
-  const nameD = criteriaDetails?.D?.name || defaultCritMeta.D;
+  const nameA = isArabic ? defaultCritMeta.A : isEnglish ? defaultCritMeta.A : (criteriaDetails?.A?.name || defaultCritMeta.A);
+  const nameB = isArabic ? defaultCritMeta.B : isEnglish ? defaultCritMeta.B : (criteriaDetails?.B?.name || defaultCritMeta.B);
+  const nameC = isArabic ? defaultCritMeta.C : isEnglish ? defaultCritMeta.C : (criteriaDetails?.C?.name || defaultCritMeta.C);
+  const nameD = isArabic ? defaultCritMeta.D : isEnglish ? defaultCritMeta.D : (criteriaDetails?.D?.name || defaultCritMeta.D);
 
   const computedSeuil =
     typeof seuil32 === 'number'
@@ -822,53 +834,57 @@ export async function generateBookletObservationWithAI(params: {
   let systemInstruction = '';
 
   if (isArabic) {
-    systemInstruction = `أنت أستاذ خبير في برنامج السنوات المتوسطة (MYP) للبكالوريا الدولية (IB).
-اكتب ملاحظة تقييمية وتربوية رسمية وشخصية لدفتر الدرجات المدرسي (Livret Scolaire PEI) للتلميذ ${studentName} بالاعتماد الحصري والدقيق على نتائج الجدولين المرفقين:
-1) جدول مهارات أساليب التعلم (ATL): التواصل، التعاون، الإدارة الذاتية، البحث، التفكير.
-2) جدول درجات المعايير الأربعة للمادة (A، B، C، D من 8) والمجموع من 32 والدرجة النهائية.
-الشروط الإلزامية:
-- الكتابة باللغة العربية الفصحى الرسمية والأنيقة (4 إلى 6 جمل مترابطة في فقرة واحدة، حوالي 65 إلى 90 كلمة).
-- ربط التعليق بصدق وبدقة بالدرجات الفعلية في الجدولين (إبراز المهارات والمعايير القوية وتوجيه نصيحة بناءة للمعايير أو مهارات ATL الأقل مستوى إن وُجدت).
-- عدم سرد الأرقام بشكل جاف أو آلي، بل صياغتها في تقييم نوعي تربوي راقٍ ومشجع.
-- عدم استخدام النقاط أو الرموز أو النجوم (لا markdown).`;
+    const arTerm = isSem2Term ? 'الفصل الدراسي الثاني' : 'الفصل الدراسي الأول';
+    systemInstruction = `أنت أستاذ خبير في برنامج السنوات المتوسطة للبكالوريا الدولية لتدريس اللغة العربية.
+اكتب ملاحظة تقييمية وتربوية رسمية وشخصية للدفتر المدرسي للتلميذ ${studentName} بالاعتماد الحصري والدقيق على نتائج الجدولين المرفقين:
+1) جدول مهارات أساليب التعلم: التواصل، التعاون، الإدارة الذاتية، البحث، التفكير.
+2) جدول درجات معايير التقييم الأربعة للغة العربية (الاستماع، القراءة، التحدث، الكتابة من 8) وحدّ الإسناد من 32 والدرجة النهائية.
+الشروط الإلزامية الصارمة:
+- الكتابة بالكامل باللغة العربية الفصحى الرسمية والأنيقة فقط. يُمنع منعاً باتاً إدراج أي كلمة فرنسية أو إنجليزية أو رموز لاتينية في النص النهائي.
+- صياغة فقرة واحدة مترابطة من 4 إلى 6 جمل (حوالي 65 إلى 95 كلمة).
+- ربط التعليق بدقة وصدق بالدرجات الفعلية في الجدولين: إبراز نقاط القوة في المعايير ومهارات أساليب التعلم، وتقديم توجيه تربوي بنّاء ومشجع لأي معيار أو مهارة تحتاج إلى تطوير.
+- عدم سرد الأرقام بشكل جاف أو آلي، بل تحويلها إلى تقييم تربوي نوعي راقٍ.
+- نص عادي فقط دون نقاط أو نجوم أو علامات تنسيق.`;
 
     prompt = `التلميذ: ${studentName}
 الصف: ${grade}
-المادة: ${subject}
-الفصل: ${term || 'Semestre 1'}
-الأستاذ: ${teacherName || ''}
+المادة: اكتساب اللغة (اللغة العربية)
+الفصل الدراسي: ${arTerm}
+الأستاذ: ${teacherName || 'غير محدد'}
 
-الجدول 1 — مهارات أساليب التعلم (ATL):
-- التواصل (Communication): ${atlLabelAr[atlRatings?.communication || 'A'] || 'مكتسب (A)'}
-- التعاون (Collaboration): ${atlLabelAr[atlRatings?.collaboration || 'A'] || 'مكتسب (A)'}
-- الإدارة الذاتية (Autogestion): ${atlLabelAr[atlRatings?.autogestion || 'A'] || 'مكتسب (A)'}
-- البحث (Recherche): ${atlLabelAr[atlRatings?.recherche || 'A'] || 'مكتسب (A)'}
-- التفكير (Réflexion): ${atlLabelAr[atlRatings?.reflexion || 'A'] || 'مكتسب (A)'}
+الجدول الأول — مهارات أساليب التعلم:
+- التواصل: ${atlLabelAr[atlRatings?.communication || 'A'] || 'مكتسب'}
+- التعاون: ${atlLabelAr[atlRatings?.collaboration || 'A'] || 'مكتسب'}
+- الإدارة الذاتية: ${atlLabelAr[atlRatings?.autogestion || 'A'] || 'مكتسب'}
+- البحث: ${atlLabelAr[atlRatings?.recherche || 'A'] || 'مكتسب'}
+- التفكير: ${atlLabelAr[atlRatings?.reflexion || 'A'] || 'مكتسب'}
 
-الجدول 2 — درجات المعايير IB والدرجة النهائية:
-- المعيار A (${nameA}): ${formatScore(scoreA)}
-- المعيار B (${nameB}): ${formatScore(scoreB)}
-- المعيار C (${nameC}): ${formatScore(scoreC)}
-- المعيار D (${nameD}): ${formatScore(scoreD)}
-- المجموع (Seuil /32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'غير محدد'}
-- الدرجة النهائية IB: ${computedFinal ? `${computedFinal}/7` : 'غير محددة'}
-${customGuidance ? `\nتوجيه إضافي من الأستاذ: ${customGuidance}` : ''}`;
+الجدول الثاني — درجات معايير التقييم والدرجة النهائية:
+- معيار الاستماع: ${formatScore(scoreA)}
+- معيار القراءة: ${formatScore(scoreB)}
+- معيار التحدث: ${formatScore(scoreC)}
+- معيار الكتابة: ${formatScore(scoreD)}
+- حدّ الإسناد (من 32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'غير محدد'}
+- الدرجة النهائية: ${computedFinal ? `${computedFinal}/7` : 'غير محددة'}
+${customGuidance ? `\nتوجيه إضافي من الأستاذ (يُصاغ باللغة العربية الفصحى): ${customGuidance}` : ''}`;
   } else if (isEnglish) {
-    systemInstruction = `You are an expert International Baccalaureate (IB) Middle Years Programme (MYP) educator.
+    const enTerm = isSem2Term ? 'Semester 2' : 'Semester 1';
+    systemInstruction = `You are an expert International Baccalaureate (IB) Middle Years Programme (MYP) English Language Acquisition educator.
 Write a formal, personalized, accurate narrative observation for the official IB MYP Student Report Card for ${studentName}, grounded strictly in the student's actual performance across BOTH tables provided:
 1) Table 1 — Approaches to Learning (ATL) Skills (Communication, Collaboration, Self-management, Research, Thinking).
-2) Table 2 — IB Subject Criteria (A, B, C, D out of 8), Total Boundary (/32), and Final IB Grade.
-MANDATORY RULES:
-- Write 100% in polished, professional English (one fluent paragraph of 4 to 6 sentences, approx. 65 to 95 words).
-- Reflect the exact levels shown in both tables honestly and constructively: celebrate high-scoring criteria and strong ATL skills (E/A), and give clear, encouraging guidance for any lower criteria scores or developing ATL areas (PA/I).
-- Do not list raw numbers mechanically; translate both tables into cohesive, authentic educational commentary.
+2) Table 2 — IB Language Acquisition Criteria (A: Listening, B: Reading, C: Speaking, D: Writing out of 8), Grade Boundary (/32), and Final IB Grade.
+STRICT MANDATORY RULES:
+- Write 100% in polished, formal English ONLY. NEVER include any French or Arabic words anywhere in the response.
+- Write one cohesive paragraph of 4 to 6 sentences (approx. 65 to 95 words).
+- Reflect the exact levels shown in both tables honestly and constructively: highlight strengths across high-scoring criteria and solid ATL skills (E/A), and provide clear, encouraging guidance for any lower criteria scores or developing ATL areas (PA/I).
+- Do not list raw numbers mechanically; translate both tables into authentic, natural educational commentary.
 - Plain prose only: no bullet points, no markdown asterisks, no quotation marks.`;
 
     prompt = `Student: ${studentName}
 Class: ${grade}
-Subject: ${subject}
-Term: ${term || 'Semestre 1'}
-Teacher: ${teacherName || ''}
+Subject: Language Acquisition (English)
+Term: ${enTerm}
+Teacher: ${teacherName || 'Not specified'}
 
 Table 1 — Approaches to Learning (ATL) Skills:
 - Communication: ${atlLabelEn[atlRatings?.communication || 'A'] || 'A (Acquired)'}
@@ -882,9 +898,9 @@ Table 2 — IB Criteria Scores & Final Grade:
 - Criterion B (${nameB}): ${formatScore(scoreB)}
 - Criterion C (${nameC}): ${formatScore(scoreC)}
 - Criterion D (${nameD}): ${formatScore(scoreD)}
-- Total Boundary (/32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'Not yet graded'}
-- Final IB Grade: ${computedFinal ? `${computedFinal}/7` : 'Not yet graded'}
-${customGuidance ? `\nAdditional teacher guidance: ${customGuidance}` : ''}`;
+- Grade Boundary (/32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'Not assessed'}
+- Final IB Grade: ${computedFinal ? `${computedFinal}/7` : 'Not assessed'}
+${customGuidance ? `\nAdditional teacher guidance (express in natural English): ${customGuidance}` : ''}`;
   } else {
     systemInstruction = `Tu es un enseignant expert du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International (IB).
 Rédige une observation pédagogique officielle, personnalisée, constructive et rigoureuse pour le livret scolaire de ${studentName} en "${subject}", en t'appuyant EXCLUSIVEMENT et FIDÈLEMENT sur les résultats des DEUX tableaux fournis :
