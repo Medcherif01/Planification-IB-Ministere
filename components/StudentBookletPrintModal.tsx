@@ -26,22 +26,22 @@ export const COVER_PAGE_LOGOS = [
   {
     id: '1BcW3-fRmzOspo88-1EuuX103vN60Yw30',
     alt: 'Logo officiel 1',
-    url: 'https://lh3.googleusercontent.com/d/1BcW3-fRmzOspo88-1EuuX103vN60Yw30=w800',
-    fallbackUrl: 'https://drive.google.com/thumbnail?id=1BcW3-fRmzOspo88-1EuuX103vN60Yw30&sz=w1000',
+    url: 'https://lh3.googleusercontent.com/d/1BcW3-fRmzOspo88-1EuuX103vN60Yw30=w1600',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1BcW3-fRmzOspo88-1EuuX103vN60Yw30&sz=w1600',
     proxyUrl: '/api/image-proxy?id=1BcW3-fRmzOspo88-1EuuX103vN60Yw30',
   },
   {
     id: '1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m',
     alt: 'Logo officiel 2',
-    url: 'https://lh3.googleusercontent.com/d/1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m=w800',
-    fallbackUrl: 'https://drive.google.com/thumbnail?id=1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m&sz=w1000',
+    url: 'https://lh3.googleusercontent.com/d/1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m=w1600',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m&sz=w1600',
     proxyUrl: '/api/image-proxy?id=1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m',
   },
   {
     id: '1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P',
     alt: 'Logo officiel 3',
-    url: 'https://lh3.googleusercontent.com/d/1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P=w800',
-    fallbackUrl: 'https://drive.google.com/thumbnail?id=1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P&sz=w1000',
+    url: 'https://lh3.googleusercontent.com/d/1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P=w1600',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P&sz=w1600',
     proxyUrl: '/api/image-proxy?id=1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P',
   },
 ] as const;
@@ -387,8 +387,8 @@ const BOOKLET_PRINT_STYLES = `
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 5mm;
-    padding: 3.5mm 7mm;
+    gap: 3mm;
+    padding: 4mm 4mm;
     background: #ffffff !important;
     border-bottom: 1pt solid #5b84b1;
     flex-shrink: 0;
@@ -396,25 +396,26 @@ const BOOKLET_PRINT_STYLES = `
 
   .bk-logo-slot {
     flex: 1;
-    height: 22mm;
+    height: 38mm;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 0.5mm 2mm;
+    padding: 0.5mm 1mm;
   }
 
   .bk-logo-slot img {
-    max-height: 21mm;
+    max-height: 37mm;
     max-width: 100%;
     width: auto;
     height: auto;
     object-fit: contain;
     display: block;
+    image-rendering: -webkit-optimize-contrast;
   }
 
   .bk-logo-sep {
     width: 1px;
-    height: 14mm;
+    height: 26mm;
     background: #d0dfee;
     flex-shrink: 0;
   }
@@ -423,7 +424,7 @@ const BOOKLET_PRINT_STYLES = `
   .bk-cover-header-band {
     background: #b5c9e2 !important;
     border-bottom: 1pt solid #5b84b1;
-    padding: 6.5mm 7mm 4mm 7mm;
+    padding: 5.5mm 7mm 3.5mm 7mm;
     text-align: center;
     display: flex;
     flex-direction: column;
@@ -1677,10 +1678,6 @@ export function generateBookletPrintHtml(
                             <span class="bk-school-item-label">Site web : </span>
                             <span class="bk-school-item-val">${escapeHtml(booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website)}</span>
                           </div>
-                          <div class="bk-school-item">
-                            <span class="bk-school-item-label">Nom de l'enseignant(e) titulaire : </span>
-                            <span class="bk-dotted-fill"></span>
-                          </div>
                         </div>
                       </div>
                     </div>
@@ -2302,10 +2299,6 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                           <span className="bk-school-item-val">
                             {booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website}
                           </span>
-                        </div>
-                        <div className="bk-school-item">
-                          <span className="bk-school-item-label">Nom de l'enseignant(e) titulaire : </span>
-                          <span className="bk-dotted-fill" />
                         </div>
                       </div>
                     </div>
