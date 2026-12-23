@@ -1,16 +1,16 @@
-import React, { useRef, useState, useEffect } from 'react';
-import { StudentBooklet } from '../types';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
+import { StudentBooklet, StudentSubjectReport } from '../types';
 import {
   BOOKLET_SUBJECTS,
   IB_GRADE_DESCRIPTORS,
   ATL_DESCRIPTORS,
   DEFAULT_SCHOOL_INFO,
-  getGlobalSchoolLogo,
-  getGlobalIbLogo,
+  CURRENT_BOOKLET_SCHOOL_YEAR,
+  SUBJECT_CRITERIA_NAMES,
+  calculateIBFinalGrade,
 } from '../services/studentBookletService';
-import { LOGO_ALKAWTAR_BASE64 } from '../services/logoBase64';
 import { convertGoogleDriveUrl } from '../services/studentRosterService';
-import { X, Printer, Download, Eye, Award, ChevronLeft, ChevronRight, CheckCircle2, Layers } from 'lucide-react';
+import { X, Printer, Download, Award, ChevronLeft, ChevronRight, Layers } from 'lucide-react';
 
 interface StudentBookletPrintModalProps {
   isOpen: boolean;
@@ -18,6 +18,56 @@ interface StudentBookletPrintModalProps {
   booklets: StudentBooklet[]; // Un ou plusieurs livrets (si impression groupée)
   initialIndex?: number;
 }
+
+/**
+ * Trois logos officiels affichés côte à côte sur la page de garde du livret scolaire
+ */
+export const COVER_PAGE_LOGOS = [
+  {
+    id: '1BcW3-fRmzOspo88-1EuuX103vN60Yw30',
+    alt: 'Logo officiel 1',
+    url: 'https://lh3.googleusercontent.com/d/1BcW3-fRmzOspo88-1EuuX103vN60Yw30=w800',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1BcW3-fRmzOspo88-1EuuX103vN60Yw30&sz=w1000',
+    proxyUrl: '/api/image-proxy?id=1BcW3-fRmzOspo88-1EuuX103vN60Yw30',
+  },
+  {
+    id: '1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m',
+    alt: 'Logo officiel 2',
+    url: 'https://lh3.googleusercontent.com/d/1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m=w800',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m&sz=w1000',
+    proxyUrl: '/api/image-proxy?id=1bnCh_620Px2TPZ_l0wR3ke_ZOczucV2m',
+  },
+  {
+    id: '1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P',
+    alt: 'Logo officiel 3',
+    url: 'https://lh3.googleusercontent.com/d/1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P=w800',
+    fallbackUrl: 'https://drive.google.com/thumbnail?id=1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P&sz=w1000',
+    proxyUrl: '/api/image-proxy?id=1zm_-b66Pd2h-m5H4rA5hVIYEenDbfs2P',
+  },
+] as const;
+
+const ORDERED_SUBJECT_ENTRIES: { name: string; isRtl?: boolean }[] = [
+  { name: 'Langue et littérature (Français)' },
+  { name: 'Acquisition de langue (اللغة العربية)', isRtl: true },
+  { name: 'Acquisition de langues (Anglais)' },
+  { name: 'Individus et sociétés' },
+  { name: 'Sciences' },
+  { name: 'Mathématiques' },
+  { name: 'Art visuel' },
+  { name: 'Éducation physique et sportive' },
+  { name: 'Design' },
+];
+
+type BookletPagePlan =
+  | { kind: 'cover' }
+  | { kind: 'descriptors'; pageNumber: number }
+  | {
+      kind: 'atl_and_subjects';
+      pageNumber: number;
+      includeAtlMatrix: boolean;
+      subjects: { name: string; isRtl?: boolean }[];
+    }
+  | { kind: 'summary_and_signatures'; pageNumber: number; includeSummary: boolean; includeSignatures: boolean };
 
 function escapeHtml(str: string | undefined | null): string {
   if (!str) return '';
@@ -29,473 +79,1624 @@ function escapeHtml(str: string | undefined | null): string {
     .replace(/'/g, '&#039;');
 }
 
+function normalizeDisplayTerm(term?: string): string {
+  if (!term || term === '1er trimestre') return 'Semestre 1';
+  if (term === '2e trimestre' || term === '3e trimestre') return 'Semestre 2';
+  return term;
+}
+
+function extractArabicLicenseDigits(licenseNumber?: string): string[] {
+  const digits = (licenseNumber || '٤٣٥١٤٤۰١۰٧')
+    .replace(/[\s()0-9a-zA-Z]/g, '')
+    .split('')
+    .filter(Boolean)
+    .slice(0, 10);
+  return digits.length > 0 ? digits : ['٤', '٣', '٥', '١', '٤', '٤', '۰', '١', '۰', '٧'];
+}
+
+interface ResolvedSubjectMetrics {
+  teacher: string;
+  cA: { name: string; t1: number | string; t2: number | string; final: number | string };
+  cB: { name: string; t1: number | string; t2: number | string; final: number | string };
+  cC: { name: string; t1: number | string; t2: number | string; final: number | string };
+  cD: { name: string; t1: number | string; t2: number | string; final: number | string };
+  seuil: number | string;
+  noteFinale: number | string;
+  hasScores: boolean;
+  observations: string;
+}
+
+function resolveSubjectMetrics(subjectName: string, report?: StudentSubjectReport): ResolvedSubjectMetrics {
+  const defaultCriteria = SUBJECT_CRITERIA_NAMES[subjectName] || {
+    A: 'Analyse',
+    B: 'Organisation',
+    C: 'Production',
+    D: 'Utilisation de la langue',
+  };
+  const criteria = report?.criteria;
+
+  const mapCrit = (key: 'A' | 'B' | 'C' | 'D') => {
+    const raw = criteria?.[key];
+    const finalVal = raw?.final ?? raw?.t1 ?? null;
+    const t1Val = raw?.t1 ?? finalVal;
+    const t2Val = raw?.t2 ?? null;
+    return {
+      name: raw?.name || defaultCriteria[key],
+      t1: t1Val !== null && t1Val !== undefined ? t1Val : '—',
+      t2: t2Val !== null && t2Val !== undefined ? t2Val : '—',
+      final: finalVal !== null && finalVal !== undefined ? finalVal : '—',
+      numericFinal: typeof finalVal === 'number' ? finalVal : null,
+    };
+  };
+
+  const cA = mapCrit('A');
+  const cB = mapCrit('B');
+  const cC = mapCrit('C');
+  const cD = mapCrit('D');
+
+  const numericSum =
+    (cA.numericFinal ?? 0) +
+    (cB.numericFinal ?? 0) +
+    (cC.numericFinal ?? 0) +
+    (cD.numericFinal ?? 0);
+
+  const hasAnyNumeric =
+    cA.numericFinal !== null ||
+    cB.numericFinal !== null ||
+    cC.numericFinal !== null ||
+    cD.numericFinal !== null;
+
+  const seuilNum =
+    typeof report?.seuil32 === 'number' && report.seuil32 > 0
+      ? report.seuil32
+      : hasAnyNumeric && numericSum > 0
+      ? numericSum
+      : null;
+
+  const finalGradeNum =
+    typeof report?.finalGrade === 'number' && report.finalGrade > 0
+      ? report.finalGrade
+      : seuilNum !== null
+      ? calculateIBFinalGrade(seuilNum)
+      : null;
+
+  return {
+    teacher: (report?.teacherName || '').trim(),
+    cA: { name: cA.name, t1: cA.t1, t2: cA.t2, final: cA.final },
+    cB: { name: cB.name, t1: cB.t1, t2: cB.t2, final: cB.final },
+    cC: { name: cC.name, t1: cC.t1, t2: cC.t2, final: cC.final },
+    cD: { name: cD.name, t1: cD.t1, t2: cD.t2, final: cD.final },
+    seuil: seuilNum !== null ? seuilNum : '—',
+    noteFinale: finalGradeNum !== null ? finalGradeNum : '—',
+    hasScores: seuilNum !== null && finalGradeNum !== null,
+    observations: (report?.observations || '').trim(),
+  };
+}
+
+/**
+ * Estime de façon prudente la hauteur (en mm) d'un bloc matière
+ * pour garantir qu'aucun tableau ni commentaire n'est jamais coupé entre deux pages.
+ */
+function estimateTextHeightMm(text: string, charsPerLine: number, lineHeightMm: number, minHeightMm: number): number {
+  const clean = (text || '').trim();
+  if (!clean) return minHeightMm;
+  const paragraphs = clean.split(/\r?\n/);
+  let totalLines = 0;
+  for (const para of paragraphs) {
+    const trimmed = para.trim();
+    if (!trimmed) {
+      totalLines += 0.7;
+    } else {
+      totalLines += Math.max(1, Math.ceil(trimmed.length / charsPerLine));
+    }
+  }
+  return Math.max(minHeightMm, Math.ceil(totalLines * lineHeightMm) + 2);
+}
+
+function estimateSubjectBlockHeightMm(report?: StudentSubjectReport, isRtl = false): number {
+  const headerAndTableMm = 56; // Bandeau matière + en-tête 2 lignes + 4 critères
+  const obsHeaderAndPaddingMm = 13;
+  const obsBodyMm = estimateTextHeightMm(
+    report?.observations || '',
+    isRtl ? 74 : 90,
+    4.1,
+    18
+  );
+  return headerAndTableMm + obsHeaderAndPaddingMm + obsBodyMm;
+}
+
+/**
+ * Construit le plan de pagination dynamique du livret (A4, marges strictes 10mm = 1cm).
+ * Zone imprimable : 190mm × 277mm → hauteur utile intérieure (hors en-tête/pied) : 238mm.
+ * Garde le format classique 8 pages quand les commentaires sont standards,
+ * et répartit automatiquement sur une page dédiée si un commentaire est très long
+ * pour éviter toute coupure de tableau ou d'observation sur deux pages.
+ */
+export function buildBookletPages(booklet: StudentBooklet): BookletPagePlan[] {
+  const MAX_CONTENT_MM = 238;
+  const BLOCK_GAP_MM = 6;
+  const ATL_MATRIX_MM = 84;
+
+  const pages: BookletPagePlan[] = [
+    { kind: 'cover' },
+    { kind: 'descriptors', pageNumber: 1 },
+  ];
+
+  let nextPageNum = 2;
+
+  // Page 3 : Matrice ATL + Matière 1 (Français) si les deux tiennent sans risque de débordement
+  const firstSubject = ORDERED_SUBJECT_ENTRIES[0];
+  const firstSubHeight = estimateSubjectBlockHeightMm(booklet.subjects?.[firstSubject.name], firstSubject.isRtl);
+
+  let startIdx = 0;
+  if (ATL_MATRIX_MM + BLOCK_GAP_MM + firstSubHeight <= MAX_CONTENT_MM) {
+    pages.push({
+      kind: 'atl_and_subjects',
+      pageNumber: nextPageNum++,
+      includeAtlMatrix: true,
+      subjects: [firstSubject],
+    });
+    startIdx = 1;
+  } else {
+    pages.push({
+      kind: 'atl_and_subjects',
+      pageNumber: nextPageNum++,
+      includeAtlMatrix: true,
+      subjects: [],
+    });
+    startIdx = 0;
+  }
+
+  // Pages suivantes : regrouper par paires de 2 matières quand la hauteur totale reste <= MAX_CONTENT_MM
+  let i = startIdx;
+  while (i < ORDERED_SUBJECT_ENTRIES.length) {
+    const subA = ORDERED_SUBJECT_ENTRIES[i];
+    const hA = estimateSubjectBlockHeightMm(booklet.subjects?.[subA.name], subA.isRtl);
+
+    if (i + 1 < ORDERED_SUBJECT_ENTRIES.length) {
+      const subB = ORDERED_SUBJECT_ENTRIES[i + 1];
+      const hB = estimateSubjectBlockHeightMm(booklet.subjects?.[subB.name], subB.isRtl);
+      if (hA + BLOCK_GAP_MM + hB <= MAX_CONTENT_MM) {
+        pages.push({
+          kind: 'atl_and_subjects',
+          pageNumber: nextPageNum++,
+          includeAtlMatrix: false,
+          subjects: [subA, subB],
+        });
+        i += 2;
+        continue;
+      }
+    }
+
+    pages.push({
+      kind: 'atl_and_subjects',
+      pageNumber: nextPageNum++,
+      includeAtlMatrix: false,
+      subjects: [subA],
+    });
+    i += 1;
+  }
+
+  // Dernière page : Synthèse des résultats + Signatures et commentaires
+  const dirH = estimateTextHeightMm(booklet.directorComment || '', 44, 4.3, 42);
+  const parH = estimateTextHeightMm(booklet.parentComment || '', 44, 4.3, 42);
+  const signaturesTotalMm = 44 + Math.max(dirH, parH);
+  const summaryTotalMm = 92;
+
+  if (summaryTotalMm + BLOCK_GAP_MM + signaturesTotalMm <= MAX_CONTENT_MM) {
+    pages.push({
+      kind: 'summary_and_signatures',
+      pageNumber: nextPageNum++,
+      includeSummary: true,
+      includeSignatures: true,
+    });
+  } else {
+    pages.push({
+      kind: 'summary_and_signatures',
+      pageNumber: nextPageNum++,
+      includeSummary: true,
+      includeSignatures: false,
+    });
+    pages.push({
+      kind: 'summary_and_signatures',
+      pageNumber: nextPageNum++,
+      includeSummary: false,
+      includeSignatures: true,
+    });
+  }
+
+  return pages;
+}
+
+/**
+ * Feuille de style unifiée (écran + impression A4 avec marges exactes de 1cm / 10mm de chaque côté)
+ */
+const BOOKLET_PRINT_STYLES = `
+  @import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  .bk-root, .bk-root * {
+    box-sizing: border-box;
+  }
+
+  .bk-root {
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: #0f172a;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    color-adjust: exact !important;
+  }
+
+  /* Feuille A4 sur écran : 210mm x 297mm avec marge visuelle exacte de 10mm (1cm) de chaque côté */
+  .bk-sheet {
+    background: #ffffff;
+    width: 210mm;
+    min-height: 297mm;
+    padding: 10mm;
+    margin: 0 auto 24px auto;
+    box-shadow: 0 12px 32px rgba(15, 23, 42, 0.32);
+    border-radius: 3px;
+    position: relative;
+    overflow-x: hidden;
+  }
+
+  .bk-sheet.bk-cover-sheet {
+    height: 297mm;
+    max-height: 297mm;
+    overflow: hidden;
+  }
+
+  /* Contenu utile strictement contenu dans 190mm x 275.5mm */
+  .bk-page-inner {
+    width: 100%;
+    max-width: 190mm;
+    min-height: 275.5mm;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+  }
+
+  .bk-cover-sheet .bk-page-inner {
+    height: 275.5mm;
+    max-height: 275.5mm;
+  }
+
+  /* ── PAGE DE GARDE PROFESSIONNELLE PLEINE PAGE ── */
+  .bk-cover-outer {
+    flex: 1;
+    height: 100%;
+    border: 1.6pt solid #0b2a4a;
+    padding: 3mm;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+  }
+
+  .bk-cover-inner {
+    flex: 1;
+    height: 100%;
+    border: 0.8pt solid #b8934a;
+    padding: 6.5mm 7.5mm 5.5mm 7.5mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    position: relative;
+    background: #ffffff;
+  }
+
+  /* Coins décoratifs discrets et institutionnels */
+  .bk-corner {
+    position: absolute;
+    width: 5.5mm;
+    height: 5.5mm;
+    pointer-events: none;
+  }
+  .bk-corner-tl { top: 2mm; left: 2mm; border-top: 1.6pt solid #0b2a4a; border-left: 1.6pt solid #0b2a4a; }
+  .bk-corner-tr { top: 2mm; right: 2mm; border-top: 1.6pt solid #0b2a4a; border-right: 1.6pt solid #0b2a4a; }
+  .bk-corner-bl { bottom: 2mm; left: 2mm; border-bottom: 1.6pt solid #0b2a4a; border-left: 1.6pt solid #0b2a4a; }
+  .bk-corner-br { bottom: 2mm; right: 2mm; border-bottom: 1.6pt solid #0b2a4a; border-right: 1.6pt solid #0b2a4a; }
+
+  /* Bandeau des 3 logos côte à côte */
+  .bk-cover-logos-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4mm;
+    padding: 1.5mm 2mm 4.5mm 2mm;
+    border-bottom: 1pt solid #d4e0ec;
+  }
+
+  .bk-logo-slot {
+    flex: 1;
+    height: 23mm;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1mm 2mm;
+  }
+
+  .bk-logo-slot img {
+    max-height: 22mm;
+    max-width: 100%;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    display: block;
+  }
+
+  .bk-logo-sep {
+    width: 1px;
+    height: 15mm;
+    background: #d4e0ec;
+    flex-shrink: 0;
+  }
+
+  .bk-cover-inst-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4mm;
+    padding-top: 3mm;
+  }
+
+  .bk-cover-inst-text {
+    display: flex;
+    flex-direction: column;
+    gap: 1mm;
+  }
+
+  .bk-cover-inst-name {
+    font-size: 10.5pt;
+    font-weight: 800;
+    color: #0b2a4a;
+    letter-spacing: 0.5px;
+    text-transform: uppercase;
+  }
+
+  .bk-cover-inst-sub {
+    font-size: 8pt;
+    font-weight: 600;
+    color: #475569;
+    letter-spacing: 0.4px;
+  }
+
+  .bk-license-box {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    flex-shrink: 0;
+  }
+
+  .bk-license-label {
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: #0b2a4a;
+    margin-bottom: 1mm;
+    line-height: 1.1;
+  }
+
+  .bk-license-grid {
+    display: flex;
+    border: 0.8pt solid #0b2a4a;
+    background: #f8fafc;
+  }
+
+  .bk-license-digit {
+    width: 4.8mm;
+    height: 5.2mm;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    font-size: 8.5pt;
+    font-weight: 700;
+    color: #0b2a4a;
+    border-right: 0.6pt solid #94b3ce;
+  }
+  .bk-license-digit:last-child {
+    border-right: none;
+  }
+
+  /* Bannière centrale titre */
+  .bk-cover-hero {
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    text-align: center;
+    padding: 7.5mm 8mm;
+    border-top: 2.2pt solid #b8934a;
+    border-bottom: 2.2pt solid #b8934a;
+    position: relative;
+  }
+
+  .bk-cover-kicker {
+    font-size: 7.8pt;
+    font-weight: 700;
+    letter-spacing: 1.6px;
+    text-transform: uppercase;
+    color: #e2c587;
+    margin-bottom: 2.5mm;
+  }
+
+  .bk-cover-title {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 27pt;
+    font-weight: 800;
+    letter-spacing: 1.4px;
+    color: #ffffff;
+    line-height: 1.12;
+    margin: 0;
+    text-transform: uppercase;
+  }
+
+  .bk-cover-gold-rule {
+    width: 42mm;
+    height: 1.2pt;
+    background: #b8934a;
+    margin: 3.5mm auto;
+  }
+
+  .bk-cover-grade-term {
+    font-size: 13pt;
+    font-weight: 700;
+    color: #f1f5f9;
+    letter-spacing: 0.8px;
+  }
+
+  .bk-cover-year {
+    font-size: 9.5pt;
+    font-weight: 500;
+    color: #cbd5e1;
+    margin-top: 1.5mm;
+    letter-spacing: 0.5px;
+  }
+
+  /* Cartes structurées Page de garde */
+  .bk-cover-card {
+    border: 0.9pt solid #0b2a4a;
+    background: #ffffff;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bk-cover-card-head {
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    padding: 2mm 4.5mm;
+    font-size: 8.5pt;
+    font-weight: 700;
+    letter-spacing: 1.1px;
+    text-transform: uppercase;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+
+  .bk-cover-card-head.bk-head-secondary {
+    background: #155387 !important;
+  }
+
+  .bk-student-body {
+    padding: 4.5mm 5mm;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6mm;
+  }
+
+  .bk-student-fields {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .bk-field-row {
+    display: flex;
+    align-items: baseline;
+    gap: 3mm;
+    padding: 2mm 0;
+    border-bottom: 0.5pt solid #e2e8f0;
+  }
+  .bk-field-row:last-child {
+    border-bottom: none;
+    padding-bottom: 0;
+  }
+  .bk-field-row:first-child {
+    padding-top: 0;
+  }
+
+  .bk-field-label {
+    font-size: 8.5pt;
+    font-weight: 600;
+    color: #64748b;
+    width: 34mm;
+    flex-shrink: 0;
+  }
+
+  .bk-field-val {
+    font-size: 10pt;
+    font-weight: 600;
+    color: #0f172a;
+    flex: 1;
+    word-break: break-word;
+  }
+
+  .bk-field-val.bk-val-name {
+    font-size: 13pt;
+    font-weight: 800;
+    color: #0b2a4a;
+  }
+
+  .bk-photo-frame {
+    width: 29mm;
+    height: 36.5mm;
+    border: 1pt solid #0b2a4a;
+    padding: 1.2mm;
+    background: #ffffff;
+    flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .bk-photo-inner {
+    width: 100%;
+    height: 100%;
+    background: #f1f5f9;
+    border: 0.5pt solid #cbd5e1;
+    overflow: hidden;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .bk-photo-inner img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+  }
+
+  /* Bandeau repères académiques */
+  .bk-overview-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border: 0.8pt solid #c4d4e4;
+    background: #f4f7fa !important;
+  }
+
+  .bk-overview-cell {
+    padding: 3mm 3.5mm;
+    text-align: center;
+    border-right: 0.6pt solid #c4d4e4;
+  }
+  .bk-overview-cell:last-child {
+    border-right: none;
+  }
+
+  .bk-overview-k {
+    font-size: 7.2pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.7px;
+    color: #475569;
+    margin-bottom: 1mm;
+  }
+
+  .bk-overview-v {
+    font-size: 9pt;
+    font-weight: 700;
+    color: #0b2a4a;
+  }
+
+  /* Carte Établissement */
+  .bk-school-grid {
+    padding: 4mm 5mm;
+    display: grid;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 5mm;
+    font-size: 9pt;
+    line-height: 1.5;
+  }
+
+  .bk-school-col-right {
+    border-left: 0.6pt solid #dbe5ef;
+    padding-left: 5mm;
+  }
+
+  .bk-school-line {
+    margin-bottom: 1.5mm;
+  }
+  .bk-school-line:last-child {
+    margin-bottom: 0;
+  }
+
+  .bk-cover-foot {
+    border-top: 0.75pt solid #d4e0ec;
+    padding-top: 2.5mm;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 7.8pt;
+    color: #64748b;
+  }
+
+  /* ── EN-TÊTE & PIED DE PAGE INTÉRIEURS ── */
+  .bk-running-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-end;
+    padding-bottom: 2.2mm;
+    border-bottom: 1.2pt solid #0b2a4a;
+    margin-bottom: 4.5mm;
+    gap: 4mm;
+  }
+
+  .bk-running-head-left {
+    font-size: 8.2pt;
+    font-weight: 800;
+    color: #0b2a4a;
+    letter-spacing: 0.4px;
+    text-transform: uppercase;
+  }
+
+  .bk-running-head-right {
+    font-size: 8.2pt;
+    font-weight: 600;
+    color: #475569;
+    text-align: right;
+  }
+
+  .bk-page-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 5.5mm;
+  }
+
+  .bk-running-foot {
+    margin-top: auto;
+    padding-top: 2.5mm;
+    border-top: 0.75pt solid #cbd5e1;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 8pt;
+    color: #475569;
+  }
+
+  .bk-page-num {
+    font-weight: 700;
+    color: #0b2a4a;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ── TITRES DE SECTIONS & TABLEAUX INTÉRIEURS ── */
+  .bk-section-title {
+    font-family: 'Playfair Display', Georgia, serif;
+    font-size: 12pt;
+    font-weight: 700;
+    color: #0b2a4a;
+    margin: 0 0 2.5mm 0;
+    padding-bottom: 1.2mm;
+    border-bottom: 1pt solid #b8934a;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+  }
+
+  .bk-section-sub {
+    font-family: 'Plus Jakarta Sans', sans-serif;
+    font-size: 7.8pt;
+    font-weight: 600;
+    color: #64748b;
+  }
+
+  .bk-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 8.6pt;
+    font-variant-numeric: tabular-nums;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bk-table thead {
+    display: table-header-group;
+  }
+
+  .bk-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .bk-table th,
+  .bk-table td {
+    border: 0.75pt solid #8fb0cc;
+    padding: 1.7mm 2.2mm;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    vertical-align: middle;
+  }
+
+  .bk-th-navy {
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    font-weight: 700;
+  }
+
+  .bk-th-soft {
+    background: #e6f0f8 !important;
+    color: #0b2a4a !important;
+    font-weight: 700;
+  }
+
+  .bk-zebra {
+    background: #f8fafc !important;
+  }
+
+  .bk-cell-grade {
+    background: #f1f5f9 !important;
+    font-weight: 800;
+    color: #0b2a4a;
+    text-align: center;
+  }
+
+  .bk-cell-highlight {
+    background: #e3effa !important;
+    font-weight: 800;
+    color: #0b2a4a;
+    text-align: center;
+  }
+
+  /* ── BLOC MATIÈRE INDIVISIBLE (Tableau + Observations) ── */
+  .bk-subject-block {
+    border: 0.9pt solid #0b2a4a;
+    background: #ffffff;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    width: 100%;
+  }
+
+  .bk-subject-bar {
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    padding: 2mm 3.5mm;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 4mm;
+  }
+
+  .bk-subject-bar.bk-rtl {
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+  }
+
+  .bk-subject-name {
+    font-size: 10pt;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+  }
+
+  .bk-subject-teacher {
+    font-size: 8.4pt;
+    font-weight: 500;
+    color: #dbeafe;
+    white-space: nowrap;
+  }
+
+  .bk-subject-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    font-size: 8.5pt;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bk-subject-table th,
+  .bk-subject-table td {
+    border: 0.65pt solid #8fb0cc;
+    padding: 1.5mm 2mm;
+    text-align: center;
+    vertical-align: middle;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+
+  .bk-subject-table tr:first-child th {
+    border-top: none;
+  }
+
+  .bk-subject-table th:first-child,
+  .bk-subject-table td:first-child {
+    border-left: none;
+  }
+
+  .bk-subject-table th:last-child,
+  .bk-subject-table td:last-child {
+    border-right: none;
+  }
+
+  .bk-obs-wrap {
+    border-top: 0.75pt solid #8fb0cc;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .bk-obs-head {
+    background: #e6f0f8 !important;
+    color: #0b2a4a !important;
+    padding: 1.2mm 3.5mm;
+    font-size: 8pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    border-bottom: 0.6pt solid #c4d8e8;
+  }
+
+  .bk-obs-head.bk-rtl {
+    direction: rtl;
+    text-align: right;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 8.5pt;
+  }
+
+  .bk-obs-body {
+    padding: 2.8mm 3.5mm;
+    font-size: 8.8pt;
+    line-height: 1.48;
+    color: #1e293b;
+    min-height: 17mm;
+    white-space: pre-line;
+    word-break: break-word;
+    overflow-wrap: anywhere;
+    text-align: justify;
+  }
+
+  .bk-obs-body.bk-rtl {
+    direction: rtl;
+    text-align: right;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    font-size: 9.2pt;
+    line-height: 1.55;
+  }
+
+  .bk-obs-empty {
+    font-style: italic;
+    color: #94a3b8;
+  }
+
+  /* ── PAGE FINALE : SYNTHÈSE + SIGNATURES ── */
+  .bk-sign-card {
+    border: 0.9pt solid #0b2a4a;
+    background: #ffffff;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .bk-sign-head {
+    background: #0b2a4a !important;
+    color: #ffffff !important;
+    padding: 2.4mm 4mm;
+    text-align: center;
+    font-size: 10pt;
+    font-weight: 700;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+  }
+
+  .bk-sign-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .bk-sign-col {
+    padding: 4.5mm 5mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    min-height: 68mm;
+  }
+
+  .bk-sign-col:first-child {
+    border-right: 0.75pt solid #8fb0cc;
+  }
+
+  .bk-sign-col-title {
+    background: #e6f0f8 !important;
+    color: #0b2a4a !important;
+    padding: 1.8mm 3mm;
+    text-align: center;
+    font-size: 9pt;
+    font-weight: 700;
+    border-bottom: 0.75pt solid #8fb0cc;
+  }
+
+  .bk-sign-col-title:first-child {
+    border-right: 0.75pt solid #8fb0cc;
+  }
+
+  .bk-sign-comment {
+    font-size: 9pt;
+    line-height: 1.55;
+    color: #1e293b;
+    white-space: pre-line;
+    word-break: break-word;
+    margin-bottom: 6mm;
+  }
+
+  .bk-sign-stamp {
+    margin-top: auto;
+    padding-top: 2.5mm;
+    border-top: 0.75pt dashed #94a3b8;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 8pt;
+    color: #64748b;
+  }
+
+  .bk-attestation {
+    font-size: 8pt;
+    color: #475569;
+    text-align: center;
+    padding: 2.5mm 4mm;
+    background: #f8fafc !important;
+    border: 0.6pt solid #cbd5e1;
+    line-height: 1.45;
+    break-inside: avoid;
+  }
+
+  /* ── IMPRESSION STRICTE : MARGES 1cm (10mm) PAR @page, AUCUN DÉBORDEMENT ── */
+  @media print {
+    html, body {
+      width: 190mm !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #ffffff !important;
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+
+    .booklet-modal-container {
+      position: static !important;
+      inset: auto !important;
+      background: #ffffff !important;
+      overflow: visible !important;
+    }
+
+    .booklet-scroll-area {
+      overflow: visible !important;
+      padding: 0 !important;
+      background: #ffffff !important;
+      display: block !important;
+    }
+
+    .booklet-print-document {
+      max-width: 190mm !important;
+      width: 190mm !important;
+      margin: 0 !important;
+      padding: 0 !important;
+    }
+
+    .bk-sheet {
+      width: 190mm !important;
+      max-width: 190mm !important;
+      min-height: 275.5mm !important;
+      height: auto !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      box-shadow: none !important;
+      border: none !important;
+      border-radius: 0 !important;
+      break-after: page !important;
+      page-break-after: always !important;
+      overflow-x: hidden !important;
+    }
+
+    .bk-sheet.bk-cover-sheet {
+      height: 275.5mm !important;
+      max-height: 275.5mm !important;
+      overflow: hidden !important;
+    }
+
+    .bk-sheet:last-child {
+      break-after: auto !important;
+      page-break-after: auto !important;
+    }
+
+    .bk-subject-block,
+    .bk-table,
+    .bk-table tr,
+    .bk-obs-wrap,
+    .bk-sign-card,
+    .bk-cover-card {
+      break-inside: avoid !important;
+      page-break-inside: avoid !important;
+    }
+  }
+`;
+
+function buildSummaryStats(booklet: StudentBooklet) {
+  const rows = ORDERED_SUBJECT_ENTRIES.map(entry => {
+    const m = resolveSubjectMetrics(entry.name, booklet.subjects?.[entry.name]);
+    return {
+      subject: entry.name,
+      isRtl: Boolean(entry.isRtl),
+      teacher: m.teacher || '—',
+      seuil: m.seuil,
+      noteFinale: m.noteFinale,
+      hasScores: m.hasScores,
+    };
+  });
+
+  const graded = rows.filter(r => typeof r.noteFinale === 'number') as Array<
+    (typeof rows)[number] & { noteFinale: number; seuil: number }
+  >;
+  const avgGrade =
+    graded.length > 0
+      ? (graded.reduce((acc, r) => acc + r.noteFinale, 0) / graded.length).toFixed(2)
+      : '—';
+  const totalSeuil =
+    graded.length > 0 ? graded.reduce((acc, r) => acc + (typeof r.seuil === 'number' ? r.seuil : 0), 0) : 0;
+
+  return { rows, gradedCount: graded.length, avgGrade, totalSeuil };
+}
+
 /**
  * Génère le code HTML complet autonome et prêt pour l'impression A4 / PDF
- * avec exactement le même design que la vue HTML de l'application.
+ * avec marges exactes de 1cm de tous les côtés et 3 logos officiels côte à côte sur la couverture.
  */
 export function generateBookletPrintHtml(
   bookletsToPrint: StudentBooklet[],
   options?: { autoPrint?: boolean; title?: string }
 ): string {
-  const globalSchoolLogo = getGlobalSchoolLogo();
-  const globalIbLogo = getGlobalIbLogo();
-  const docTitle = options?.title || (
-    bookletsToPrint.length === 1
-      ? `Livret_PEI_${bookletsToPrint[0].grade || 'PEI4'}_${bookletsToPrint[0].studentName.replace(/\s+/g, '_')}`
-      : `Livrets_PEI_Classe_Complete_${bookletsToPrint.length}_Eleves`
-  );
+  const docTitle =
+    options?.title ||
+    (bookletsToPrint.length === 1
+      ? `Livret_PEI_${(bookletsToPrint[0].grade || 'PEI4').replace(/\s+/g, '')}_${bookletsToPrint[0].studentName.replace(/\s+/g, '_')}`
+      : `Livrets_PEI_Classe_Complete_${bookletsToPrint.length}_Eleves`);
 
-  const pagesHtml = bookletsToPrint.map((booklet) => {
-    const gradeClean = booklet.grade?.toUpperCase().replace(/\s+/g, '') || 'PEI4';
-    const schoolLogoUrl = globalSchoolLogo || booklet.schoolLogoUrl;
-    const ibLogoUrl = globalIbLogo || booklet.ibLogoUrl;
+  const allBookletsHtml = bookletsToPrint
+    .map(booklet => {
+      const gradeDisplay = booklet.grade || 'PEI 4';
+      const gradeClean = gradeDisplay.toUpperCase().replace(/\s+/g, '') || 'PEI4';
+      const termLabel = normalizeDisplayTerm(booklet.term);
+      const schoolYear = booklet.schoolYear || CURRENT_BOOKLET_SCHOOL_YEAR;
+      const licenseDigits = extractArabicLicenseDigits(booklet.licenseNumber);
+      const pages = buildBookletPages(booklet);
+      const totalInteriorPages = pages.length - 1;
+      const summaryStats = buildSummaryStats(booklet);
 
-    const schoolLogoSrc = schoolLogoUrl
-      ? convertGoogleDriveUrl(schoolLogoUrl)
-      : LOGO_ALKAWTAR_BASE64;
-
-    const ibLogoElement = ibLogoUrl ? `
-      <img
-        src="${escapeHtml(convertGoogleDriveUrl(ibLogoUrl))}"
-        alt="IB World School"
-        style="width: 100%; height: 100%; object-fit: contain;"
-      />
-    ` : `
-      <svg viewBox="0 0 100 100" style="width: 100%; height: 100%; max-height: 70px;">
-        <circle cx="50" cy="50" r="46" fill="none" stroke="#0f3f63" stroke-width="2.5" />
-        <circle cx="50" cy="50" r="41" fill="none" stroke="#7eaac9" stroke-width="1" stroke-dasharray="2,2" />
-        <text x="50" y="30" text-anchor="middle" font-size="7" font-weight="bold" fill="#0f3f63" letter-spacing="0.8">
-          ÉCOLE DU MONDE DU
-        </text>
-        <text x="50" y="58" text-anchor="middle" font-family="serif" font-size="30" font-weight="bold" fill="#0d83be">
-          ib
-        </text>
-        <text x="50" y="73" text-anchor="middle" font-size="6.5" font-weight="bold" fill="#0f3f63" letter-spacing="0.6">
-          WORLD SCHOOL
-        </text>
-      </svg>
-    `;
-
-    const renderFooterHtml = (pageNum: string) => `
-      <div style="position: absolute; bottom: 12mm; left: 15mm; right: 15mm; padding-top: 8px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; align-items: center; background: #ffffff;">
-        <span style="font-size: 10px; color: #64748b; font-weight: 500;">${escapeHtml(booklet.studentName)} — Livret Scolaire PEI</span>
-        <span style="font-size: 11px; font-weight: bold; color: #0f3f63; background-color: #f1f5f9; padding: 2px 8px; border-radius: 4px; border: 1px solid #e2e8f0;">${pageNum}</span>
-      </div>
-    `;
-
-    const cornerDecorHtml = `<div class="page-corner-decor"></div>`;
-
-    // Helper pour générer un bloc matière (Tableau critères + Observations)
-    const renderSubjectBlockHtml = (subjectName: string, report: any, isRtl = false) => {
-      const teacher = report?.teacherName || '';
-      const criteria = report?.criteria || {};
-      const cA = criteria.A || { name: 'Analyse', final: 7, t1: 7 };
-      const cB = criteria.B || { name: 'Organisation', final: 7, t1: 7 };
-      const cC = criteria.C || { name: 'Production', final: 6, t1: 6 };
-      const cD = criteria.D || { name: 'Utilisation langue', final: 6, t1: 6 };
-
-      const finalA = cA.final ?? cA.t1 ?? '-';
-      const finalB = cB.final ?? cB.t1 ?? '-';
-      const finalC = cC.final ?? cC.t1 ?? '-';
-      const finalD = cD.final ?? cD.t1 ?? '-';
-
-      const sumSeuil = (typeof finalA === 'number' ? finalA : 0) +
-                       (typeof finalB === 'number' ? finalB : 0) +
-                       (typeof finalC === 'number' ? finalC : 0) +
-                       (typeof finalD === 'number' ? finalD : 0);
-
-      const seuil = report?.seuil32 ?? (sumSeuil > 0 ? sumSeuil : 26);
-      const noteFinale = report?.finalGrade ?? (seuil >= 28 ? 7 : seuil >= 24 ? 6 : seuil >= 19 ? 5 : 4);
-
-      return `
-        <div style="margin-bottom: 14px;">
-          <div style="font-size: 11px; font-weight: 600; color: #1e293b; margin-bottom: 4px; ${isRtl ? 'text-align: right; font-family: Cairo, Tahoma, sans-serif;' : 'text-align: left;'}">
-            ${isRtl ? (teacher ? `أ .${escapeHtml(teacher)} : (e)Enseignant` : 'Enseignant(e) : —') : `Enseignant(e) : ${escapeHtml(teacher || '—')}`}
+      const renderRunningHead = () => `
+        <header class="bk-running-head">
+          <div class="bk-running-head-left">
+            ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)} · Livret ${escapeHtml(gradeClean)}
           </div>
-          <table class="table-border" style="width: 100%; border-collapse: collapse; font-size: 11px; text-align: center;">
-            <thead>
-              <tr style="background-color: #6fa8dc; color: #ffffff; font-weight: bold;">
-                <th colspan="7" style="padding: 6px; border: 1px solid #7eaac9; font-size: 12px; letter-spacing: 0.3px;">
-                  ${escapeHtml(subjectName)}
-                </th>
-              </tr>
-              <tr class="table-blue-header" style="font-weight: 600; font-size: 10.5px;">
-                <th colspan="2" style="padding: 5px; border: 1px solid #7eaac9; text-align: left; padding-left: 8px;">Critères</th>
-                <th colspan="2" style="padding: 5px; border: 1px solid #7eaac9;">
-                  Descripteurs de niveaux /8
-                  <div style="display: flex; justify-content: space-around; font-size: 9px; font-weight: normal; border-top: 1px solid #7eaac9; margin-top: 3px; padding-top: 2px;">
-                    <span>Semestre 1</span>
-                    <span>Semestre 2</span>
-                  </div>
-                </th>
-                <th style="padding: 5px; border: 1px solid #7eaac9; width: 68px; font-size: 9.5px; line-height: 1.1;">Niveau final atteint /8</th>
-                <th style="padding: 5px; border: 1px solid #7eaac9; width: 68px; font-size: 9.5px; line-height: 1.1;">Seuil d’attribution /32</th>
-                <th style="padding: 5px; border: 1px solid #7eaac9; width: 56px; font-size: 9.5px; line-height: 1.1;">Note finale /8</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold; width: 24px; background-color: #f8fafc;">A</td>
-                <td style="padding: 4px 8px; border: 1px solid #7eaac9; text-align: left; font-weight: 500;">${escapeHtml(cA.name)}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; width: 48px;">${cA.t1 ?? finalA}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; width: 48px;">${cA.t2 ?? '-'}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold;">${finalA}</td>
-                <td rowspan="4" style="padding: 8px; border: 1px solid #7eaac9; font-weight: bold; font-size: 15px; background-color: #f8fafc;">${seuil}</td>
-                <td rowspan="4" style="padding: 8px; border: 1px solid #7eaac9; font-weight: bold; font-size: 18px; background-color: #eff6ff; color: #1e3a8a;">${noteFinale}</td>
-              </tr>
-              <tr>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold; background-color: #f8fafc;">B</td>
-                <td style="padding: 4px 8px; border: 1px solid #7eaac9; text-align: left; font-weight: 500;">${escapeHtml(cB.name)}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cB.t1 ?? finalB}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cB.t2 ?? '-'}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold;">${finalB}</td>
-              </tr>
-              <tr>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold; background-color: #f8fafc;">C</td>
-                <td style="padding: 4px 8px; border: 1px solid #7eaac9; text-align: left; font-weight: 500;">${escapeHtml(cC.name)}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cC.t1 ?? finalC}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cC.t2 ?? '-'}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold;">${finalC}</td>
-              </tr>
-              <tr>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold; background-color: #f8fafc;">D</td>
-                <td style="padding: 4px 8px; border: 1px solid #7eaac9; text-align: left; font-weight: 500;">${escapeHtml(cD.name)}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cD.t1 ?? finalD}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9;">${cD.t2 ?? '-'}</td>
-                <td style="padding: 4px; border: 1px solid #7eaac9; font-weight: bold;">${finalD}</td>
-              </tr>
-            </tbody>
-          </table>
-          <div style="border: 1px solid #7eaac9; margin-top: 4px; background: #ffffff;">
-            <div style="background-color: #a3c4dc; padding: 2px 8px; text-align: center; font-size: 11px; font-weight: bold; color: #0f3f63;">
-              Observations
-            </div>
-            <div style="padding: 8px 10px; font-size: 11px; color: #1e293b; line-height: 1.45; min-height: 52px; ${isRtl ? 'text-align: right; font-family: Cairo, Tahoma, sans-serif;' : 'text-align: justify;'}">
-              ${report?.observations ? escapeHtml(report.observations) : '<span style="font-style: italic; color: #94a3b8;">Aucune observation enregistrée pour cette matière.</span>'}
-            </div>
+          <div class="bk-running-head-right">
+            ${escapeHtml(booklet.studentName)} · ${escapeHtml(termLabel)} · ${escapeHtml(schoolYear)}
           </div>
-        </div>
+        </header>
       `;
-    };
 
-    // 10 chiffres du numéro d'autorisation ministérielle
-    const licenseDigits = (booklet.licenseNumber || '٤٣٥١٤٤۰١۰٧')
-      .replace(/[\s\(\)0-9a-zA-Z]/g, '')
-      .split('')
-      .slice(0, 10);
-    const licenseBoxesHtml = (licenseDigits.length > 0 ? licenseDigits : ['٤','٣','٥','١','٤','٤','۰','١','۰','٧'])
-      .map(digit => `<div style="width: 20px; height: 20px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; font-weight: bold; color: #1e3a8a; border-right: 1px solid #93c5fd;">${digit}</div>`)
-      .join('');
+      const renderRunningFoot = (pageNum: number) => `
+        <footer class="bk-running-foot">
+          <span>${escapeHtml(booklet.studentName)} — Livret Scolaire PEI (${escapeHtml(gradeDisplay)} · ${escapeHtml(schoolYear)})</span>
+          <span class="bk-page-num">Page ${pageNum} / ${totalInteriorPages}</span>
+        </footer>
+      `;
 
-    return `
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 1 : PAGE DE GARDE / COUVERTURE
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div style="padding-top: 8px;">
-          <!-- Header Logos & Titre -->
-          <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 14px;">
-            <div style="display: flex; align-items: center; gap: 12px;">
-              <div style="width: 76px; height: 76px; border-radius: 50%; border: 2px solid #60a5fa; padding: 4px; display: flex; align-items: center; justify-content: center; background: #ffffff; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08);">
-                <img src="${escapeHtml(schoolLogoSrc)}" alt="École Al-Kawthar" style="width: 100%; height: 100%; object-fit: contain;" />
-              </div>
-              <div style="width: 76px; height: 76px; border-radius: 50%; border: 2px solid #60a5fa; padding: 4px; display: flex; align-items: center; justify-content: center; background: #ffffff; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08);">
-                ${ibLogoElement}
-              </div>
+      const renderSubjectHtml = (subjectName: string, isRtl = false) => {
+        const m = resolveSubjectMetrics(subjectName, booklet.subjects?.[subjectName]);
+        const teacherLabel = isRtl
+          ? m.teacher
+            ? `الأستاذ(ة) : ${escapeHtml(m.teacher)}`
+            : 'الأستاذ(ة) : —'
+          : `Enseignant(e) : ${escapeHtml(m.teacher || '—')}`;
+
+        return `
+          <section class="bk-subject-block">
+            <div class="bk-subject-bar ${isRtl ? 'bk-rtl' : ''}">
+              <span class="bk-subject-name">${escapeHtml(subjectName)}</span>
+              <span class="bk-subject-teacher">${teacherLabel}</span>
             </div>
-
-            <!-- Titre Bleu Officiel -->
-            <div class="header-blue-card" style="flex: 1; max-width: 320px; padding: 14px 20px; text-align: center; border-radius: 2px;">
-              <h1 style="font-size: 20px; font-weight: 900; letter-spacing: 0.8px; text-transform: uppercase; margin: 0; color: #ffffff;">
-                LIVRET SCOLAIRE ${escapeHtml(gradeClean)}
-              </h1>
-              <p style="font-size: 13px; font-weight: 700; color: rgba(255,255,255,0.95); margin-top: 4px; margin-bottom: 0;">
-                ${escapeHtml((booklet.term === '1er trimestre' || !booklet.term) ? 'Semestre 1' : (booklet.term === '2e trimestre' || booklet.term === '3e trimestre') ? 'Semestre 2' : booklet.term)}
-              </p>
-            </div>
-          </div>
-
-          <!-- Numéro de licence -->
-          <div style="display: flex; justify-content: flex-end; margin-top: 12px;">
-            <div style="display: inline-flex; flex-direction: column; align-items: flex-end;">
-              <span style="font-size: 11px; color: #1e3a8a; font-weight: bold; margin-bottom: 2px; font-family: Cairo, Tahoma, sans-serif;">رقم الترخيص</span>
-              <div style="display: flex; border: 1px solid #60a5fa; background: #ffffff;">
-                ${licenseBoxesHtml}
-              </div>
-            </div>
-          </div>
-
-          <!-- Année scolaire -->
-          <div style="text-align: center; margin: 20px 0;">
-            <h2 style="font-size: 17px; font-weight: bold; color: #1e293b; letter-spacing: 0.5px; margin: 0;">
-              Année scolaire : 2026/2027
-            </h2>
-          </div>
-
-          <!-- Box Élève -->
-          <div style="border: 2px solid #0d83be; display: flex; margin: 18px 0; background: #ffffff;">
-            <div class="tab-blue-label" style="width: 90px; color: #ffffff; font-weight: bold; display: flex; align-items: center; justify-content: center; font-size: 16px; letter-spacing: 1px; flex-shrink: 0;">
-              Élève
-            </div>
-            <div style="flex: 1; padding: 16px; display: flex; align-items: center; justify-content: space-between; gap: 16px;">
-              <div style="font-size: 13px; color: #1e293b; line-height: 1.8;">
-                <div>
-                  <span style="color: #64748b; font-weight: 500;">Nom et Prénom : </span>
-                  <strong style="color: #0f172a; font-weight: bold; font-size: 15px;">${escapeHtml(booklet.studentName)}</strong>
-                </div>
-                <div>
-                  <span style="color: #64748b; font-weight: 500;">Né(e) le : </span>
-                  <strong style="color: #334155; font-style: italic;">${escapeHtml(booklet.birthDate || '15/12/2012')}</strong>
-                </div>
-              </div>
-              <div style="width: 100px; height: 125px; border: 2px solid #7eaac9; background: #f8fafc; border-radius: 6px; overflow: hidden; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-                ${booklet.photoUrl ? `
-                  <img src="${escapeHtml(convertGoogleDriveUrl(booklet.photoUrl))}" alt="${escapeHtml(booklet.studentName)}" style="width: 100%; height: 100%; object-fit: cover;" />
-                ` : `
-                  <div style="text-align: center; padding: 8px; color: #94a3b8;">
-                    <div style="width: 44px; height: 44px; margin: 0 auto 4px; border-radius: 50%; background: #e2e8f0; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 16px; color: #64748b;">
-                      ${escapeHtml(booklet.studentName?.charAt(0) || 'E')}
-                    </div>
-                    <span style="font-size: 10px; display: block;">Photo élève</span>
-                  </div>
-                `}
-              </div>
-            </div>
-          </div>
-
-          <!-- Box École -->
-          <div style="border: 2px solid #0d83be; display: flex; margin: 18px 0; background: #ffffff;">
-            <div class="tab-blue-label" style="width: 90px; color: #ffffff; font-weight: bold; display: flex; align-items: center; justify-content: center; font-size: 16px; letter-spacing: 1px; flex-shrink: 0;">
-              École
-            </div>
-            <div style="flex: 1; padding: 16px; font-size: 13px; color: #1e293b; line-height: 1.7;">
-              <div>
-                <span style="color: #64748b; font-weight: 500;">Nom : </span>
-                <strong style="color: #0f172a; font-weight: bold;">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</strong>
-              </div>
-              <div>
-                <span style="color: #64748b; font-weight: 500;">Adresse : </span>
-                <span>${escapeHtml(booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address)}</span>
-              </div>
-              <div>
-                <span style="color: #64748b; font-weight: 500;">Tél : </span>
-                <span style="font-family: monospace;">${escapeHtml(booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone)}</span>
-              </div>
-              <div>
-                <span style="color: #64748b; font-weight: 500;">Site web : </span>
-                <span style="color: #1d4ed8; text-decoration: underline;">${escapeHtml(booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website)}</span>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        ${renderFooterHtml('Couverture')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 2 : NIVEAUX IB & DESCRIPTEURS ATL
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div style="padding-top: 6px;">
-          <!-- Tableau 1 : Niveaux IB -->
-          <div style="margin-bottom: 20px;">
-            <table class="table-border" style="width: 100%; border-collapse: collapse; font-size: 11px;">
+            <table class="bk-subject-table">
+              <colgroup>
+                <col style="width: 7mm;" />
+                <col style="width: 76mm;" />
+                <col style="width: 17mm;" />
+                <col style="width: 17mm;" />
+                <col style="width: 21mm;" />
+                <col style="width: 26mm;" />
+                <col style="width: 26mm;" />
+              </colgroup>
               <thead>
-                <tr class="table-blue-header" style="font-weight: bold; text-align: center;">
-                  <th style="padding: 7px; border: 1px solid #7eaac9; width: 80px;">Niveaux IB</th>
-                  <th style="padding: 7px; border: 1px solid #7eaac9; width: 80px;">Limites</th>
-                  <th style="padding: 7px; border: 1px solid #7eaac9; text-align: center;">Descripteurs de niveaux</th>
+                <tr class="bk-th-soft">
+                  <th colspan="2" style="text-align: ${isRtl ? 'right' : 'left'}; padding: 1.5mm 2.5mm;">Critères d'évaluation</th>
+                  <th colspan="2" style="padding: 1.3mm 1mm;">Descripteurs /8</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Niveau final /8</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Seuil d’attribution /32</th>
+                  <th rowspan="2" style="font-size: 7.6pt; line-height: 1.15;">Note finale /8</th>
+                </tr>
+                <tr class="bk-th-soft" style="font-size: 7.5pt; font-weight: 600;">
+                  <th colspan="2" style="text-align: ${isRtl ? 'right' : 'left'}; padding: 1mm 2.5mm; font-weight: 500; color: #475569;">Objectifs spécifiques IB</th>
+                  <th style="padding: 1mm;">Sem. 1</th>
+                  <th style="padding: 1mm;">Sem. 2</th>
                 </tr>
               </thead>
               <tbody>
-                ${IB_GRADE_DESCRIPTORS.map(row => `
-                  <tr>
-                    <td style="padding: 6px; border: 1px solid #7eaac9; text-align: center; font-weight: bold; font-size: 13px; background-color: #f8fafc;">${row.grade}</td>
-                    <td style="padding: 6px; border: 1px solid #7eaac9; text-align: center; font-weight: 600; background-color: #f8fafc;">${row.boundary}</td>
-                    <td style="padding: 6px 10px; border: 1px solid #7eaac9; text-align: justify; line-height: 1.4; color: #1e293b;">${escapeHtml(row.descriptor)}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
-
-          <!-- Tableau 2 : Les approches de l'apprentissage (ATL) -->
-          <div>
-            <table class="table-border" style="width: 100%; border-collapse: collapse; font-size: 11px;">
-              <thead>
-                <tr class="table-blue-header" style="font-weight: bold;">
-                  <th colspan="3" style="padding: 8px; text-align: center; border: 1px solid #7eaac9; font-size: 13px; color: #0f3f63;">
-                    Les approches de l’apprentissage (ATL)
-                  </th>
+                <tr>
+                  <td class="bk-cell-grade">A</td>
+                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cA.name)}</td>
+                  <td>${escapeHtml(String(m.cA.t1))}</td>
+                  <td>${escapeHtml(String(m.cA.t2))}</td>
+                  <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cA.final))}</td>
+                  <td rowspan="4" style="font-size: 14pt; font-weight: 800; color: #0b2a4a; background: #f8fafc;">${escapeHtml(String(m.seuil))}</td>
+                  <td rowspan="4" class="bk-cell-highlight" style="font-size: 16pt;">${escapeHtml(String(m.noteFinale))}</td>
                 </tr>
-              </thead>
-              <tbody>
-                ${ATL_DESCRIPTORS.map(atl => `
-                  <tr>
-                    <td style="padding: 6px; border: 1px solid #7eaac9; text-align: center; font-weight: bold; font-size: 13px; width: 44px; background-color: #f8fafc;">${atl.code}</td>
-                    <td style="padding: 6px 8px; border: 1px solid #7eaac9; font-weight: 600; width: 140px; color: #0f172a;">${escapeHtml(atl.label)}</td>
-                    <td style="padding: 6px 10px; border: 1px solid #7eaac9; line-height: 1.4; color: #334155;">${escapeHtml(atl.description)}</td>
-                  </tr>
-                `).join('')}
+                <tr class="bk-zebra">
+                  <td class="bk-cell-grade">B</td>
+                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cB.name)}</td>
+                  <td>${escapeHtml(String(m.cB.t1))}</td>
+                  <td>${escapeHtml(String(m.cB.t2))}</td>
+                  <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cB.final))}</td>
+                </tr>
+                <tr>
+                  <td class="bk-cell-grade">C</td>
+                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cC.name)}</td>
+                  <td>${escapeHtml(String(m.cC.t1))}</td>
+                  <td>${escapeHtml(String(m.cC.t2))}</td>
+                  <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cC.final))}</td>
+                </tr>
+                <tr class="bk-zebra">
+                  <td class="bk-cell-grade">D</td>
+                  <td style="text-align: ${isRtl ? 'right; font-family: Cairo, Tahoma, sans-serif;' : 'left;'} padding: 1.5mm 2.5mm; font-weight: 500;">${escapeHtml(m.cD.name)}</td>
+                  <td>${escapeHtml(String(m.cD.t1))}</td>
+                  <td>${escapeHtml(String(m.cD.t2))}</td>
+                  <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(String(m.cD.final))}</td>
+                </tr>
               </tbody>
             </table>
-          </div>
-        </div>
+            <div class="bk-obs-wrap">
+              <div class="bk-obs-head ${isRtl ? 'bk-rtl' : ''}">
+                ${isRtl ? 'الملاحظات التربوية — Observations' : 'Observations pédagogiques'}
+              </div>
+              <div class="bk-obs-body ${isRtl ? 'bk-rtl' : ''}">
+                ${
+                  m.observations
+                    ? escapeHtml(m.observations)
+                    : '<span class="bk-obs-empty">Aucune observation enregistrée pour cette matière.</span>'
+                }
+              </div>
+            </div>
+          </section>
+        `;
+      };
 
-        ${renderFooterHtml('1')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 3 : MATRICE ATL GÉNÉRALE + MATIÈRE 1 (Français)
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div>
-          <div style="text-align: center; margin: 8px 0 12px 0;">
-            <h2 style="font-size: 15px; font-weight: bold; color: #1a5b88; letter-spacing: 0.4px; margin: 0;">
-              Critères Initiaux (Compétences Approche de l'Apprentissage)
-            </h2>
-          </div>
-
-          <!-- Grand tableau des compétences ATL -->
-          <table class="table-border" style="width: 100%; border-collapse: collapse; font-size: 11px; margin-bottom: 20px;">
+      const renderAtlMatrixHtml = () => `
+        <section>
+          <h2 class="bk-section-title">
+            <span>Critères Initiaux — Compétences Approches de l'Apprentissage (ATL)</span>
+            <span class="bk-section-sub">E : Excellent · A : Acquis · PA : Partiellement acquis · I : Insuffisant</span>
+          </h2>
+          <table class="bk-table">
+            <colgroup>
+              <col style="width: 75mm;" />
+              <col style="width: 23mm;" />
+              <col style="width: 23mm;" />
+              <col style="width: 23mm;" />
+              <col style="width: 23mm;" />
+              <col style="width: 23mm;" />
+            </colgroup>
             <thead>
-              <tr class="table-blue-header" style="font-weight: bold; text-align: center;">
-                <th style="padding: 6px 8px; border: 1px solid #7eaac9; text-align: left;">Groupes de matières</th>
-                <th style="padding: 6px; border: 1px solid #7eaac9; width: 85px;">Communication</th>
-                <th style="padding: 6px; border: 1px solid #7eaac9; width: 85px;">Collaboration</th>
-                <th style="padding: 6px; border: 1px solid #7eaac9; width: 85px;">Autogestion</th>
-                <th style="padding: 6px; border: 1px solid #7eaac9; width: 85px;">Recherche</th>
-                <th style="padding: 6px; border: 1px solid #7eaac9; width: 85px;">Réflexion</th>
+              <tr class="bk-th-navy" style="text-align: center; font-size: 8.2pt;">
+                <th style="text-align: left; padding-left: 3mm;">Groupes de matières</th>
+                <th>Communication</th>
+                <th>Collaboration</th>
+                <th>Autogestion</th>
+                <th>Recherche</th>
+                <th>Réflexion</th>
               </tr>
             </thead>
             <tbody>
-              ${BOOKLET_SUBJECTS.map(sub => {
+              ${BOOKLET_SUBJECTS.map((sub, idx) => {
                 const ratings = booklet.atlBySubject?.[sub] || {
-                  communication: 'A', collaboration: 'E', autogestion: 'E', recherche: 'A', reflexion: 'A',
+                  communication: 'A',
+                  collaboration: 'A',
+                  autogestion: 'A',
+                  recherche: 'A',
+                  reflexion: 'A',
                 };
                 return `
-                  <tr style="text-align: center;">
-                    <td style="padding: 5px 8px; border: 1px solid #7eaac9; text-align: left; font-weight: 500; color: #0f172a;">${escapeHtml(sub)}</td>
-                    <td style="padding: 5px; border: 1px solid #7eaac9; font-weight: bold;">${ratings.communication || 'A'}</td>
-                    <td style="padding: 5px; border: 1px solid #7eaac9; font-weight: bold;">${ratings.collaboration || 'A'}</td>
-                    <td style="padding: 5px; border: 1px solid #7eaac9; font-weight: bold;">${ratings.autogestion || 'A'}</td>
-                    <td style="padding: 5px; border: 1px solid #7eaac9; font-weight: bold;">${ratings.recherche || 'A'}</td>
-                    <td style="padding: 5px; border: 1px solid #7eaac9; font-weight: bold;">${ratings.reflexion || 'A'}</td>
+                  <tr class="${idx % 2 === 1 ? 'bk-zebra' : ''}" style="text-align: center;">
+                    <td style="text-align: left; padding-left: 3mm; font-weight: 600; color: #0f172a;">${escapeHtml(sub)}</td>
+                    <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(ratings.communication || 'A')}</td>
+                    <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(ratings.collaboration || 'A')}</td>
+                    <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(ratings.autogestion || 'A')}</td>
+                    <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(ratings.recherche || 'A')}</td>
+                    <td style="font-weight: 700; color: #0b2a4a;">${escapeHtml(ratings.reflexion || 'A')}</td>
                   </tr>
                 `;
               }).join('')}
             </tbody>
           </table>
+        </section>
+      `;
 
-          <!-- Matière 1 : Langue et littérature (Français) -->
-          ${renderSubjectBlockHtml('Langue et littérature (Français)', booklet.subjects?.['Langue et littérature (Français)'])}
-        </div>
-
-        ${renderFooterHtml('2')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 4 : MATIÈRES 2 & 3 (Arabe & Anglais)
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div>
-          ${renderSubjectBlockHtml('Acquisition de langue (اللغة العربية)', booklet.subjects?.['Acquisition de langue (اللغة العربية)'], true)}
-          <div style="height: 14px;"></div>
-          ${renderSubjectBlockHtml('Acquisition de langues (Anglais)', booklet.subjects?.['Acquisition de langues (Anglais)'])}
-        </div>
-
-        ${renderFooterHtml('3')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 5 : MATIÈRES 4 & 5 (Individus et Sociétés & Sciences)
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div>
-          ${renderSubjectBlockHtml('Individus et sociétés', booklet.subjects?.['Individus et sociétés'])}
-          <div style="height: 14px;"></div>
-          ${renderSubjectBlockHtml('Sciences', booklet.subjects?.['Sciences'])}
-        </div>
-
-        ${renderFooterHtml('4')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 6 : MATIÈRES 6 & 7 (Mathématiques & Art visuel)
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div>
-          ${renderSubjectBlockHtml('Mathématiques', booklet.subjects?.['Mathématiques'])}
-          <div style="height: 14px;"></div>
-          ${renderSubjectBlockHtml('Art visuel', booklet.subjects?.['Art visuel'])}
-        </div>
-
-        ${renderFooterHtml('5')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 7 : MATIÈRES 8 & 9 (EPS & Design)
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div>
-          ${renderSubjectBlockHtml('Éducation physique et sportive', booklet.subjects?.['Éducation physique et sportive'])}
-          <div style="height: 14px;"></div>
-          ${renderSubjectBlockHtml('Design', booklet.subjects?.['Design'])}
-        </div>
-
-        ${renderFooterHtml('6')}
-        ${cornerDecorHtml}
-      </div>
-
-      <!-- ═══════════════════════════════════════════════════════════════════════
-           PAGE 8 : SIGNATURES ET COMMENTAIRES DE FIN D'ANNÉE
-           ═══════════════════════════════════════════════════════════════════════ -->
-      <div class="booklet-page">
-        <div style="padding-top: 10px;">
-          <table class="table-border" style="width: 100%; border-collapse: collapse; margin-top: 24px;">
+      const renderSummaryTableHtml = () => `
+        <section>
+          <h2 class="bk-section-title">
+            <span>Synthèse générale des résultats — ${escapeHtml(termLabel)}</span>
+            <span class="bk-section-sub">Moyenne IB : ${escapeHtml(String(summaryStats.avgGrade))} / 7 (${summaryStats.gradedCount}/9 matières)</span>
+          </h2>
+          <table class="bk-table">
+            <colgroup>
+              <col style="width: 78mm;" />
+              <col style="width: 56mm;" />
+              <col style="width: 28mm;" />
+              <col style="width: 28mm;" />
+            </colgroup>
             <thead>
-              <tr style="background-color: #0d83be; color: #ffffff; font-weight: bold; text-align: center;">
-                <th colspan="2" style="padding: 10px; border: 1px solid #0d83be; text-transform: uppercase; letter-spacing: 1px; font-size: 13.5px;">
-                  SIGNATURE ET COMMENTAIRE
-                </th>
-              </tr>
-              <tr class="table-blue-header" style="font-weight: bold; text-align: center; font-size: 12px;">
-                <th style="padding: 8px; border: 1px solid #7eaac9; width: 50%;">Le Directeur</th>
-                <th style="padding: 8px; border: 1px solid #7eaac9; width: 50%;">Les parents</th>
+              <tr class="bk-th-navy" style="text-align: center; font-size: 8.3pt;">
+                <th style="text-align: left; padding-left: 3mm;">Discipline</th>
+                <th style="text-align: left; padding-left: 3mm;">Enseignant(e)</th>
+                <th>Seuil /32</th>
+                <th>Note finale /8</th>
               </tr>
             </thead>
             <tbody>
-              <tr>
-                <td style="padding: 18px; border: 1px solid #7eaac9; height: 260px; vertical-align: top; font-size: 12px; color: #334155;">
-                  <p style="font-style: italic; color: #64748b; margin-bottom: 8px;">Commentaires et visa de la direction :</p>
-                  ${booklet.directorComment ? `<p style="color: #0f172a; line-height: 1.6;">${escapeHtml(booklet.directorComment)}</p>` : ''}
-                  <div style="margin-top: 100px; padding-top: 10px; border-top: 1px dashed #cbd5e1; text-align: right; font-size: 11px; color: #94a3b8;">
-                    Cachet et signature de l'école
-                  </div>
-                </td>
-                <td style="padding: 18px; border: 1px solid #7eaac9; height: 260px; vertical-align: top; font-size: 12px; color: #334155;">
-                  <p style="font-style: italic; color: #64748b; margin-bottom: 8px;">Observations des parents :</p>
-                  ${booklet.parentComment ? `<p style="color: #0f172a; line-height: 1.6;">${escapeHtml(booklet.parentComment)}</p>` : ''}
-                  <div style="margin-top: 100px; padding-top: 10px; border-top: 1px dashed #cbd5e1; text-align: right; font-size: 11px; color: #94a3b8;">
-                    Signature des parents
-                  </div>
-                </td>
-              </tr>
+              ${summaryStats.rows
+                .map(
+                  (r, idx) => `
+                <tr class="${idx % 2 === 1 ? 'bk-zebra' : ''}">
+                  <td style="font-weight: 600; color: #0f172a; padding-left: 3mm;">${escapeHtml(r.subject)}</td>
+                  <td style="color: #334155; padding-left: 3mm;">${escapeHtml(r.teacher)}</td>
+                  <td style="text-align: center; font-weight: 700; color: #0b2a4a;">${escapeHtml(String(r.seuil))}</td>
+                  <td class="bk-cell-highlight">${escapeHtml(String(r.noteFinale))}</td>
+                </tr>
+              `
+                )
+                .join('')}
             </tbody>
           </table>
-        </div>
+        </section>
+      `;
 
-        ${renderFooterHtml('7')}
-        ${cornerDecorHtml}
-      </div>
-    `;
-  }).join('\n');
+      const renderSignaturesHtml = () => `
+        <section class="bk-sign-card">
+          <div class="bk-sign-head">Signatures, Visa et Commentaires</div>
+          <div class="bk-sign-grid">
+            <div class="bk-sign-col-title">La Direction de l'Établissement</div>
+            <div class="bk-sign-col-title">Les Parents / Responsable Légal</div>
+          </div>
+          <div class="bk-sign-grid">
+            <div class="bk-sign-col">
+              <div>
+                <p style="font-size: 8.2pt; font-weight: 700; color: #475569; margin: 0 0 2mm 0; text-transform: uppercase; letter-spacing: 0.4px;">
+                  Appréciation et visa de la direction :
+                </p>
+                <div class="bk-sign-comment">
+                  ${
+                    booklet.directorComment
+                      ? escapeHtml(booklet.directorComment)
+                      : '<span style="font-style: italic; color: #94a3b8;">Espace réservé aux observations de la direction.</span>'
+                  }
+                </div>
+              </div>
+              <div class="bk-sign-stamp">
+                <span>Date : ____ / ____ / 20____</span>
+                <span style="font-weight: 600; color: #0b2a4a;">Cachet et signature</span>
+              </div>
+            </div>
+            <div class="bk-sign-col">
+              <div>
+                <p style="font-size: 8.2pt; font-weight: 700; color: #475569; margin: 0 0 2mm 0; text-transform: uppercase; letter-spacing: 0.4px;">
+                  Observations des parents :
+                </p>
+                <div class="bk-sign-comment">
+                  ${
+                    booklet.parentComment
+                      ? escapeHtml(booklet.parentComment)
+                      : '<span style="font-style: italic; color: #94a3b8;">Espace réservé aux remarques de la famille.</span>'
+                  }
+                </div>
+              </div>
+              <div class="bk-sign-stamp">
+                <span>Date : ____ / ____ / 20____</span>
+                <span style="font-weight: 600; color: #0b2a4a;">Signature des parents</span>
+              </div>
+            </div>
+          </div>
+        </section>
+        <div class="bk-attestation">
+          Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International — ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}.
+        </div>
+      `;
+
+      return pages
+        .map(plan => {
+          if (plan.kind === 'cover') {
+            const photoSrc = booklet.photoUrl ? convertGoogleDriveUrl(booklet.photoUrl) : '';
+            const licenseHtml = licenseDigits
+              .map(d => `<span class="bk-license-digit">${escapeHtml(d)}</span>`)
+              .join('');
+
+            const logosBarHtml = COVER_PAGE_LOGOS.map(
+              (logo, idx) => `
+              ${idx > 0 ? '<div class="bk-logo-sep"></div>' : ''}
+              <div class="bk-logo-slot">
+                <img
+                  src="${escapeHtml(logo.url)}"
+                  alt="${escapeHtml(logo.alt)}"
+                  referrerpolicy="no-referrer"
+                  onerror="if(!this.dataset.fb){this.dataset.fb='1';this.src='${escapeHtml(logo.fallbackUrl)}';}else if(this.dataset.fb==='1'){this.dataset.fb='2';this.src='${escapeHtml(logo.proxyUrl)}';}"
+                />
+              </div>
+            `
+            ).join('');
+
+            return `
+              <div class="bk-sheet bk-cover-sheet">
+                <div class="bk-page-inner">
+                  <div class="bk-cover-outer">
+                    <div class="bk-cover-inner">
+                      <span class="bk-corner bk-corner-tl"></span>
+                      <span class="bk-corner bk-corner-tr"></span>
+                      <span class="bk-corner bk-corner-bl"></span>
+                      <span class="bk-corner bk-corner-br"></span>
+
+                      <!-- 1. En-tête officiel : 3 Logos côte à côte + Établissement + Licence -->
+                      <div>
+                        <div class="bk-cover-logos-bar">
+                          ${logosBarHtml}
+                        </div>
+                        <div class="bk-cover-inst-row">
+                          <div class="bk-cover-inst-text">
+                            <div class="bk-cover-inst-name">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</div>
+                            <div class="bk-cover-inst-sub">École du Monde de l'IB · Programme d'Éducation Intermédiaire (PEI)</div>
+                          </div>
+                          <div class="bk-license-box">
+                            <span class="bk-license-label">رقم الترخيص</span>
+                            <div class="bk-license-grid">${licenseHtml}</div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 2. Bannière centrale Titre Officiel -->
+                      <div class="bk-cover-hero">
+                        <div class="bk-cover-kicker">Baccalauréat International · Bulletin Officiel d'Évaluation</div>
+                        <h1 class="bk-cover-title">Livret Scolaire</h1>
+                        <div class="bk-cover-gold-rule"></div>
+                        <div class="bk-cover-grade-term">${escapeHtml(gradeClean)} &nbsp;·&nbsp; ${escapeHtml(termLabel)}</div>
+                        <div class="bk-cover-year">Année scolaire : ${escapeHtml(schoolYear)}</div>
+                      </div>
+
+                      <!-- 3. Dossier de l'Élève -->
+                      <div class="bk-cover-card">
+                        <div class="bk-cover-card-head">
+                          <span>Dossier de l'Élève</span>
+                          <span style="font-weight: 500; opacity: 0.85; letter-spacing: 0.4px;">${escapeHtml(gradeDisplay)}</span>
+                        </div>
+                        <div class="bk-student-body">
+                          <div class="bk-student-fields">
+                            <div class="bk-field-row">
+                              <span class="bk-field-label">Nom et Prénom</span>
+                              <span class="bk-field-val bk-val-name">${escapeHtml(booklet.studentName)}</span>
+                            </div>
+                            <div class="bk-field-row">
+                              <span class="bk-field-label">Né(e) le</span>
+                              <span class="bk-field-val">${escapeHtml(booklet.birthDate || '—')}</span>
+                            </div>
+                            <div class="bk-field-row">
+                              <span class="bk-field-label">Classe / Niveau</span>
+                              <span class="bk-field-val">${escapeHtml(gradeDisplay)}</span>
+                            </div>
+                            ${
+                              booklet.studentNumber
+                                ? `
+                            <div class="bk-field-row">
+                              <span class="bk-field-label">Matricule</span>
+                              <span class="bk-field-val" style="font-variant-numeric: tabular-nums;">${escapeHtml(booklet.studentNumber)}</span>
+                            </div>`
+                                : ''
+                            }
+                            <div class="bk-field-row">
+                              <span class="bk-field-label">Période</span>
+                              <span class="bk-field-val">${escapeHtml(termLabel)} — ${escapeHtml(schoolYear)}</span>
+                            </div>
+                          </div>
+
+                          <div class="bk-photo-frame">
+                            <div class="bk-photo-inner">
+                              ${
+                                photoSrc
+                                  ? `<img src="${escapeHtml(photoSrc)}" alt="${escapeHtml(booklet.studentName)}" referrerpolicy="no-referrer" />`
+                                  : `
+                                <div style="text-align: center; padding: 3mm; color: #64748b;">
+                                  <div style="width: 11mm; height: 11mm; margin: 0 auto 2mm; border-radius: 50%; background: #dbe5ef; color: #0b2a4a; font-weight: 800; font-size: 13pt; display: flex; align-items: center; justify-content: center;">
+                                    ${escapeHtml(booklet.studentName?.charAt(0) || 'E')}
+                                  </div>
+                                  <span style="font-size: 7pt; display: block; font-weight: 600;">Photo élève</span>
+                                </div>`
+                              }
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 4. Repères du Programme IB MYP -->
+                      <div class="bk-overview-strip">
+                        <div class="bk-overview-cell">
+                          <div class="bk-overview-k">Programme</div>
+                          <div class="bk-overview-v">IB MYP — PEI</div>
+                        </div>
+                        <div class="bk-overview-cell">
+                          <div class="bk-overview-k">Évaluation critériée</div>
+                          <div class="bk-overview-v">Critères A, B, C, D (/8)</div>
+                        </div>
+                        <div class="bk-overview-cell">
+                          <div class="bk-overview-k">Champs évalués</div>
+                          <div class="bk-overview-v">9 Matières &amp; ATL</div>
+                        </div>
+                      </div>
+
+                      <!-- 5. Coordonnées de l'Établissement -->
+                      <div class="bk-cover-card">
+                        <div class="bk-cover-card-head bk-head-secondary">
+                          <span>Établissement Scolaire</span>
+                          <span style="font-weight: 500; opacity: 0.85;">Coordonnées officielles</span>
+                        </div>
+                        <div class="bk-school-grid">
+                          <div>
+                            <div class="bk-school-line">
+                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Nom de l'établissement</span>
+                              <strong style="color: #0b2a4a; font-size: 9.5pt;">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</strong>
+                            </div>
+                            <div class="bk-school-line" style="margin-top: 2mm;">
+                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Adresse</span>
+                              <span style="color: #1e293b;">${escapeHtml(booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address)}</span>
+                            </div>
+                          </div>
+                          <div class="bk-school-col-right">
+                            <div class="bk-school-line">
+                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Téléphone</span>
+                              <span style="color: #0f172a; font-weight: 600; font-variant-numeric: tabular-nums;">${escapeHtml(booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone)}</span>
+                            </div>
+                            <div class="bk-school-line" style="margin-top: 2mm;">
+                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Site web</span>
+                              <span style="color: #155387; font-weight: 600;">${escapeHtml(booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 6. Pied de couverture -->
+                      <div class="bk-cover-foot">
+                        <span>Document officiel · ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</span>
+                        <span style="font-weight: 700; color: #0b2a4a;">Couverture</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            `;
+          }
+
+          if (plan.kind === 'descriptors') {
+            return `
+              <div class="bk-sheet">
+                <div class="bk-page-inner">
+                  ${renderRunningHead()}
+                  <div class="bk-page-body">
+                    <section>
+                      <h2 class="bk-section-title">
+                        <span>Échelle d'évaluation officielle du PEI (Niveaux IB 1 à 7)</span>
+                        <span class="bk-section-sub">Seuils sur 32 points</span>
+                      </h2>
+                      <table class="bk-table">
+                        <colgroup>
+                          <col style="width: 21mm;" />
+                          <col style="width: 22mm;" />
+                          <col style="width: 147mm;" />
+                        </colgroup>
+                        <thead>
+                          <tr class="bk-th-navy" style="text-align: center;">
+                            <th>Niveau IB</th>
+                            <th>Limites /32</th>
+                            <th style="text-align: left; padding-left: 3mm;">Descripteurs de niveaux</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${IB_GRADE_DESCRIPTORS.map(
+                            (row, idx) => `
+                            <tr class="${idx % 2 === 1 ? 'bk-zebra' : ''}">
+                              <td class="bk-cell-highlight" style="font-size: 11.5pt;">${row.grade}</td>
+                              <td class="bk-cell-grade">${escapeHtml(row.boundary)}</td>
+                              <td style="text-align: justify; line-height: 1.42; padding: 2mm 3mm; color: #1e293b;">${escapeHtml(row.descriptor)}</td>
+                            </tr>
+                          `
+                          ).join('')}
+                        </tbody>
+                      </table>
+                    </section>
+
+                    <section>
+                      <h2 class="bk-section-title">
+                        <span>Les approches de l’apprentissage (ATL)</span>
+                        <span class="bk-section-sub">Échelle de maîtrise</span>
+                      </h2>
+                      <table class="bk-table">
+                        <colgroup>
+                          <col style="width: 16mm;" />
+                          <col style="width: 44mm;" />
+                          <col style="width: 130mm;" />
+                        </colgroup>
+                        <thead>
+                          <tr class="bk-th-navy" style="text-align: center;">
+                            <th>Code</th>
+                            <th style="text-align: left; padding-left: 3mm;">Niveau</th>
+                            <th style="text-align: left; padding-left: 3mm;">Signification</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          ${ATL_DESCRIPTORS.map(
+                            (atl, idx) => `
+                            <tr class="${idx % 2 === 1 ? 'bk-zebra' : ''}">
+                              <td class="bk-cell-highlight" style="font-size: 10pt;">${escapeHtml(atl.code)}</td>
+                              <td style="font-weight: 700; color: #0b2a4a; padding-left: 3mm;">${escapeHtml(atl.label)}</td>
+                              <td style="line-height: 1.42; color: #334155; padding-left: 3mm;">${escapeHtml(atl.description)}</td>
+                            </tr>
+                          `
+                          ).join('')}
+                        </tbody>
+                      </table>
+                    </section>
+                  </div>
+                  ${renderRunningFoot(plan.pageNumber)}
+                </div>
+              </div>
+            `;
+          }
+
+          if (plan.kind === 'atl_and_subjects') {
+            return `
+              <div class="bk-sheet">
+                <div class="bk-page-inner">
+                  ${renderRunningHead()}
+                  <div class="bk-page-body">
+                    ${plan.includeAtlMatrix ? renderAtlMatrixHtml() : ''}
+                    ${plan.subjects.map(s => renderSubjectHtml(s.name, s.isRtl)).join('')}
+                  </div>
+                  ${renderRunningFoot(plan.pageNumber)}
+                </div>
+              </div>
+            `;
+          }
+
+          return `
+            <div class="bk-sheet">
+              <div class="bk-page-inner">
+                ${renderRunningHead()}
+                <div class="bk-page-body">
+                  ${plan.includeSummary ? renderSummaryTableHtml() : ''}
+                  ${plan.includeSignatures ? renderSignaturesHtml() : ''}
+                </div>
+                ${renderRunningFoot(plan.pageNumber)}
+              </div>
+            </div>
+          `;
+        })
+        .join('\n');
+    })
+    .join('\n');
 
   return `<!DOCTYPE html>
 <html lang="fr">
@@ -505,119 +1706,43 @@ export function generateBookletPrintHtml(
   <title>${escapeHtml(docTitle)}</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
-    * {
-      box-sizing: border-box;
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
       margin: 0;
       padding: 0;
+      background: #e2e8f0;
     }
-    @page {
-      size: A4 portrait;
-      margin: 0mm;
-    }
-    html, body {
-      width: 210mm;
-      margin: 0 auto;
-      padding: 0;
-      background: #ffffff;
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      color: #0f172a;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-      color-adjust: exact !important;
-    }
-    .booklet-page {
-      background: #ffffff;
-      width: 210mm;
-      min-height: 297mm;
-      height: 297mm;
-      max-height: 297mm;
-      padding: 13mm 16mm 16mm 16mm;
-      box-sizing: border-box;
-      position: relative;
-      overflow: hidden;
-      page-break-after: always;
-      break-after: page;
-      page-break-inside: avoid;
-      break-inside: avoid;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    .booklet-page:last-child {
-      page-break-after: auto;
-      break-after: auto;
-    }
-    .header-blue-card {
-      background-color: #a3c4dc !important;
-      color: #ffffff !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    .tab-blue-label {
-      background-color: #0d83be !important;
-      color: #ffffff !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    .table-blue-header {
-      background-color: #a3c4dc !important;
-      color: #0f3f63 !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    .table-border {
-      border: 1px solid #7eaac9 !important;
-      border-collapse: collapse !important;
-    }
-    .table-border th, .table-border td {
-      border: 1px solid #7eaac9 !important;
-    }
-    .page-corner-decor {
-      position: absolute;
-      bottom: 0;
-      right: 0;
-      width: 140px;
-      height: 140px;
-      pointer-events: none;
-      background: linear-gradient(135deg, transparent 65%, #c5e0f1 65%, #9bc4e2 100%) !important;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    @media print {
-      html, body {
-        width: 100% !important;
-        background: #ffffff !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-      }
-      .booklet-page {
-        width: 210mm !important;
-        height: 297mm !important;
-        min-height: 297mm !important;
-        max-height: 297mm !important;
-        margin: 0 !important;
-        padding: 13mm 16mm 16mm 16mm !important;
-        box-shadow: none !important;
-        border: none !important;
-        page-break-after: always !important;
-        break-after: page !important;
-        page-break-inside: avoid !important;
-        break-inside: avoid !important;
-        overflow: hidden !important;
-      }
-      .booklet-page:last-child {
-        page-break-after: auto !important;
-        break-after: auto !important;
+    @media screen {
+      body {
+        padding: 16px 0;
       }
     }
+    ${BOOKLET_PRINT_STYLES}
   </style>
 </head>
-<body>
-  ${pagesHtml}
-  ${options?.autoPrint ? `<script>window.onload = function() { setTimeout(function() { window.focus(); window.print(); }, 350); };</script>` : ''}
+<body class="bk-root">
+  ${allBookletsHtml}
+  ${
+    options?.autoPrint
+      ? `<script>
+        window.onload = function() {
+          var imgs = Array.prototype.slice.call(document.images || []);
+          var waits = imgs.map(function(img) {
+            if (img.complete) return Promise.resolve();
+            return new Promise(function(resolve) {
+              img.addEventListener('load', resolve, { once: true });
+              img.addEventListener('error', resolve, { once: true });
+            });
+          });
+          if (document.fonts && document.fonts.ready) waits.push(document.fonts.ready);
+          Promise.race([Promise.all(waits), new Promise(function(r){ setTimeout(r, 2200); })])
+            .then(function() { window.focus(); window.print(); });
+        };
+      </script>`
+      : ''
+  }
 </body>
 </html>`;
 }
@@ -646,19 +1771,28 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
     }
   }, [initialIndex, booklets.length]);
 
-  if (!isOpen || booklets.length === 0) return null;
-
   const currentBooklet = booklets[currentIndex] || booklets[0];
+
+  const currentPageCount = useMemo(() => {
+    if (!currentBooklet) return 8;
+    return buildBookletPages(currentBooklet).length;
+  }, [currentBooklet]);
+
+  const totalClassPageCount = useMemo(() => {
+    return booklets.reduce((sum, b) => sum + buildBookletPages(b).length, 0);
+  }, [booklets]);
+
+  if (!isOpen || booklets.length === 0 || !currentBooklet) return null;
 
   const handlePrint = (scope: 'current' | 'all' = printScope) => {
     setIsPrinting(true);
     const targetBooklets = scope === 'all' && booklets.length > 1 ? booklets : [currentBooklet];
     const gradeClean = currentBooklet.grade?.toUpperCase().replace(/\s+/g, '') || 'PEI4';
-    const suggestedTitle = scope === 'all' && booklets.length > 1
-      ? `Livrets_PEI_${gradeClean}_Classe_Complete_${booklets.length}_Eleves`
-      : `Livret_PEI_${gradeClean}_${currentBooklet.studentName.replace(/\s+/g, '_')}_${(currentBooklet.term || 'Semestre_1').replace(/\s+/g, '_')}`;
+    const suggestedTitle =
+      scope === 'all' && booklets.length > 1
+        ? `Livrets_PEI_${gradeClean}_Classe_Complete_${booklets.length}_Eleves`
+        : `Livret_PEI_${gradeClean}_${currentBooklet.studentName.replace(/\s+/g, '_')}_${normalizeDisplayTerm(currentBooklet.term).replace(/\s+/g, '_')}`;
 
-    // Mettre à jour temporairement le titre de la page pour le dialogue d'enregistrement PDF
     const originalTitle = document.title;
     document.title = suggestedTitle;
 
@@ -672,8 +1806,7 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
         doc.write(fullHtml);
         doc.close();
 
-        // Laisser les images et polices s'initialiser avant de déclencher l'impression
-        setTimeout(() => {
+        const triggerPrint = () => {
           try {
             if (iframe.contentWindow) {
               iframe.contentWindow.focus();
@@ -688,12 +1821,31 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
               document.title = originalTitle;
             }, 3000);
           }
-        }, 400);
+        };
+
+        // Attendre le chargement complet des 3 logos, photos élèves et polices avant l'impression
+        setTimeout(() => {
+          const images = Array.from(doc.images || []);
+          const imagePromises = images.map(img =>
+            img.complete
+              ? Promise.resolve()
+              : new Promise<void>(resolve => {
+                  img.addEventListener('load', () => resolve(), { once: true });
+                  img.addEventListener('error', () => resolve(), { once: true });
+                })
+          );
+          const fontPromise = doc.fonts?.ready ? doc.fonts.ready.catch(() => {}) : Promise.resolve();
+          const timeoutPromise = new Promise<void>(resolve => setTimeout(resolve, 2500));
+
+          Promise.race([Promise.all([...imagePromises, fontPromise]), timeoutPromise]).then(() => {
+            setTimeout(triggerPrint, 120);
+          });
+        }, 120);
+
         return;
       }
     }
 
-    // Fallback natif si l'iframe n'est pas accessible
     window.print();
     setIsPrinting(false);
     setTimeout(() => {
@@ -704,11 +1856,15 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
   const handleDownloadHtml = () => {
     const targetBooklets = printScope === 'all' && booklets.length > 1 ? booklets : [currentBooklet];
     const gradeClean = currentBooklet.grade?.toUpperCase().replace(/\s+/g, '') || 'PEI4';
-    const filename = printScope === 'all' && booklets.length > 1
-      ? `Livrets_PEI_${gradeClean}_Classe_Entiere_${booklets.length}_eleves.html`
-      : `Livret_PEI_${gradeClean}_${currentBooklet.studentName.replace(/\s+/g, '_')}.html`;
+    const filename =
+      printScope === 'all' && booklets.length > 1
+        ? `Livrets_PEI_${gradeClean}_Classe_Entiere_${booklets.length}_eleves.html`
+        : `Livret_PEI_${gradeClean}_${currentBooklet.studentName.replace(/\s+/g, '_')}.html`;
 
-    const htmlContent = generateBookletPrintHtml(targetBooklets, { autoPrint: false, title: filename.replace('.html', '') });
+    const htmlContent = generateBookletPrintHtml(targetBooklets, {
+      autoPrint: false,
+      title: filename.replace('.html', ''),
+    });
     const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -721,48 +1877,46 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
   };
 
   return (
-    <div className="booklet-modal-container fixed inset-0 bg-slate-900/80 backdrop-blur-md z-[100] flex flex-col justify-between overflow-hidden">
-      {/* Top action toolbar (cachée à l'impression) */}
+    <div className="booklet-modal-container fixed inset-0 bg-slate-900/85 backdrop-blur-md z-[100] flex flex-col justify-between overflow-hidden">
+      {/* Barre d'actions (masquée à l'impression) */}
       <div className="bg-slate-900 text-white px-4 md:px-6 py-3 flex flex-wrap items-center justify-between gap-3 border-b border-slate-700 shadow-lg print:hidden">
         <div className="flex items-center gap-3">
-          <div className="p-2 bg-blue-600 rounded-lg text-white shrink-0">
+          <div className="p-2 bg-[#0b2a4a] border border-amber-400/40 rounded-lg text-amber-300 shrink-0">
             <Award size={20} />
           </div>
           <div>
-            <h2 className="font-bold text-sm md:text-base text-white flex items-center gap-2">
-              <span>Livret Scolaire PEI Officiel — 8 Pages A4</span>
-              <span className="text-[11px] font-normal px-2 py-0.5 rounded bg-blue-900/60 text-blue-200 border border-blue-700">
-                Design HTML Conforme
+            <h2 className="font-bold text-sm md:text-base text-white flex flex-wrap items-center gap-2">
+              <span>Livret Scolaire PEI Officiel — {currentPageCount} Pages A4</span>
+              <span className="text-[11px] font-medium text-slate-300">
+                · Marges 1 cm · Anti-coupure
               </span>
             </h2>
             <p className="text-xs text-slate-400">
-              {currentBooklet.studentName} ({currentBooklet.grade} • 2026/2027 • {currentBooklet.term})
+              {currentBooklet.studentName} · {currentBooklet.grade} · {currentBooklet.schoolYear || CURRENT_BOOKLET_SCHOOL_YEAR} · {normalizeDisplayTerm(currentBooklet.term)}
             </p>
           </div>
         </div>
 
-        {/* Options de sélection : Élève & Portée d'impression */}
         <div className="flex flex-wrap items-center gap-2">
           {booklets.length > 1 && (
             <>
-              {/* Sélecteur de portée */}
               <div className="flex items-center bg-slate-800 p-1 rounded-xl border border-slate-700 text-xs">
                 <button
                   type="button"
                   onClick={() => setPrintScope('current')}
-                  className={`px-3 py-1 rounded-lg font-medium transition ${
+                  className={`px-3 py-1 rounded-lg font-medium transition whitespace-nowrap ${
                     printScope === 'current'
                       ? 'bg-blue-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
                   }`}
-                  title="Imprimer uniquement les 8 pages de l'élève affiché"
+                  title="Imprimer uniquement le livret de l'élève affiché"
                 >
-                  Cet élève (8 pages)
+                  Cet élève ({currentPageCount} p.)
                 </button>
                 <button
                   type="button"
                   onClick={() => setPrintScope('all')}
-                  className={`px-3 py-1 rounded-lg font-medium transition flex items-center gap-1 ${
+                  className={`px-3 py-1 rounded-lg font-medium transition flex items-center gap-1 whitespace-nowrap ${
                     printScope === 'all'
                       ? 'bg-emerald-600 text-white shadow'
                       : 'text-slate-400 hover:text-white'
@@ -770,11 +1924,12 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
                   title="Imprimer en continu tous les livrets de la classe"
                 >
                   <Layers size={13} />
-                  <span>Toute la classe ({booklets.length} élèves • {booklets.length * 8} p.)</span>
+                  <span>
+                    Toute la classe ({booklets.length} élèves · {totalClassPageCount} p.)
+                  </span>
                 </button>
               </div>
 
-              {/* Navigation entre élèves */}
               <div className="flex items-center gap-1.5 bg-slate-800 px-2.5 py-1 rounded-xl border border-slate-700">
                 <button
                   type="button"
@@ -809,34 +1964,33 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
             </>
           )}
 
-          {/* Bouton Télécharger HTML autonome */}
           <button
             type="button"
             onClick={handleDownloadHtml}
-            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white text-xs font-semibold rounded-xl transition"
-            title="Télécharger le fichier HTML complet autonome pour l'ouvrir ou l'imprimer hors-ligne"
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white text-xs font-semibold rounded-xl transition whitespace-nowrap"
+            title="Télécharger le fichier HTML complet autonome prêt pour PDF / impression A4"
           >
             <Download size={15} />
-            <span>Télécharger HTML (Prêt pour PDF)</span>
+            <span>Télécharger HTML</span>
           </button>
 
-          {/* Bouton principal : Impression / Export PDF */}
           <button
             type="button"
             onClick={() => handlePrint()}
             disabled={isPrinting}
-            className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50"
-            title="Ouvre la boîte d'impression du navigateur (Choisir 'Enregistrer au format PDF' ou une imprimante A4)"
+            className="flex items-center gap-2 px-5 py-2 bg-blue-600 hover:bg-blue-500 text-white text-sm font-bold rounded-xl shadow-md transition disabled:opacity-50 whitespace-nowrap"
+            title="Ouvre la boîte d'impression du navigateur (format A4, marges 1 cm de chaque côté)"
           >
             <Printer size={16} />
             <span>
-              {printScope === 'all' && booklets.length > 1
-                ? `Imprimer Toute la Classe (${booklets.length} élèves • ${booklets.length * 8} pages)`
-                : 'Imprimer / Exporter PDF (8 pages)'}
+              {isPrinting
+                ? 'Préparation...'
+                : printScope === 'all' && booklets.length > 1
+                ? `Imprimer Toute la Classe (${booklets.length} élèves)`
+                : `Imprimer / PDF (${currentPageCount} pages)`}
             </span>
           </button>
 
-          {/* Fermer */}
           <button
             type="button"
             onClick={onClose}
@@ -848,14 +2002,14 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
         </div>
       </div>
 
-      {/* Zone de prévisualisation à l'écran */}
+      {/* Prévisualisation fidèle A4 (1cm de marges visibles sur les 4 côtés) */}
       <div className="booklet-scroll-area flex-1 overflow-y-auto p-4 md:p-8 bg-slate-800 flex justify-center print:p-0 print:bg-white print:overflow-visible">
         <div ref={printContainerRef} className="booklet-print-document max-w-[210mm] w-full text-slate-900">
           <SingleStudentBookletView booklet={currentBooklet} />
         </div>
       </div>
 
-      {/* Iframe caché dédié à l'impression parfaite multi-pages sans coupure */}
+      {/* Iframe caché dédié à l'impression A4 exacte */}
       <iframe
         ref={printIframeRef}
         className="print-hidden-frame"
@@ -872,671 +2026,691 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
         title="Iframe Impression Livret"
       />
 
-      {/* Styles d'impression et de rendu */}
-      <style>{`
-        @page {
-          size: A4 portrait;
-          margin: 0mm;
-        }
-
-        .booklet-page {
-          background: #ffffff;
-          width: 210mm;
-          min-height: 297mm;
-          height: 297mm;
-          padding: 14mm 16mm 16mm 16mm;
-          margin-bottom: 24px;
-          box-shadow: 0 10px 30px rgba(0,0,0,0.3);
-          border-radius: 4px;
-          position: relative;
-          box-sizing: border-box;
-          font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-          overflow: hidden;
-        }
-
-        .header-blue-card {
-          background-color: #a3c4dc !important;
-          color: white !important;
-          -webkit-print-color-adjust: exact !important;
-          print-color-adjust: exact !important;
-        }
-        .tab-blue-label {
-          background-color: #0d83be !important;
-          color: white !important;
-          -webkit-print-color-adjust: exact !important;
-          print-color-adjust: exact !important;
-        }
-        .table-blue-header {
-          background-color: #a3c4dc !important;
-          color: #0f3f63 !important;
-          -webkit-print-color-adjust: exact !important;
-          print-color-adjust: exact !important;
-        }
-        .table-border {
-          border: 1px solid #7eaac9 !important;
-          border-collapse: collapse !important;
-        }
-        .table-border th, .table-border td {
-          border: 1px solid #7eaac9 !important;
-        }
-        .page-corner-decor {
-          position: absolute;
-          bottom: 0;
-          right: 0;
-          width: 140px;
-          height: 140px;
-          pointer-events: none;
-          background: linear-gradient(135deg, transparent 65%, #c5e0f1 65%, #9bc4e2 100%) !important;
-          -webkit-print-color-adjust: exact !important;
-          print-color-adjust: exact !important;
-        }
-
-        @media print {
-          html, body {
-            background: #ffffff !important;
-            margin: 0 !important;
-            padding: 0 !important;
-            width: 100% !important;
-            height: auto !important;
-            overflow: visible !important;
-            -webkit-print-color-adjust: exact !important;
-            print-color-adjust: exact !important;
-          }
-          .booklet-modal-container {
-            position: static !important;
-            inset: auto !important;
-            background: transparent !important;
-            overflow: visible !important;
-          }
-          .booklet-scroll-area {
-            overflow: visible !important;
-            padding: 0 !important;
-            background: transparent !important;
-          }
-          .booklet-page {
-            box-shadow: none !important;
-            border-radius: 0 !important;
-            margin: 0 !important;
-            padding: 13mm 16mm 16mm 16mm !important;
-            height: 297mm !important;
-            min-height: 297mm !important;
-            max-height: 297mm !important;
-            page-break-after: always !important;
-            break-after: page !important;
-            page-break-inside: avoid !important;
-            break-inside: avoid !important;
-            position: relative !important;
-            overflow: hidden !important;
-          }
-          .booklet-page:last-child {
-            page-break-after: auto !important;
-            break-after: auto !important;
-          }
-        }
-      `}</style>
+      <style>{BOOKLET_PRINT_STYLES}</style>
     </div>
   );
 };
 
-// ── Vue individuelle d'un livret complet (8 Pages A4) pour l'affichage écran ──
+// ── Vue individuelle d'un livret complet (Strictement identique à l'export PDF/Impression) ──
 export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = ({ booklet }) => {
-  const gradeClean = booklet.grade?.toUpperCase().replace(/\s+/g, '') || 'PEI4';
+  const gradeDisplay = booklet.grade || 'PEI 4';
+  const gradeClean = gradeDisplay.toUpperCase().replace(/\s+/g, '') || 'PEI4';
+  const termLabel = normalizeDisplayTerm(booklet.term);
+  const schoolYear = booklet.schoolYear || CURRENT_BOOKLET_SCHOOL_YEAR;
+  const licenseDigits = extractArabicLicenseDigits(booklet.licenseNumber);
+  const pages = useMemo(() => buildBookletPages(booklet), [booklet]);
+  const totalInteriorPages = pages.length - 1;
+  const summaryStats = useMemo(() => buildSummaryStats(booklet), [booklet]);
 
-  const globalSchoolLogo = getGlobalSchoolLogo();
-  const globalIbLogo = getGlobalIbLogo();
-  const schoolLogoUrlToUse = globalSchoolLogo || booklet.schoolLogoUrl;
-  const ibLogoUrlToUse = globalIbLogo || booklet.ibLogoUrl;
+  const photoSrc = booklet.photoUrl ? convertGoogleDriveUrl(booklet.photoUrl) : '';
 
-  const renderFooter = (pageNum: string) => (
-    <div className="absolute bottom-4 left-6 right-6 pt-3 border-t border-slate-200 flex justify-between items-center bg-white">
-      <span className="text-[10px] text-slate-400 font-medium">{booklet.studentName} — Livret Scolaire PEI</span>
-      <span className="text-xs font-bold text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-100">{pageNum}</span>
-    </div>
+  const renderRunningHead = () => (
+    <header className="bk-running-head">
+      <div className="bk-running-head-left">
+        {booklet.schoolName || DEFAULT_SCHOOL_INFO.name} · Livret {gradeClean}
+      </div>
+      <div className="bk-running-head-right">
+        {booklet.studentName} · {termLabel} · {schoolYear}
+      </div>
+    </header>
+  );
+
+  const renderRunningFoot = (pageNum: number) => (
+    <footer className="bk-running-foot">
+      <span>
+        {booklet.studentName} — Livret Scolaire PEI ({gradeDisplay} · {schoolYear})
+      </span>
+      <span className="bk-page-num">
+        Page {pageNum} / {totalInteriorPages}
+      </span>
+    </footer>
   );
 
   return (
-    <div className="space-y-6 print:space-y-0">
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 1 : PAGE DE GARDE / COUVERTURE
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div>
-          {/* Header avec Logos et Titre */}
-          <div className="flex items-center justify-between gap-4 mt-6">
-            <div className="flex items-center gap-3">
-              <div className="w-20 h-20 rounded-full border-2 border-blue-400 p-1 flex items-center justify-center bg-white shadow-sm overflow-hidden">
-                <img
-                  src={schoolLogoUrlToUse ? convertGoogleDriveUrl(schoolLogoUrlToUse) : "/logo-alkawtar.png"}
-                  alt="Al-Kawthar"
-                  className="w-full h-full object-contain"
-                  onError={e => {
-                    e.currentTarget.src = LOGO_ALKAWTAR_BASE64;
-                  }}
-                />
-              </div>
-              <div className="w-20 h-20 rounded-full border-2 border-blue-400 p-1 flex items-center justify-center bg-white shadow-sm overflow-hidden">
-                {ibLogoUrlToUse ? (
-                  <img
-                    src={convertGoogleDriveUrl(ibLogoUrlToUse)}
-                    alt="IB World School"
-                    className="w-full h-full object-contain"
-                    onError={e => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                ) : (
-                  <div className="text-center w-full h-full flex flex-col items-center justify-center">
-                    <svg viewBox="0 0 100 100" className="w-full h-full" style={{ maxHeight: '70px' }}>
-                      <circle cx="50" cy="50" r="46" fill="none" stroke="#0f3f63" strokeWidth="2.5" />
-                      <circle cx="50" cy="50" r="41" fill="none" stroke="#7eaac9" strokeWidth="1" strokeDasharray="2,2" />
-                      <text x="50" y="30" textAnchor="middle" fontSize="7" fontWeight="bold" fill="#0f3f63" letterSpacing="0.8">
-                        ÉCOLE DU MONDE DU
-                      </text>
-                      <text x="50" y="58" textAnchor="middle" fontFamily="serif" fontSize="30" fontWeight="bold" fill="#0d83be">
-                        ib
-                      </text>
-                      <text x="50" y="73" textAnchor="middle" fontSize="6.5" fontWeight="bold" fill="#0f3f63" letterSpacing="0.6">
-                        WORLD SCHOOL
-                      </text>
-                    </svg>
-                  </div>
-                )}
-              </div>
-            </div>
+    <div className="bk-root">
+      {pages.map((plan, pageIdx) => {
+        if (plan.kind === 'cover') {
+          return (
+            <div key={`cover-${pageIdx}`} className="bk-sheet bk-cover-sheet">
+              <div className="bk-page-inner">
+                <div className="bk-cover-outer">
+                  <div className="bk-cover-inner">
+                    <span className="bk-corner bk-corner-tl" />
+                    <span className="bk-corner bk-corner-tr" />
+                    <span className="bk-corner bk-corner-bl" />
+                    <span className="bk-corner bk-corner-br" />
 
-            {/* Bannière Titre Bleu */}
-            <div className="flex-1 max-w-sm rounded-none py-4 px-6 text-center header-blue-card shadow-sm">
-              <h1 className="text-xl sm:text-2xl font-black tracking-wide uppercase text-white drop-shadow-xs">
-                LIVRET SCOLAIRE {gradeClean}
-              </h1>
-              <p className="text-sm font-bold text-white/95 mt-1">
-                {(booklet.term === '1er trimestre' || !booklet.term) ? 'Semestre 1' : (booklet.term === '2e trimestre' || booklet.term === '3e trimestre') ? 'Semestre 2' : booklet.term}
-              </p>
-            </div>
-          </div>
+                    {/* 1. Bandeau des 3 logos officiels côte à côte */}
+                    <div>
+                      <div className="bk-cover-logos-bar">
+                        {COVER_PAGE_LOGOS.map((logo, idx) => (
+                          <React.Fragment key={logo.id}>
+                            {idx > 0 && <div className="bk-logo-sep" />}
+                            <div className="bk-logo-slot">
+                              <img
+                                src={logo.url}
+                                alt={logo.alt}
+                                referrerPolicy="no-referrer"
+                                onError={e => {
+                                  const img = e.currentTarget;
+                                  if (!img.dataset.fb) {
+                                    img.dataset.fb = '1';
+                                    img.src = logo.fallbackUrl;
+                                  } else if (img.dataset.fb === '1') {
+                                    img.dataset.fb = '2';
+                                    img.src = logo.proxyUrl;
+                                  }
+                                }}
+                              />
+                            </div>
+                          </React.Fragment>
+                        ))}
+                      </div>
 
-          {/* Numéro de licence */}
-          <div className="flex justify-end mt-4">
-            <div className="inline-flex flex-col items-end">
-              <span className="text-[11px] text-blue-900 font-bold mb-1">رقم الترخيص</span>
-              <div className="flex border border-blue-400 bg-white">
-                {(booklet.licenseNumber || '٤٣٥١٤٤۰١۰٧')
-                  .replace(/[\s\(\)0-9a-zA-Z]/g, '')
-                  .split('')
-                  .slice(0, 10)
-                  .map((digit, i) => (
-                    <div
-                      key={i}
-                      className="w-5 h-5 flex items-center justify-center text-xs font-bold text-blue-900 border-r border-blue-300 last:border-r-0"
-                    >
-                      {digit}
+                      <div className="bk-cover-inst-row">
+                        <div className="bk-cover-inst-text">
+                          <div className="bk-cover-inst-name">
+                            {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}
+                          </div>
+                          <div className="bk-cover-inst-sub">
+                            École du Monde de l'IB · Programme d'Éducation Intermédiaire (PEI)
+                          </div>
+                        </div>
+
+                        <div className="bk-license-box">
+                          <span className="bk-license-label">رقم الترخيص</span>
+                          <div className="bk-license-grid">
+                            {licenseDigits.map((digit, i) => (
+                              <span key={i} className="bk-license-digit">
+                                {digit}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
                     </div>
+
+                    {/* 2. Bannière Titre Officiel */}
+                    <div className="bk-cover-hero">
+                      <div className="bk-cover-kicker">
+                        Baccalauréat International · Bulletin Officiel d'Évaluation
+                      </div>
+                      <h1 className="bk-cover-title">Livret Scolaire</h1>
+                      <div className="bk-cover-gold-rule" />
+                      <div className="bk-cover-grade-term">
+                        {gradeClean} &nbsp;·&nbsp; {termLabel}
+                      </div>
+                      <div className="bk-cover-year">Année scolaire : {schoolYear}</div>
+                    </div>
+
+                    {/* 3. Dossier de l'Élève */}
+                    <div className="bk-cover-card">
+                      <div className="bk-cover-card-head">
+                        <span>Dossier de l'Élève</span>
+                        <span style={{ fontWeight: 500, opacity: 0.85, letterSpacing: '0.4px' }}>
+                          {gradeDisplay}
+                        </span>
+                      </div>
+                      <div className="bk-student-body">
+                        <div className="bk-student-fields">
+                          <div className="bk-field-row">
+                            <span className="bk-field-label">Nom et Prénom</span>
+                            <span className="bk-field-val bk-val-name">{booklet.studentName}</span>
+                          </div>
+                          <div className="bk-field-row">
+                            <span className="bk-field-label">Né(e) le</span>
+                            <span className="bk-field-val">{booklet.birthDate || '—'}</span>
+                          </div>
+                          <div className="bk-field-row">
+                            <span className="bk-field-label">Classe / Niveau</span>
+                            <span className="bk-field-val">{gradeDisplay}</span>
+                          </div>
+                          {booklet.studentNumber && (
+                            <div className="bk-field-row">
+                              <span className="bk-field-label">Matricule</span>
+                              <span className="bk-field-val" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                                {booklet.studentNumber}
+                              </span>
+                            </div>
+                          )}
+                          <div className="bk-field-row">
+                            <span className="bk-field-label">Période</span>
+                            <span className="bk-field-val">
+                              {termLabel} — {schoolYear}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="bk-photo-frame">
+                          <div className="bk-photo-inner">
+                            {photoSrc ? (
+                              <img
+                                src={photoSrc}
+                                alt={booklet.studentName}
+                                referrerPolicy="no-referrer"
+                                onError={e => {
+                                  const match = booklet.photoUrl?.match(
+                                    /(?:drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=|thumbnail\?id=)|lh3\.googleusercontent\.com\/d\/)([a-zA-Z0-9_-]{20,})/i
+                                  );
+                                  if (match && match[1]) {
+                                    const fallbackUrl = `https://drive.google.com/thumbnail?id=${match[1]}&sz=w1000`;
+                                    if (e.currentTarget.src !== fallbackUrl) {
+                                      e.currentTarget.src = fallbackUrl;
+                                      return;
+                                    }
+                                  }
+                                  e.currentTarget.style.display = 'none';
+                                }}
+                              />
+                            ) : (
+                              <div style={{ textAlign: 'center', padding: '3mm', color: '#64748b' }}>
+                                <div
+                                  style={{
+                                    width: '11mm',
+                                    height: '11mm',
+                                    margin: '0 auto 2mm',
+                                    borderRadius: '50%',
+                                    background: '#dbe5ef',
+                                    color: '#0b2a4a',
+                                    fontWeight: 800,
+                                    fontSize: '13pt',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  {booklet.studentName?.charAt(0) || 'E'}
+                                </div>
+                                <span style={{ fontSize: '7pt', display: 'block', fontWeight: 600 }}>
+                                  Photo élève
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 4. Repères du Programme IB MYP */}
+                    <div className="bk-overview-strip">
+                      <div className="bk-overview-cell">
+                        <div className="bk-overview-k">Programme</div>
+                        <div className="bk-overview-v">IB MYP — PEI</div>
+                      </div>
+                      <div className="bk-overview-cell">
+                        <div className="bk-overview-k">Évaluation critériée</div>
+                        <div className="bk-overview-v">Critères A, B, C, D (/8)</div>
+                      </div>
+                      <div className="bk-overview-cell">
+                        <div className="bk-overview-k">Champs évalués</div>
+                        <div className="bk-overview-v">9 Matières &amp; ATL</div>
+                      </div>
+                    </div>
+
+                    {/* 5. Coordonnées de l'Établissement */}
+                    <div className="bk-cover-card">
+                      <div className="bk-cover-card-head bk-head-secondary">
+                        <span>Établissement Scolaire</span>
+                        <span style={{ fontWeight: 500, opacity: 0.85 }}>Coordonnées officielles</span>
+                      </div>
+                      <div className="bk-school-grid">
+                        <div>
+                          <div className="bk-school-line">
+                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
+                              Nom de l'établissement
+                            </span>
+                            <strong style={{ color: '#0b2a4a', fontSize: '9.5pt' }}>
+                              {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}
+                            </strong>
+                          </div>
+                          <div className="bk-school-line" style={{ marginTop: '2mm' }}>
+                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
+                              Adresse
+                            </span>
+                            <span style={{ color: '#1e293b' }}>
+                              {booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="bk-school-col-right">
+                          <div className="bk-school-line">
+                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
+                              Téléphone
+                            </span>
+                            <span style={{ color: '#0f172a', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
+                              {booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone}
+                            </span>
+                          </div>
+                          <div className="bk-school-line" style={{ marginTop: '2mm' }}>
+                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
+                              Site web
+                            </span>
+                            <span style={{ color: '#155387', fontWeight: 600 }}>
+                              {booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 6. Pied de couverture */}
+                    <div className="bk-cover-foot">
+                      <span>Document officiel · {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}</span>
+                      <span style={{ fontWeight: 700, color: '#0b2a4a' }}>Couverture</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          );
+        }
+
+        if (plan.kind === 'descriptors') {
+          return (
+            <div key={`desc-${pageIdx}`} className="bk-sheet">
+              <div className="bk-page-inner">
+                {renderRunningHead()}
+                <div className="bk-page-body">
+                  <section>
+                    <h2 className="bk-section-title">
+                      <span>Échelle d'évaluation officielle du PEI (Niveaux IB 1 à 7)</span>
+                      <span className="bk-section-sub">Seuils sur 32 points</span>
+                    </h2>
+                    <table className="bk-table">
+                      <colgroup>
+                        <col style={{ width: '21mm' }} />
+                        <col style={{ width: '22mm' }} />
+                        <col style={{ width: '147mm' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="bk-th-navy" style={{ textAlign: 'center' }}>
+                          <th>Niveau IB</th>
+                          <th>Limites /32</th>
+                          <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Descripteurs de niveaux</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {IB_GRADE_DESCRIPTORS.map((row, idx) => (
+                          <tr key={row.grade} className={idx % 2 === 1 ? 'bk-zebra' : ''}>
+                            <td className="bk-cell-highlight" style={{ fontSize: '11.5pt' }}>
+                              {row.grade}
+                            </td>
+                            <td className="bk-cell-grade">{row.boundary}</td>
+                            <td style={{ textAlign: 'justify', lineHeight: 1.42, padding: '2mm 3mm', color: '#1e293b' }}>
+                              {row.descriptor}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+
+                  <section>
+                    <h2 className="bk-section-title">
+                      <span>Les approches de l’apprentissage (ATL)</span>
+                      <span className="bk-section-sub">Échelle de maîtrise</span>
+                    </h2>
+                    <table className="bk-table">
+                      <colgroup>
+                        <col style={{ width: '16mm' }} />
+                        <col style={{ width: '44mm' }} />
+                        <col style={{ width: '130mm' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="bk-th-navy" style={{ textAlign: 'center' }}>
+                          <th>Code</th>
+                          <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Niveau</th>
+                          <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Signification</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ATL_DESCRIPTORS.map((atl, idx) => (
+                          <tr key={atl.code} className={idx % 2 === 1 ? 'bk-zebra' : ''}>
+                            <td className="bk-cell-highlight" style={{ fontSize: '10pt' }}>
+                              {atl.code}
+                            </td>
+                            <td style={{ fontWeight: 700, color: '#0b2a4a', paddingLeft: '3mm' }}>{atl.label}</td>
+                            <td style={{ lineHeight: 1.42, color: '#334155', paddingLeft: '3mm' }}>{atl.description}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                </div>
+                {renderRunningFoot(plan.pageNumber)}
+              </div>
+            </div>
+          );
+        }
+
+        if (plan.kind === 'atl_and_subjects') {
+          return (
+            <div key={`subpage-${pageIdx}`} className="bk-sheet">
+              <div className="bk-page-inner">
+                {renderRunningHead()}
+                <div className="bk-page-body">
+                  {plan.includeAtlMatrix && (
+                    <section>
+                      <h2 className="bk-section-title">
+                        <span>Critères Initiaux — Compétences Approches de l'Apprentissage (ATL)</span>
+                        <span className="bk-section-sub">
+                          E : Excellent · A : Acquis · PA : Partiellement acquis · I : Insuffisant
+                        </span>
+                      </h2>
+                      <table className="bk-table">
+                        <colgroup>
+                          <col style={{ width: '75mm' }} />
+                          <col style={{ width: '23mm' }} />
+                          <col style={{ width: '23mm' }} />
+                          <col style={{ width: '23mm' }} />
+                          <col style={{ width: '23mm' }} />
+                          <col style={{ width: '23mm' }} />
+                        </colgroup>
+                        <thead>
+                          <tr className="bk-th-navy" style={{ textAlign: 'center', fontSize: '8.2pt' }}>
+                            <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Groupes de matières</th>
+                            <th>Communication</th>
+                            <th>Collaboration</th>
+                            <th>Autogestion</th>
+                            <th>Recherche</th>
+                            <th>Réflexion</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {BOOKLET_SUBJECTS.map((sub, idx) => {
+                            const ratings = booklet.atlBySubject?.[sub] || {
+                              communication: 'A',
+                              collaboration: 'A',
+                              autogestion: 'A',
+                              recherche: 'A',
+                              reflexion: 'A',
+                            };
+                            return (
+                              <tr key={sub} className={idx % 2 === 1 ? 'bk-zebra' : ''} style={{ textAlign: 'center' }}>
+                                <td style={{ textAlign: 'left', paddingLeft: '3mm', fontWeight: 600, color: '#0f172a' }}>
+                                  {sub}
+                                </td>
+                                <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{ratings.communication || 'A'}</td>
+                                <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{ratings.collaboration || 'A'}</td>
+                                <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{ratings.autogestion || 'A'}</td>
+                                <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{ratings.recherche || 'A'}</td>
+                                <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{ratings.reflexion || 'A'}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </section>
+                  )}
+
+                  {plan.subjects.map(subEntry => (
+                    <SubjectEvaluationBlock
+                      key={subEntry.name}
+                      subjectName={subEntry.name}
+                      report={booklet.subjects?.[subEntry.name]}
+                      isRtl={subEntry.isRtl}
+                    />
                   ))}
+                </div>
+                {renderRunningFoot(plan.pageNumber)}
               </div>
             </div>
-          </div>
+          );
+        }
 
-          {/* Année scolaire */}
-          <div className="text-center my-6">
-            <h2 className="text-lg font-bold text-slate-800 tracking-wide">
-              Année scolaire : 2026/2027
-            </h2>
-          </div>
+        return (
+          <div key={`final-${pageIdx}`} className="bk-sheet">
+            <div className="bk-page-inner">
+              {renderRunningHead()}
+              <div className="bk-page-body">
+                {plan.includeSummary && (
+                  <section>
+                    <h2 className="bk-section-title">
+                      <span>Synthèse générale des résultats — {termLabel}</span>
+                      <span className="bk-section-sub">
+                        Moyenne IB : {summaryStats.avgGrade} / 7 ({summaryStats.gradedCount}/9 matières)
+                      </span>
+                    </h2>
+                    <table className="bk-table">
+                      <colgroup>
+                        <col style={{ width: '78mm' }} />
+                        <col style={{ width: '56mm' }} />
+                        <col style={{ width: '28mm' }} />
+                        <col style={{ width: '28mm' }} />
+                      </colgroup>
+                      <thead>
+                        <tr className="bk-th-navy" style={{ textAlign: 'center', fontSize: '8.3pt' }}>
+                          <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Discipline</th>
+                          <th style={{ textAlign: 'left', paddingLeft: '3mm' }}>Enseignant(e)</th>
+                          <th>Seuil /32</th>
+                          <th>Note finale /8</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {summaryStats.rows.map((r, idx) => (
+                          <tr key={r.subject} className={idx % 2 === 1 ? 'bk-zebra' : ''}>
+                            <td style={{ fontWeight: 600, color: '#0f172a', paddingLeft: '3mm' }}>{r.subject}</td>
+                            <td style={{ color: '#334155', paddingLeft: '3mm' }}>{r.teacher}</td>
+                            <td style={{ textAlign: 'center', fontWeight: 700, color: '#0b2a4a' }}>{r.seuil}</td>
+                            <td className="bk-cell-highlight">{r.noteFinale}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
 
-          {/* ── Box Élève ── */}
-          <div className="border-2 border-[#0d83be] flex my-6 rounded-none overflow-hidden bg-white">
-            <div className="w-24 bg-[#0d83be] text-white font-bold flex items-center justify-center text-lg tracking-wider select-none shrink-0">
-              <span className="text-center font-semibold">Élève</span>
-            </div>
-            <div className="flex-1 p-5 flex items-center justify-between gap-4">
-              <div className="space-y-3 min-w-0">
-                <p className="text-sm">
-                  <span className="text-slate-500 font-medium">Nom et Prénom : </span>
-                  <strong className="text-slate-900 font-bold text-base">{booklet.studentName}</strong>
-                </p>
-                <p className="text-sm">
-                  <span className="text-slate-500 font-medium">Né(e) le : </span>
-                  <strong className="text-slate-800 italic">{booklet.birthDate || '15/12/2012'}</strong>
-                </p>
-              </div>
-              <div className="w-28 h-36 rounded-lg border-2 border-[#7eaac9] bg-slate-50 overflow-hidden flex items-center justify-center shadow-xs shrink-0">
-                {booklet.photoUrl ? (
-                  <img
-                    src={convertGoogleDriveUrl(booklet.photoUrl)}
-                    alt={booklet.studentName}
-                    className="w-full h-full object-cover"
-                    onError={e => {
-                      const match = booklet.photoUrl?.match(/(?:drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=|thumbnail\?id=)|lh3\.googleusercontent\.com\/d\/)([a-zA-Z0-9_-]{20,})/i);
-                      if (match && match[1]) {
-                        const fallbackUrl = `https://drive.google.com/thumbnail?id=${match[1]}&sz=w1000`;
-                        if (e.currentTarget.src !== fallbackUrl) {
-                          e.currentTarget.src = fallbackUrl;
-                          return;
-                        }
-                      }
-                      e.currentTarget.style.display = 'none';
-                    }}
-                  />
-                ) : (
-                  <div className="text-center p-2 text-slate-400">
-                    <div className="w-12 h-12 mx-auto rounded-full bg-slate-200 flex items-center justify-center text-slate-500 font-bold text-lg mb-1">
-                      {booklet.studentName?.charAt(0) || 'E'}
+                {plan.includeSignatures && (
+                  <>
+                    <section className="bk-sign-card">
+                      <div className="bk-sign-head">Signatures, Visa et Commentaires</div>
+                      <div className="bk-sign-grid">
+                        <div className="bk-sign-col-title">La Direction de l'Établissement</div>
+                        <div className="bk-sign-col-title">Les Parents / Responsable Légal</div>
+                      </div>
+                      <div className="bk-sign-grid">
+                        <div className="bk-sign-col">
+                          <div>
+                            <p
+                              style={{
+                                fontSize: '8.2pt',
+                                fontWeight: 700,
+                                color: '#475569',
+                                margin: '0 0 2mm 0',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.4px',
+                              }}
+                            >
+                              Appréciation et visa de la direction :
+                            </p>
+                            <div className="bk-sign-comment">
+                              {booklet.directorComment ? (
+                                booklet.directorComment
+                              ) : (
+                                <span style={{ fontStyle: 'italic', color: '#94a3b8' }}>
+                                  Espace réservé aux observations de la direction.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="bk-sign-stamp">
+                            <span>Date : ____ / ____ / 20____</span>
+                            <span style={{ fontWeight: 600, color: '#0b2a4a' }}>Cachet et signature</span>
+                          </div>
+                        </div>
+
+                        <div className="bk-sign-col">
+                          <div>
+                            <p
+                              style={{
+                                fontSize: '8.2pt',
+                                fontWeight: 700,
+                                color: '#475569',
+                                margin: '0 0 2mm 0',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.4px',
+                              }}
+                            >
+                              Observations des parents :
+                            </p>
+                            <div className="bk-sign-comment">
+                              {booklet.parentComment ? (
+                                booklet.parentComment
+                              ) : (
+                                <span style={{ fontStyle: 'italic', color: '#94a3b8' }}>
+                                  Espace réservé aux remarques de la famille.
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="bk-sign-stamp">
+                            <span>Date : ____ / ____ / 20____</span>
+                            <span style={{ fontWeight: 600, color: '#0b2a4a' }}>Signature des parents</span>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+
+                    <div className="bk-attestation">
+                      Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du Programme
+                      d'Éducation Intermédiaire (PEI) du Baccalauréat International —{' '}
+                      {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}.
                     </div>
-                    <span className="text-[10px] text-slate-400 block font-medium">Photo élève</span>
-                  </div>
+                  </>
                 )}
               </div>
+              {renderRunningFoot(plan.pageNumber)}
             </div>
           </div>
-
-          {/* ── Box École ── */}
-          <div className="border-2 border-[#0d83be] flex my-6 rounded-none overflow-hidden bg-white">
-            <div className="w-24 bg-[#0d83be] text-white font-bold flex items-center justify-center text-lg tracking-wider select-none shrink-0">
-              <span className="text-center font-semibold">École</span>
-            </div>
-            <div className="flex-1 p-5 space-y-2 text-sm text-slate-800">
-              <p>
-                <span className="text-slate-500 font-medium">Nom : </span>
-                <strong className="text-slate-900 font-bold">{booklet.schoolName || DEFAULT_SCHOOL_INFO.name}</strong>
-              </p>
-              <p>
-                <span className="text-slate-500 font-medium">Adresse : </span>
-                <span>{booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address}</span>
-              </p>
-              <p>
-                <span className="text-slate-500 font-medium">Tél : </span>
-                <span className="font-mono">{booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone}</span>
-              </p>
-              <p>
-                <span className="text-slate-500 font-medium">Site web : </span>
-                <span className="text-blue-700 underline">{booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website}</span>
-              </p>
-            </div>
-          </div>
-        </div>
-
-        {renderFooter('Couverture')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 2 : TABLEAU DES NIVEAUX IB & DESCRIPTEURS ATL
-           ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div>
-          {/* Tableau 1 : Niveaux IB & Descripteurs */}
-          <div className="mb-6">
-            <table className="w-full text-xs table-border border-collapse">
-              <thead>
-                <tr className="table-blue-header font-bold text-center">
-                  <th className="p-2 border border-[#7eaac9] w-20">Niveaux IB</th>
-                  <th className="p-2 border border-[#7eaac9] w-20">Limites</th>
-                  <th className="p-2 border border-[#7eaac9] text-center">Descripteurs de niveaux</th>
-                </tr>
-              </thead>
-              <tbody>
-                {IB_GRADE_DESCRIPTORS.map(row => (
-                  <tr key={row.grade} className="text-slate-800">
-                    <td className="p-2.5 border border-[#7eaac9] text-center font-bold text-sm bg-slate-50/50">
-                      {row.grade}
-                    </td>
-                    <td className="p-2.5 border border-[#7eaac9] text-center font-medium bg-slate-50/50">
-                      {row.boundary}
-                    </td>
-                    <td className="p-2.5 border border-[#7eaac9] text-justify leading-relaxed">
-                      {row.descriptor}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Tableau 2 : Les approches de l'apprentissage (ATL) */}
-          <div className="mt-8">
-            <table className="w-full text-xs table-border border-collapse">
-              <thead>
-                <tr className="table-blue-header font-bold">
-                  <th colSpan={3} className="p-2 text-center border border-[#7eaac9] font-bold text-sm text-[#0f3f63]">
-                    Les approches de l’apprentissage (ATL)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {ATL_DESCRIPTORS.map(atl => (
-                  <tr key={atl.code} className="text-slate-800">
-                    <td className="p-2 border border-[#7eaac9] text-center font-bold text-sm w-12 bg-slate-50">
-                      {atl.code}
-                    </td>
-                    <td className="p-2 border border-[#7eaac9] font-semibold w-40 text-slate-800">
-                      {atl.label}
-                    </td>
-                    <td className="p-2 border border-[#7eaac9] leading-relaxed text-slate-700">
-                      {atl.description}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {renderFooter('1')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 3 : MATRICE ATL GÉNÉRALE + MATIÈRE 1 (Français)
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div>
-          <div className="text-center my-4">
-            <h2 className="text-base font-bold text-[#1a5b88] tracking-wide">
-              Critères Initiaux (Compétences Approche de l'Apprentissage)
-            </h2>
-          </div>
-
-          <table className="w-full text-xs table-border border-collapse mb-8">
-            <thead>
-              <tr className="table-blue-header font-bold text-center">
-                <th className="p-2 border border-[#7eaac9] text-left">Groupes de matières</th>
-                <th className="p-2 border border-[#7eaac9]">Communication</th>
-                <th className="p-2 border border-[#7eaac9]">Collaboration</th>
-                <th className="p-2 border border-[#7eaac9]">Autogestion</th>
-                <th className="p-2 border border-[#7eaac9]">Recherche</th>
-                <th className="p-2 border border-[#7eaac9]">Réflexion</th>
-              </tr>
-            </thead>
-            <tbody>
-              {BOOKLET_SUBJECTS.map(sub => {
-                const ratings = booklet.atlBySubject?.[sub] || {
-                  communication: 'A',
-                  collaboration: 'E',
-                  autogestion: 'E',
-                  recherche: 'A',
-                  reflexion: 'A',
-                };
-                return (
-                  <tr key={sub} className="text-slate-800 text-center">
-                    <td className="p-2 border border-[#7eaac9] text-left font-medium text-slate-900">
-                      {sub}
-                    </td>
-                    <td className="p-2 border border-[#7eaac9] font-bold">{ratings.communication || 'A'}</td>
-                    <td className="p-2 border border-[#7eaac9] font-bold">{ratings.collaboration || 'A'}</td>
-                    <td className="p-2 border border-[#7eaac9] font-bold">{ratings.autogestion || 'A'}</td>
-                    <td className="p-2 border border-[#7eaac9] font-bold">{ratings.recherche || 'A'}</td>
-                    <td className="p-2 border border-[#7eaac9] font-bold">{ratings.reflexion || 'A'}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-
-          <SubjectEvaluationBlock
-            subjectName="Langue et littérature (Français)"
-            report={booklet.subjects?.['Langue et littérature (Français)']}
-          />
-        </div>
-
-        {renderFooter('2')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 4 : MATIÈRES 2 & 3 (Arabe & Anglais)
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div className="space-y-6">
-          <SubjectEvaluationBlock
-            subjectName="Acquisition de langue (اللغة العربية)"
-            report={booklet.subjects?.['Acquisition de langue (اللغة العربية)']}
-            isRtl={true}
-          />
-
-          <SubjectEvaluationBlock
-            subjectName="Acquisition de langues (Anglais)"
-            report={booklet.subjects?.['Acquisition de langues (Anglais)']}
-          />
-        </div>
-
-        {renderFooter('3')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 5 : MATIÈRES 4 & 5 (Individus et Sociétés & Sciences)
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div className="space-y-6">
-          <SubjectEvaluationBlock
-            subjectName="Individus et sociétés"
-            report={booklet.subjects?.['Individus et sociétés']}
-          />
-
-          <SubjectEvaluationBlock
-            subjectName="Sciences"
-            report={booklet.subjects?.['Sciences']}
-          />
-        </div>
-
-        {renderFooter('4')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 6 : MATIÈRES 6 & 7 (Mathématiques & Art visuel)
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div className="space-y-6">
-          <SubjectEvaluationBlock
-            subjectName="Mathématiques"
-            report={booklet.subjects?.['Mathématiques']}
-          />
-
-          <SubjectEvaluationBlock
-            subjectName="Art visuel"
-            report={booklet.subjects?.['Art visuel']}
-          />
-        </div>
-
-        {renderFooter('5')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 7 : MATIÈRES 8 & 9 (EPS & Design)
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div className="space-y-6">
-          <SubjectEvaluationBlock
-            subjectName="Éducation physique et sportive"
-            report={booklet.subjects?.['Éducation physique et sportive']}
-          />
-
-          <SubjectEvaluationBlock
-            subjectName="Design"
-            report={booklet.subjects?.['Design']}
-          />
-        </div>
-
-        {renderFooter('6')}
-        <div className="page-corner-decor" />
-      </div>
-
-      {/* ═══════════════════════════════════════════════════════════════════════
-          PAGE 8 : SIGNATURES ET COMMENTAIRES DE FIN D'ANNÉE
-          ═══════════════════════════════════════════════════════════════════════ */}
-      <div className="booklet-page">
-        <div>
-          <div className="mt-8">
-            <table className="w-full table-border border-collapse">
-              <thead>
-                <tr className="bg-[#0d83be] text-white font-bold text-center">
-                  <th colSpan={2} className="p-2.5 border border-[#0d83be] uppercase tracking-wider text-sm">
-                    SIGNATURE ET COMMENTAIRE
-                  </th>
-                </tr>
-                <tr className="table-blue-header font-bold text-center text-xs">
-                  <th className="p-2 border border-[#7eaac9] w-1/2">Le Directeur</th>
-                  <th className="p-2 border border-[#7eaac9] w-1/2">Les parents</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td className="p-6 border border-[#7eaac9] h-56 align-top text-xs text-slate-700">
-                    <p className="italic text-slate-500 mb-2">Commentaires et visa de la direction :</p>
-                    {booklet.directorComment && (
-                      <p className="text-slate-800 leading-relaxed">{booklet.directorComment}</p>
-                    )}
-                    <div className="mt-20 pt-4 border-t border-dashed border-slate-300 text-right text-[11px] text-slate-400">
-                      Cachet et signature de l'école
-                    </div>
-                  </td>
-                  <td className="p-6 border border-[#7eaac9] h-56 align-top text-xs text-slate-700">
-                    <p className="italic text-slate-500 mb-2">Observations des parents :</p>
-                    {booklet.parentComment && (
-                      <p className="text-slate-800 leading-relaxed">{booklet.parentComment}</p>
-                    )}
-                    <div className="mt-20 pt-4 border-t border-dashed border-slate-300 text-right text-[11px] text-slate-400">
-                      Signature des parents
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {renderFooter('7')}
-        <div className="page-corner-decor" />
-      </div>
+        );
+      })}
     </div>
   );
 };
 
-// ── Sous-composant : Bloc d'évaluation d'une matière (table + observations) ────
+// ── Sous-composant : Bloc indivisible d'une matière (Tableau + Observations) ──
 const SubjectEvaluationBlock: React.FC<{
   subjectName: string;
-  report?: any;
+  report?: StudentSubjectReport;
   isRtl?: boolean;
 }> = ({ subjectName, report, isRtl = false }) => {
-  const teacher = report?.teacherName || '';
-  const criteria = report?.criteria || {};
-  const cA = criteria.A || { name: 'Analyse', final: 7, t1: 7 };
-  const cB = criteria.B || { name: 'Organisation', final: 7, t1: 7 };
-  const cC = criteria.C || { name: 'Production', final: 6, t1: 6 };
-  const cD = criteria.D || { name: 'Utilisation langue', final: 6, t1: 6 };
+  const m = resolveSubjectMetrics(subjectName, report);
+  const teacherLabel = isRtl
+    ? m.teacher
+      ? `الأستاذ(ة) : ${m.teacher}`
+      : 'الأستاذ(ة) : —'
+    : `Enseignant(e) : ${m.teacher || '—'}`;
 
-  const finalA = cA.final ?? cA.t1 ?? '-';
-  const finalB = cB.final ?? cB.t1 ?? '-';
-  const finalC = cC.final ?? cC.t1 ?? '-';
-  const finalD = cD.final ?? cD.t1 ?? '-';
-
-  const sumSeuil = (typeof finalA === 'number' ? finalA : 0) +
-                   (typeof finalB === 'number' ? finalB : 0) +
-                   (typeof finalC === 'number' ? finalC : 0) +
-                   (typeof finalD === 'number' ? finalD : 0);
-
-  const seuil = report?.seuil32 ?? (sumSeuil > 0 ? sumSeuil : 26);
-  const noteFinale = report?.finalGrade ?? (seuil >= 28 ? 7 : seuil >= 24 ? 6 : seuil >= 19 ? 5 : 4);
+  const critRows: Array<{ letter: 'A' | 'B' | 'C' | 'D'; data: typeof m.cA; zebra: boolean }> = [
+    { letter: 'A', data: m.cA, zebra: false },
+    { letter: 'B', data: m.cB, zebra: true },
+    { letter: 'C', data: m.cC, zebra: false },
+    { letter: 'D', data: m.cD, zebra: true },
+  ];
 
   return (
-    <div className="space-y-1">
-      {/* Enseignant */}
-      <div className={`text-xs font-semibold text-slate-800 ${isRtl ? 'text-right' : 'text-left'}`}>
-        {isRtl ? (
-          <span>{teacher ? `أ .${teacher} : (e)Enseignant` : 'Enseignant(e) : —'}</span>
-        ) : (
-          <span>Enseignant(e) : {teacher || '—'}</span>
-        )}
+    <section className="bk-subject-block">
+      <div className={`bk-subject-bar ${isRtl ? 'bk-rtl' : ''}`}>
+        <span className="bk-subject-name">{subjectName}</span>
+        <span className="bk-subject-teacher">{teacherLabel}</span>
       </div>
 
-      {/* Tableau des notes */}
-      <table className="w-full text-xs table-border border-collapse">
+      <table className="bk-subject-table">
+        <colgroup>
+          <col style={{ width: '7mm' }} />
+          <col style={{ width: '76mm' }} />
+          <col style={{ width: '17mm' }} />
+          <col style={{ width: '17mm' }} />
+          <col style={{ width: '21mm' }} />
+          <col style={{ width: '26mm' }} />
+          <col style={{ width: '26mm' }} />
+        </colgroup>
         <thead>
-          <tr className="bg-[#6fa8dc] text-white font-bold text-center">
-            <th colSpan={7} className="p-1.5 border border-[#7eaac9] text-center font-bold text-sm">
-              {subjectName}
+          <tr className="bk-th-soft">
+            <th colSpan={2} style={{ textAlign: isRtl ? 'right' : 'left', padding: '1.5mm 2.5mm' }}>
+              Critères d'évaluation
             </th>
-          </tr>
-          <tr className="table-blue-header text-center font-semibold">
-            <th colSpan={2} className="p-1.5 border border-[#7eaac9] text-left">
-              Critères
+            <th colSpan={2} style={{ padding: '1.3mm 1mm' }}>
+              Descripteurs /8
             </th>
-            <th colSpan={2} className="p-1.5 border border-[#7eaac9]">
-              Descripteurs de niveaux /8
-              <div className="grid grid-cols-2 text-[10px] font-normal border-t border-[#7eaac9] mt-1 pt-0.5">
-                <span>Semestre 1</span>
-                <span>Semestre 2</span>
-              </div>
+            <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
+              Niveau final /8
             </th>
-            <th className="p-1.5 border border-[#7eaac9] text-[11px] leading-tight w-20">
-              Niveau final atteint /8
-            </th>
-            <th className="p-1.5 border border-[#7eaac9] text-[11px] leading-tight w-20">
+            <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
               Seuil d’attribution /32
             </th>
-            <th className="p-1.5 border border-[#7eaac9] text-[11px] leading-tight w-16">
+            <th rowSpan={2} style={{ fontSize: '7.6pt', lineHeight: 1.15 }}>
               Note finale /8
             </th>
           </tr>
+          <tr className="bk-th-soft" style={{ fontSize: '7.5pt', fontWeight: 600 }}>
+            <th
+              colSpan={2}
+              style={{
+                textAlign: isRtl ? 'right' : 'left',
+                padding: '1mm 2.5mm',
+                fontWeight: 500,
+                color: '#475569',
+              }}
+            >
+              Objectifs spécifiques IB
+            </th>
+            <th style={{ padding: '1mm' }}>Sem. 1</th>
+            <th style={{ padding: '1mm' }}>Sem. 2</th>
+          </tr>
         </thead>
         <tbody>
-          {/* Ligne Critère A */}
-          <tr className="text-slate-800 text-center">
-            <td className="p-1 border border-[#7eaac9] font-bold w-6 bg-slate-50">A</td>
-            <td className="p-1 border border-[#7eaac9] text-left pl-2 font-medium">{cA.name}</td>
-            <td className="p-1 border border-[#7eaac9] w-16">{cA.t1 ?? finalA}</td>
-            <td className="p-1 border border-[#7eaac9] w-16">{cA.t2 ?? '-'}</td>
-            <td className="p-1 border border-[#7eaac9] font-bold">{finalA}</td>
-            <td rowSpan={4} className="p-2 border border-[#7eaac9] font-bold text-base bg-slate-50/50">
-              {seuil}
-            </td>
-            <td rowSpan={4} className="p-2 border border-[#7eaac9] font-bold text-lg bg-blue-50/30 text-blue-900">
-              {noteFinale}
-            </td>
-          </tr>
-
-          {/* Ligne Critère B */}
-          <tr className="text-slate-800 text-center">
-            <td className="p-1 border border-[#7eaac9] font-bold bg-slate-50">B</td>
-            <td className="p-1 border border-[#7eaac9] text-left pl-2 font-medium">{cB.name}</td>
-            <td className="p-1 border border-[#7eaac9]">{cB.t1 ?? finalB}</td>
-            <td className="p-1 border border-[#7eaac9]">{cB.t2 ?? '-'}</td>
-            <td className="p-1 border border-[#7eaac9] font-bold">{finalB}</td>
-          </tr>
-
-          {/* Ligne Critère C */}
-          <tr className="text-slate-800 text-center">
-            <td className="p-1 border border-[#7eaac9] font-bold bg-slate-50">C</td>
-            <td className="p-1 border border-[#7eaac9] text-left pl-2 font-medium">{cC.name}</td>
-            <td className="p-1 border border-[#7eaac9]">{cC.t1 ?? finalC}</td>
-            <td className="p-1 border border-[#7eaac9]">{cC.t2 ?? '-'}</td>
-            <td className="p-1 border border-[#7eaac9] font-bold">{finalC}</td>
-          </tr>
-
-          {/* Ligne Critère D */}
-          <tr className="text-slate-800 text-center">
-            <td className="p-1 border border-[#7eaac9] font-bold bg-slate-50">D</td>
-            <td className="p-1 border border-[#7eaac9] text-left pl-2 font-medium">{cD.name}</td>
-            <td className="p-1 border border-[#7eaac9]">{cD.t1 ?? finalD}</td>
-            <td className="p-1 border border-[#7eaac9]">{cD.t2 ?? '-'}</td>
-            <td className="p-1 border border-[#7eaac9] font-bold">{finalD}</td>
-          </tr>
+          {critRows.map((row, idx) => (
+            <tr key={row.letter} className={row.zebra ? 'bk-zebra' : ''}>
+              <td className="bk-cell-grade">{row.letter}</td>
+              <td
+                style={{
+                  textAlign: isRtl ? 'right' : 'left',
+                  fontFamily: isRtl ? "'Cairo', 'Tahoma', sans-serif" : undefined,
+                  padding: '1.5mm 2.5mm',
+                  fontWeight: 500,
+                }}
+              >
+                {row.data.name}
+              </td>
+              <td>{row.data.t1}</td>
+              <td>{row.data.t2}</td>
+              <td style={{ fontWeight: 700, color: '#0b2a4a' }}>{row.data.final}</td>
+              {idx === 0 && (
+                <>
+                  <td
+                    rowSpan={4}
+                    style={{
+                      fontSize: '14pt',
+                      fontWeight: 800,
+                      color: '#0b2a4a',
+                      background: '#f8fafc',
+                    }}
+                  >
+                    {m.seuil}
+                  </td>
+                  <td rowSpan={4} className="bk-cell-highlight" style={{ fontSize: '16pt' }}>
+                    {m.noteFinale}
+                  </td>
+                </>
+              )}
+            </tr>
+          ))}
         </tbody>
       </table>
 
-      {/* Boîte Observations */}
-      <div className="border border-[#7eaac9] rounded-none overflow-hidden bg-white mt-1">
-        <div className="bg-[#a3c4dc] py-0.5 px-3 text-center text-xs font-bold text-[#0f3f63]">
-          Observations
+      <div className="bk-obs-wrap">
+        <div className={`bk-obs-head ${isRtl ? 'bk-rtl' : ''}`}>
+          {isRtl ? 'الملاحظات التربوية — Observations' : 'Observations pédagogiques'}
         </div>
-        <div className={`p-3 text-xs text-slate-800 leading-relaxed min-h-[60px] ${isRtl ? 'text-right font-arabic' : 'text-justify'}`}>
-          {report?.observations || (
-            <span className="italic text-slate-400">Aucune observation enregistrée pour cette matière.</span>
+        <div className={`bk-obs-body ${isRtl ? 'bk-rtl' : ''}`}>
+          {m.observations ? (
+            m.observations
+          ) : (
+            <span className="bk-obs-empty">Aucune observation enregistrée pour cette matière.</span>
           )}
         </div>
       </div>
-    </div>
+    </section>
   );
 };
