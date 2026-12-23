@@ -230,7 +230,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
       setBooklets(syncedResult.booklets);
       if (syncedResult.syncedCount > 0) {
         setImportNotice(
-          `✅ Transfert automatique effectué : notes et commentaires synchronisés pour ${syncedResult.syncedCount} livret(s) (${schoolYear}).`
+          `✅ Transfert automatique effectué : notes par critère synchronisées pour ${syncedResult.syncedCount} livret(s) (${schoolYear}).`
         );
         setTimeout(() => setImportNotice(''), 5000);
       }
@@ -461,12 +461,8 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
       const total = res.seuil32;
       const finalGrade = res.finalGrade;
 
-      let observation = currentSubjectReport.observations;
-      if (res.combinedObservation) {
-        observation = res.combinedObservation;
-      } else if (res.extractedComments.length > 0) {
-        observation = res.extractedComments.join('\n\n');
-      }
+      // Ne plus recopier les commentaires des évaluations : conserver l'observation du livret
+      const observation = currentSubjectReport.observations;
 
       const updatedReport = {
         ...currentSubjectReport,
@@ -489,7 +485,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
       const persisted = await saveBooklet(updatedBooklet);
       setBooklets(prev => ({ ...prev, [currentStudent.id]: persisted }));
       setImportNotice(
-        `✅ Notes et commentaires (${term}) transférés depuis ${res.evalCount} évaluation(s) et enregistrés dans le livret ${schoolYear} ! Seuil /32 : ${total}, Note finale : ${finalGrade}/7.`
+        `✅ Notes par critère (${term}) transférées depuis ${res.evalCount} évaluation(s) dans le livret ${schoolYear} ! Seuil /32 : ${total}, Note finale : ${finalGrade}/7.`
       );
       setTimeout(() => setImportNotice(''), 6000);
     } catch (e: any) {
@@ -499,29 +495,43 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
     }
   };
 
-  // Generate AI observation
+  // Generate AI observation directly from both tables (ATL + IB Criteria & Final Grade)
   const handleGenerateAIObservation = async () => {
     if (!currentStudent || !currentBooklet) return;
     setIsGeneratingAI(true);
     try {
+      const scoreA = currentSubjectReport.criteria.A.final ?? currentSubjectReport.criteria.A.t1;
+      const scoreB = currentSubjectReport.criteria.B.final ?? currentSubjectReport.criteria.B.t1;
+      const scoreC = currentSubjectReport.criteria.C.final ?? currentSubjectReport.criteria.C.t1;
+      const scoreD = currentSubjectReport.criteria.D.final ?? currentSubjectReport.criteria.D.t1;
+
       const generated = await generateBookletObservationWithAI({
         studentName: currentStudent.name,
         grade: selectedGrade,
         subject: selectedSubject,
         teacherName: currentSubjectReport.teacherName || currentUser?.displayName,
         criteriaScores: {
-          A: currentSubjectReport.criteria.A.final ?? currentSubjectReport.criteria.A.t1,
-          B: currentSubjectReport.criteria.B.final ?? currentSubjectReport.criteria.B.t1,
-          C: currentSubjectReport.criteria.C.final ?? currentSubjectReport.criteria.C.t1,
-          D: currentSubjectReport.criteria.D.final ?? currentSubjectReport.criteria.D.t1,
+          A: scoreA,
+          B: scoreB,
+          C: scoreC,
+          D: scoreD,
         },
+        criteriaDetails: {
+          A: currentSubjectReport.criteria.A,
+          B: currentSubjectReport.criteria.B,
+          C: currentSubjectReport.criteria.C,
+          D: currentSubjectReport.criteria.D,
+        },
+        seuil32: currentSubjectReport.seuil32,
+        finalGrade: currentSubjectReport.finalGrade,
         atlRatings: currentSubjectATL,
         term,
         customGuidance: customAIGuidance,
       });
 
       handleUpdateObservation(generated);
-      setShowAIOptions(false);
+      setSaveSuccessMsg('✅ Commentaire généré par l’IA à partir des tableaux ATL et Critères IB !');
+      setTimeout(() => setSaveSuccessMsg(''), 4000);
     } catch (e: any) {
       alert(`Erreur IA : ${e?.message || e}`);
     } finally {
@@ -896,7 +906,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       Notes par Critère IB & Note Finale ({selectedSubject})
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Les notes /8 et commentaires des évaluations électroniques corrigées sont transférés automatiquement dans ce livret ({schoolYear}). Vous pouvez les ajuster librement si besoin.
+                      Les notes /8 des évaluations électroniques corrigées sont transférées automatiquement dans ce livret ({schoolYear}). Vous pouvez les ajuster librement si besoin.
                     </p>
                   </div>
 
@@ -1020,22 +1030,31 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       Observations Pédagogiques de l'Enseignant ({selectedSubject})
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Commentaire personnalisé, bienveillant et constructif destiné au bulletin officiel des parents.
+                      Synthèse générée par l'IA à partir des deux tableaux ci-dessus (Compétences ATL + Notes par Critère IB &amp; Note Finale).
                     </p>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <button
+                      type="button"
                       onClick={() => setShowAIOptions(!showAIOptions)}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-bold rounded-xl shadow-xs hover:from-violet-500 hover:to-indigo-500 transition"
+                      className="px-3 py-1.5 border border-violet-200 bg-violet-50 hover:bg-violet-100 text-violet-800 text-xs font-semibold rounded-xl transition"
                     >
-                      <Wand2 size={14} />
-                      ✨ Rédiger avec l'IA Gemini
+                      {showAIOptions ? 'Masquer consigne' : 'Consigne optionnelle'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleGenerateAIObservation}
+                      disabled={isGeneratingAI}
+                      className="flex items-center gap-1.5 px-4 py-1.5 bg-gradient-to-r from-violet-600 to-indigo-600 text-white text-xs font-bold rounded-xl shadow-xs hover:from-violet-500 hover:to-indigo-500 transition disabled:opacity-60"
+                    >
+                      {isGeneratingAI ? <Loader2 size={14} className="animate-spin" /> : <Wand2 size={14} />}
+                      {isGeneratingAI ? 'Génération en cours...' : 'Générer commentaire'}
                     </button>
                   </div>
                 </div>
 
-                {/* AI Guidance Box */}
+                {/* Consigne optionnelle pour affiner la génération IA */}
                 {showAIOptions && (
                   <div className="bg-violet-50 border border-violet-200 rounded-xl p-3 space-y-2">
                     <p className="text-xs font-bold text-violet-900">
@@ -1048,16 +1067,6 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       onChange={e => setCustomAIGuidance(e.target.value)}
                       className="w-full text-xs p-2 border border-violet-300 rounded-lg outline-none bg-white"
                     />
-                    <div className="flex justify-end gap-2">
-                      <button
-                        onClick={handleGenerateAIObservation}
-                        disabled={isGeneratingAI}
-                        className="px-4 py-1.5 bg-violet-700 hover:bg-violet-600 text-white rounded-lg text-xs font-bold flex items-center gap-1 transition"
-                      >
-                        {isGeneratingAI ? <Loader2 size={13} className="animate-spin" /> : <Sparkles size={13} />}
-                        Générer l'observation
-                      </button>
-                    </div>
                   </div>
                 )}
 

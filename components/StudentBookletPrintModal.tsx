@@ -365,62 +365,40 @@ const BOOKLET_PRINT_STYLES = `
     max-height: 275.5mm;
   }
 
-  /* ── PAGE DE GARDE PROFESSIONNELLE PLEINE PAGE ── */
-  .bk-cover-outer {
+  /* ── PAGE DE GARDE PLEINE PAGE (MODÈLE OFFICIEL AL-KAWTHAR) ── */
+  .bk-cover-frame {
     flex: 1;
     height: 100%;
-    border: 1.6pt solid #0b2a4a;
-    padding: 3mm;
+    border: 1.2pt solid #5b84b1;
     display: flex;
     flex-direction: column;
     background: #ffffff;
+    overflow: hidden;
   }
 
-  .bk-cover-inner {
-    flex: 1;
-    height: 100%;
-    border: 0.8pt solid #b8934a;
-    padding: 6.5mm 7.5mm 5.5mm 7.5mm;
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    position: relative;
-    background: #ffffff;
-  }
-
-  /* Coins décoratifs discrets et institutionnels */
-  .bk-corner {
-    position: absolute;
-    width: 5.5mm;
-    height: 5.5mm;
-    pointer-events: none;
-  }
-  .bk-corner-tl { top: 2mm; left: 2mm; border-top: 1.6pt solid #0b2a4a; border-left: 1.6pt solid #0b2a4a; }
-  .bk-corner-tr { top: 2mm; right: 2mm; border-top: 1.6pt solid #0b2a4a; border-right: 1.6pt solid #0b2a4a; }
-  .bk-corner-bl { bottom: 2mm; left: 2mm; border-bottom: 1.6pt solid #0b2a4a; border-left: 1.6pt solid #0b2a4a; }
-  .bk-corner-br { bottom: 2mm; right: 2mm; border-bottom: 1.6pt solid #0b2a4a; border-right: 1.6pt solid #0b2a4a; }
-
-  /* Bandeau des 3 logos côte à côte */
+  /* Bandeau supérieur des 3 logos côte à côte */
   .bk-cover-logos-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 4mm;
-    padding: 1.5mm 2mm 4.5mm 2mm;
-    border-bottom: 1pt solid #d4e0ec;
+    gap: 5mm;
+    padding: 3.5mm 7mm;
+    background: #ffffff !important;
+    border-bottom: 1pt solid #5b84b1;
+    flex-shrink: 0;
   }
 
   .bk-logo-slot {
     flex: 1;
-    height: 23mm;
+    height: 22mm;
     display: flex;
     align-items: center;
     justify-content: center;
-    padding: 1mm 2mm;
+    padding: 0.5mm 2mm;
   }
 
   .bk-logo-slot img {
-    max-height: 22mm;
+    max-height: 21mm;
     max-width: 100%;
     width: auto;
     height: auto;
@@ -430,298 +408,225 @@ const BOOKLET_PRINT_STYLES = `
 
   .bk-logo-sep {
     width: 1px;
-    height: 15mm;
-    background: #d4e0ec;
+    height: 14mm;
+    background: #d0dfee;
     flex-shrink: 0;
   }
 
-  .bk-cover-inst-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 4mm;
-    padding-top: 3mm;
-  }
-
-  .bk-cover-inst-text {
-    display: flex;
-    flex-direction: column;
-    gap: 1mm;
-  }
-
-  .bk-cover-inst-name {
-    font-size: 10.5pt;
-    font-weight: 800;
-    color: #0b2a4a;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
-  }
-
-  .bk-cover-inst-sub {
-    font-size: 8pt;
-    font-weight: 600;
-    color: #475569;
-    letter-spacing: 0.4px;
-  }
-
-  .bk-license-box {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    flex-shrink: 0;
-  }
-
-  .bk-license-label {
-    font-family: 'Cairo', 'Tahoma', sans-serif;
-    font-size: 8.5pt;
-    font-weight: 700;
-    color: #0b2a4a;
-    margin-bottom: 1mm;
-    line-height: 1.1;
-  }
-
-  .bk-license-grid {
-    display: flex;
-    border: 0.8pt solid #0b2a4a;
-    background: #f8fafc;
-  }
-
-  .bk-license-digit {
-    width: 4.8mm;
-    height: 5.2mm;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    font-family: 'Cairo', 'Tahoma', sans-serif;
-    font-size: 8.5pt;
-    font-weight: 700;
-    color: #0b2a4a;
-    border-right: 0.6pt solid #94b3ce;
-  }
-  .bk-license-digit:last-child {
-    border-right: none;
-  }
-
-  /* Bannière centrale titre */
-  .bk-cover-hero {
-    background: #0b2a4a !important;
-    color: #ffffff !important;
+  /* Bandeau bleu clair Titre + Classe + Semestre + Licence (Row 1) */
+  .bk-cover-header-band {
+    background: #b5c9e2 !important;
+    border-bottom: 1pt solid #5b84b1;
+    padding: 6.5mm 7mm 4mm 7mm;
     text-align: center;
-    padding: 7.5mm 8mm;
-    border-top: 2.2pt solid #b8934a;
-    border-bottom: 2.2pt solid #b8934a;
-    position: relative;
-  }
-
-  .bk-cover-kicker {
-    font-size: 7.8pt;
-    font-weight: 700;
-    letter-spacing: 1.6px;
-    text-transform: uppercase;
-    color: #e2c587;
-    margin-bottom: 2.5mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    flex-shrink: 0;
   }
 
   .bk-cover-title {
-    font-family: 'Playfair Display', Georgia, serif;
-    font-size: 27pt;
+    font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    font-size: 24pt;
     font-weight: 800;
-    letter-spacing: 1.4px;
+    letter-spacing: 1.2px;
     color: #ffffff;
-    line-height: 1.12;
+    line-height: 1.15;
     margin: 0;
     text-transform: uppercase;
   }
 
-  .bk-cover-gold-rule {
-    width: 42mm;
-    height: 1.2pt;
-    background: #b8934a;
-    margin: 3.5mm auto;
+  .bk-cover-classe {
+    font-size: 14.5pt;
+    font-weight: 800;
+    color: #0b5394;
+    margin-top: 2mm;
+    letter-spacing: 0.4px;
   }
 
-  .bk-cover-grade-term {
+  .bk-cover-term {
     font-size: 13pt;
     font-weight: 700;
-    color: #f1f5f9;
-    letter-spacing: 0.8px;
+    color: #0b5394;
+    margin-top: 1mm;
   }
 
-  .bk-cover-year {
-    font-size: 9.5pt;
-    font-weight: 500;
-    color: #cbd5e1;
-    margin-top: 1.5mm;
-    letter-spacing: 0.5px;
-  }
-
-  /* Cartes structurées Page de garde */
-  .bk-cover-card {
-    border: 0.9pt solid #0b2a4a;
-    background: #ffffff;
-    break-inside: avoid;
-    page-break-inside: avoid;
-  }
-
-  .bk-cover-card-head {
-    background: #0b2a4a !important;
-    color: #ffffff !important;
-    padding: 2mm 4.5mm;
-    font-size: 8.5pt;
+  .bk-cover-license-row {
+    display: flex;
+    justify-content: flex-start;
+    align-items: center;
+    gap: 4mm;
+    margin-top: 4.5mm;
+    direction: rtl;
+    font-family: 'Cairo', 'Tahoma', sans-serif;
+    color: #0b5394;
+    font-size: 10pt;
     font-weight: 700;
-    letter-spacing: 1.1px;
-    text-transform: uppercase;
-    display: flex;
-    justify-content: space-between;
+  }
+
+  .bk-license-pipe-digits {
+    display: inline-flex;
     align-items: center;
+    gap: 1.4mm;
+    direction: rtl;
+    font-variant-numeric: tabular-nums;
   }
 
-  .bk-cover-card-head.bk-head-secondary {
-    background: #155387 !important;
+  .bk-license-pipe-sep {
+    opacity: 0.7;
+    font-weight: 400;
   }
 
-  .bk-student-body {
-    padding: 4.5mm 5mm;
+  /* Rangées Élève & École (2 colonnes fidèles à l'exemplaire) */
+  .bk-cover-row {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6mm;
+    width: 100%;
+    border-bottom: 1pt solid #5b84b1;
   }
 
-  .bk-student-fields {
+  .bk-cover-row.bk-row-student {
+    flex: 1.18;
+  }
+
+  .bk-cover-row.bk-row-school {
     flex: 1;
+    border-bottom: none;
+  }
+
+  .bk-cover-sidebar {
+    width: 47mm;
+    flex-shrink: 0;
+    background: #b5c9e2 !important;
+    border-right: 1pt solid #5b84b1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4mm;
+  }
+
+  .bk-cover-sidebar-label {
+    font-size: 22pt;
+    font-weight: 800;
+    color: #0066a4;
+    letter-spacing: 0.4px;
+    text-align: center;
+  }
+
+  .bk-cover-main {
+    flex: 1;
+    background: #ffffff;
+    padding: 7mm 7.5mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
     min-width: 0;
   }
 
-  .bk-field-row {
+  .bk-cover-year-heading {
+    text-align: center;
+    font-size: 13.5pt;
+    font-weight: 800;
+    color: #0b5394;
+    margin: 0 0 3.5mm 0;
+    letter-spacing: 0.3px;
+  }
+
+  /* Cadre interne Élève (Photo à gauche + Informations à droite) */
+  .bk-student-box {
+    border: 1pt solid #5b84b1;
     display: flex;
-    align-items: baseline;
-    gap: 3mm;
-    padding: 2mm 0;
-    border-bottom: 0.5pt solid #e2e8f0;
-  }
-  .bk-field-row:last-child {
-    border-bottom: none;
-    padding-bottom: 0;
-  }
-  .bk-field-row:first-child {
-    padding-top: 0;
+    width: 100%;
+    min-height: 66mm;
+    background: #ffffff;
   }
 
-  .bk-field-label {
-    font-size: 8.5pt;
-    font-weight: 600;
-    color: #64748b;
-    width: 34mm;
+  .bk-student-photo-pane {
+    width: 46mm;
     flex-shrink: 0;
+    background: #eef4fb !important;
+    border-right: 1pt solid #5b84b1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+    padding: 3mm;
   }
 
-  .bk-field-val {
-    font-size: 10pt;
+  .bk-student-photo-pane img {
+    width: 100%;
+    height: 100%;
+    max-height: 60mm;
+    object-fit: cover;
+    display: block;
+    border: 0.6pt solid #94b3ce;
+    background: #ffffff;
+  }
+
+  .bk-student-photo-placeholder {
+    text-align: center;
+    color: #0b5394;
+    font-size: 9pt;
     font-weight: 600;
-    color: #0f172a;
+  }
+
+  .bk-student-info-pane {
     flex: 1;
+    padding: 6mm 6.5mm;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6mm;
+    min-width: 0;
+  }
+
+  .bk-student-line {
+    font-size: 10.8pt;
+    color: #0b5394;
+    line-height: 1.4;
     word-break: break-word;
   }
 
-  .bk-field-val.bk-val-name {
-    font-size: 13pt;
+  .bk-student-line strong {
     font-weight: 800;
-    color: #0b2a4a;
+    color: #0b5394;
   }
 
-  .bk-photo-frame {
-    width: 29mm;
-    height: 36.5mm;
-    border: 1pt solid #0b2a4a;
-    padding: 1.2mm;
-    background: #ffffff;
-    flex-shrink: 0;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .bk-photo-inner {
-    width: 100%;
-    height: 100%;
-    background: #f1f5f9;
-    border: 0.5pt solid #cbd5e1;
-    overflow: hidden;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .bk-photo-inner img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    display: block;
-  }
-
-  /* Bandeau repères académiques */
-  .bk-overview-strip {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    border: 0.8pt solid #c4d4e4;
-    background: #f4f7fa !important;
-  }
-
-  .bk-overview-cell {
-    padding: 3mm 3.5mm;
-    text-align: center;
-    border-right: 0.6pt solid #c4d4e4;
-  }
-  .bk-overview-cell:last-child {
-    border-right: none;
-  }
-
-  .bk-overview-k {
-    font-size: 7.2pt;
+  .bk-student-line-val {
+    color: #0f172a;
     font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.7px;
-    color: #475569;
-    margin-bottom: 1mm;
   }
 
-  .bk-overview-v {
-    font-size: 9pt;
-    font-weight: 700;
-    color: #0b2a4a;
-  }
-
-  /* Carte Établissement */
-  .bk-school-grid {
-    padding: 4mm 5mm;
-    display: grid;
-    grid-template-columns: 1.35fr 1fr;
-    gap: 5mm;
-    font-size: 9pt;
-    line-height: 1.5;
-  }
-
-  .bk-school-col-right {
-    border-left: 0.6pt solid #dbe5ef;
-    padding-left: 5mm;
-  }
-
-  .bk-school-line {
-    margin-bottom: 1.5mm;
-  }
-  .bk-school-line:last-child {
-    margin-bottom: 0;
-  }
-
-  .bk-cover-foot {
-    border-top: 0.75pt solid #d4e0ec;
-    padding-top: 2.5mm;
+  /* Informations École (Section inférieure) */
+  .bk-school-list {
     display: flex;
-    justify-content: space-between;
-    align-items: center;
-    font-size: 7.8pt;
-    color: #64748b;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5.5mm;
+  }
+
+  .bk-school-item {
+    font-size: 10.5pt;
+    font-weight: 700;
+    color: #0b4c6f;
+    line-height: 1.45;
+    word-break: break-word;
+  }
+
+  .bk-school-item-label {
+    font-weight: 800;
+    color: #0b4c6f;
+  }
+
+  .bk-school-item-val {
+    font-weight: 700;
+    color: #0b4c6f;
+  }
+
+  .bk-dotted-fill {
+    display: inline-block;
+    min-width: 48mm;
+    border-bottom: 1.2pt dotted #0b4c6f;
+    vertical-align: baseline;
   }
 
   /* ── EN-TÊTE & PIED DE PAGE INTÉRIEURS ── */
@@ -1425,8 +1330,11 @@ export function generateBookletPrintHtml(
         .map(plan => {
           if (plan.kind === 'cover') {
             const photoSrc = booklet.photoUrl ? convertGoogleDriveUrl(booklet.photoUrl) : '';
-            const licenseHtml = licenseDigits
-              .map(d => `<span class="bk-license-digit">${escapeHtml(d)}</span>`)
+            const licensePipedHtml = licenseDigits
+              .map(
+                (d, idx) =>
+                  `${idx > 0 ? '<span class="bk-license-pipe-sep">|</span>' : ''}<span>${escapeHtml(d)}</span>`
+              )
               .join('');
 
             const logosBarHtml = COVER_PAGE_LOGOS.map(
@@ -1446,142 +1354,86 @@ export function generateBookletPrintHtml(
             return `
               <div class="bk-sheet bk-cover-sheet">
                 <div class="bk-page-inner">
-                  <div class="bk-cover-outer">
-                    <div class="bk-cover-inner">
-                      <span class="bk-corner bk-corner-tl"></span>
-                      <span class="bk-corner bk-corner-tr"></span>
-                      <span class="bk-corner bk-corner-bl"></span>
-                      <span class="bk-corner bk-corner-br"></span>
+                  <div class="bk-cover-frame">
+                    <!-- 1. Bandeau des 3 logos officiels côte à côte -->
+                    <div class="bk-cover-logos-bar">
+                      ${logosBarHtml}
+                    </div>
 
-                      <!-- 1. En-tête officiel : 3 Logos côte à côte + Établissement + Licence -->
+                    <!-- 2. En-tête bleu clair : LIVRET SCOLAIRE / Classe / Semestre / رقم الترخيص -->
+                    <div class="bk-cover-header-band">
                       <div>
-                        <div class="bk-cover-logos-bar">
-                          ${logosBarHtml}
-                        </div>
-                        <div class="bk-cover-inst-row">
-                          <div class="bk-cover-inst-text">
-                            <div class="bk-cover-inst-name">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</div>
-                            <div class="bk-cover-inst-sub">École du Monde de l'IB · Programme d'Éducation Intermédiaire (PEI)</div>
-                          </div>
-                          <div class="bk-license-box">
-                            <span class="bk-license-label">رقم الترخيص</span>
-                            <div class="bk-license-grid">${licenseHtml}</div>
-                          </div>
-                        </div>
+                        <h1 class="bk-cover-title">LIVRET SCOLAIRE</h1>
+                        <div class="bk-cover-classe">${escapeHtml(gradeDisplay)}</div>
+                        <div class="bk-cover-term">${escapeHtml(termLabel)}</div>
                       </div>
-
-                      <!-- 2. Bannière centrale Titre Officiel -->
-                      <div class="bk-cover-hero">
-                        <div class="bk-cover-kicker">Baccalauréat International · Bulletin Officiel d'Évaluation</div>
-                        <h1 class="bk-cover-title">Livret Scolaire</h1>
-                        <div class="bk-cover-gold-rule"></div>
-                        <div class="bk-cover-grade-term">${escapeHtml(gradeClean)} &nbsp;·&nbsp; ${escapeHtml(termLabel)}</div>
-                        <div class="bk-cover-year">Année scolaire : ${escapeHtml(schoolYear)}</div>
+                      <div class="bk-cover-license-row">
+                        <span>رقم الترخيص</span>
+                        <span class="bk-license-pipe-digits">${licensePipedHtml}</span>
                       </div>
+                    </div>
 
-                      <!-- 3. Dossier de l'Élève -->
-                      <div class="bk-cover-card">
-                        <div class="bk-cover-card-head">
-                          <span>Dossier de l'Élève</span>
-                          <span style="font-weight: 500; opacity: 0.85; letter-spacing: 0.4px;">${escapeHtml(gradeDisplay)}</span>
-                        </div>
-                        <div class="bk-student-body">
-                          <div class="bk-student-fields">
-                            <div class="bk-field-row">
-                              <span class="bk-field-label">Nom et Prénom</span>
-                              <span class="bk-field-val bk-val-name">${escapeHtml(booklet.studentName)}</span>
-                            </div>
-                            <div class="bk-field-row">
-                              <span class="bk-field-label">Né(e) le</span>
-                              <span class="bk-field-val">${escapeHtml(booklet.birthDate || '—')}</span>
-                            </div>
-                            <div class="bk-field-row">
-                              <span class="bk-field-label">Classe / Niveau</span>
-                              <span class="bk-field-val">${escapeHtml(gradeDisplay)}</span>
-                            </div>
+                    <!-- 3. Section Élève (Colonne gauche bleue + Photo à gauche / Infos à droite) -->
+                    <div class="bk-cover-row bk-row-student">
+                      <div class="bk-cover-sidebar">
+                        <span class="bk-cover-sidebar-label">Élève</span>
+                      </div>
+                      <div class="bk-cover-main">
+                        <div class="bk-cover-year-heading">Année scolaire : ${escapeHtml(schoolYear)}</div>
+                        <div class="bk-student-box">
+                          <div class="bk-student-photo-pane">
                             ${
-                              booklet.studentNumber
-                                ? `
-                            <div class="bk-field-row">
-                              <span class="bk-field-label">Matricule</span>
-                              <span class="bk-field-val" style="font-variant-numeric: tabular-nums;">${escapeHtml(booklet.studentNumber)}</span>
-                            </div>`
-                                : ''
+                              photoSrc
+                                ? `<img src="${escapeHtml(photoSrc)}" alt="${escapeHtml(booklet.studentName)}" referrerpolicy="no-referrer" />`
+                                : `<div class="bk-student-photo-placeholder">Photo de l'élève</div>`
                             }
-                            <div class="bk-field-row">
-                              <span class="bk-field-label">Période</span>
-                              <span class="bk-field-val">${escapeHtml(termLabel)} — ${escapeHtml(schoolYear)}</span>
-                            </div>
                           </div>
-
-                          <div class="bk-photo-frame">
-                            <div class="bk-photo-inner">
-                              ${
-                                photoSrc
-                                  ? `<img src="${escapeHtml(photoSrc)}" alt="${escapeHtml(booklet.studentName)}" referrerpolicy="no-referrer" />`
-                                  : `
-                                <div style="text-align: center; padding: 3mm; color: #64748b;">
-                                  <div style="width: 11mm; height: 11mm; margin: 0 auto 2mm; border-radius: 50%; background: #dbe5ef; color: #0b2a4a; font-weight: 800; font-size: 13pt; display: flex; align-items: center; justify-content: center;">
-                                    ${escapeHtml(booklet.studentName?.charAt(0) || 'E')}
-                                  </div>
-                                  <span style="font-size: 7pt; display: block; font-weight: 600;">Photo élève</span>
-                                </div>`
-                              }
+                          <div class="bk-student-info-pane">
+                            <div class="bk-student-line">
+                              <strong>Nom et Prénom : </strong>
+                              <span class="bk-student-line-val">${escapeHtml(booklet.studentName)}</span>
+                            </div>
+                            <div class="bk-student-line">
+                              <strong>Né(e) le : </strong>
+                              <span class="bk-student-line-val">${escapeHtml(booklet.birthDate || '....... / ....... / .......')}</span>
+                            </div>
+                            <div class="bk-student-line">
+                              <strong>Classe : </strong>
+                              <span class="bk-student-line-val">${escapeHtml(gradeDisplay)}</span>
                             </div>
                           </div>
                         </div>
                       </div>
+                    </div>
 
-                      <!-- 4. Repères du Programme IB MYP -->
-                      <div class="bk-overview-strip">
-                        <div class="bk-overview-cell">
-                          <div class="bk-overview-k">Programme</div>
-                          <div class="bk-overview-v">IB MYP — PEI</div>
-                        </div>
-                        <div class="bk-overview-cell">
-                          <div class="bk-overview-k">Évaluation critériée</div>
-                          <div class="bk-overview-v">Critères A, B, C, D (/8)</div>
-                        </div>
-                        <div class="bk-overview-cell">
-                          <div class="bk-overview-k">Champs évalués</div>
-                          <div class="bk-overview-v">9 Matières &amp; ATL</div>
-                        </div>
+                    <!-- 4. Section École (Colonne gauche bleue + Coordonnées à droite) -->
+                    <div class="bk-cover-row bk-row-school">
+                      <div class="bk-cover-sidebar">
+                        <span class="bk-cover-sidebar-label">École</span>
                       </div>
-
-                      <!-- 5. Coordonnées de l'Établissement -->
-                      <div class="bk-cover-card">
-                        <div class="bk-cover-card-head bk-head-secondary">
-                          <span>Établissement Scolaire</span>
-                          <span style="font-weight: 500; opacity: 0.85;">Coordonnées officielles</span>
-                        </div>
-                        <div class="bk-school-grid">
-                          <div>
-                            <div class="bk-school-line">
-                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Nom de l'établissement</span>
-                              <strong style="color: #0b2a4a; font-size: 9.5pt;">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</strong>
-                            </div>
-                            <div class="bk-school-line" style="margin-top: 2mm;">
-                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Adresse</span>
-                              <span style="color: #1e293b;">${escapeHtml(booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address)}</span>
-                            </div>
+                      <div class="bk-cover-main">
+                        <div class="bk-school-list">
+                          <div class="bk-school-item">
+                            <span class="bk-school-item-label">Nom : </span>
+                            <span class="bk-school-item-val">${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</span>
                           </div>
-                          <div class="bk-school-col-right">
-                            <div class="bk-school-line">
-                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Téléphone</span>
-                              <span style="color: #0f172a; font-weight: 600; font-variant-numeric: tabular-nums;">${escapeHtml(booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone)}</span>
-                            </div>
-                            <div class="bk-school-line" style="margin-top: 2mm;">
-                              <span style="color: #64748b; font-weight: 600; font-size: 8pt; display: block;">Site web</span>
-                              <span style="color: #155387; font-weight: 600;">${escapeHtml(booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website)}</span>
-                            </div>
+                          <div class="bk-school-item">
+                            <span class="bk-school-item-label">Adresse : </span>
+                            <span class="bk-school-item-val">${escapeHtml(booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address)}</span>
+                          </div>
+                          <div class="bk-school-item">
+                            <span class="bk-school-item-label">Tél : </span>
+                            <span class="bk-school-item-val" style="font-variant-numeric: tabular-nums;">${escapeHtml(booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone)}</span>
+                          </div>
+                          <div class="bk-school-item">
+                            <span class="bk-school-item-label">Site web : </span>
+                            <span class="bk-school-item-val">${escapeHtml(booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website)}</span>
+                          </div>
+                          <div class="bk-school-item">
+                            <span class="bk-school-item-label">Nom de l'enseignant(e) titulaire : </span>
+                            <span class="bk-dotted-fill"></span>
                           </div>
                         </div>
-                      </div>
-
-                      <!-- 6. Pied de couverture -->
-                      <div class="bk-cover-foot">
-                        <span>Document officiel · ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}</span>
-                        <span style="font-weight: 700; color: #0b2a4a;">Couverture</span>
                       </div>
                     </div>
                   </div>
@@ -2073,230 +1925,141 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
           return (
             <div key={`cover-${pageIdx}`} className="bk-sheet bk-cover-sheet">
               <div className="bk-page-inner">
-                <div className="bk-cover-outer">
-                  <div className="bk-cover-inner">
-                    <span className="bk-corner bk-corner-tl" />
-                    <span className="bk-corner bk-corner-tr" />
-                    <span className="bk-corner bk-corner-bl" />
-                    <span className="bk-corner bk-corner-br" />
+                <div className="bk-cover-frame">
+                  {/* 1. Bandeau des 3 logos officiels côte à côte */}
+                  <div className="bk-cover-logos-bar">
+                    {COVER_PAGE_LOGOS.map((logo, idx) => (
+                      <React.Fragment key={logo.id}>
+                        {idx > 0 && <div className="bk-logo-sep" />}
+                        <div className="bk-logo-slot">
+                          <img
+                            src={logo.url}
+                            alt={logo.alt}
+                            referrerPolicy="no-referrer"
+                            onError={e => {
+                              const img = e.currentTarget;
+                              if (!img.dataset.fb) {
+                                img.dataset.fb = '1';
+                                img.src = logo.fallbackUrl;
+                              } else if (img.dataset.fb === '1') {
+                                img.dataset.fb = '2';
+                                img.src = logo.proxyUrl;
+                              }
+                            }}
+                          />
+                        </div>
+                      </React.Fragment>
+                    ))}
+                  </div>
 
-                    {/* 1. Bandeau des 3 logos officiels côte à côte */}
+                  {/* 2. En-tête bleu clair : LIVRET SCOLAIRE / Classe / Semestre / رقم الترخيص */}
+                  <div className="bk-cover-header-band">
                     <div>
-                      <div className="bk-cover-logos-bar">
-                        {COVER_PAGE_LOGOS.map((logo, idx) => (
-                          <React.Fragment key={logo.id}>
-                            {idx > 0 && <div className="bk-logo-sep" />}
-                            <div className="bk-logo-slot">
-                              <img
-                                src={logo.url}
-                                alt={logo.alt}
-                                referrerPolicy="no-referrer"
-                                onError={e => {
-                                  const img = e.currentTarget;
-                                  if (!img.dataset.fb) {
-                                    img.dataset.fb = '1';
-                                    img.src = logo.fallbackUrl;
-                                  } else if (img.dataset.fb === '1') {
-                                    img.dataset.fb = '2';
-                                    img.src = logo.proxyUrl;
-                                  }
-                                }}
-                              />
-                            </div>
+                      <h1 className="bk-cover-title">LIVRET SCOLAIRE</h1>
+                      <div className="bk-cover-classe">{gradeDisplay}</div>
+                      <div className="bk-cover-term">{termLabel}</div>
+                    </div>
+                    <div className="bk-cover-license-row">
+                      <span>رقم الترخيص</span>
+                      <span className="bk-license-pipe-digits">
+                        {licenseDigits.map((digit, idx) => (
+                          <React.Fragment key={idx}>
+                            {idx > 0 && <span className="bk-license-pipe-sep">|</span>}
+                            <span>{digit}</span>
                           </React.Fragment>
                         ))}
-                      </div>
-
-                      <div className="bk-cover-inst-row">
-                        <div className="bk-cover-inst-text">
-                          <div className="bk-cover-inst-name">
-                            {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}
-                          </div>
-                          <div className="bk-cover-inst-sub">
-                            École du Monde de l'IB · Programme d'Éducation Intermédiaire (PEI)
-                          </div>
-                        </div>
-
-                        <div className="bk-license-box">
-                          <span className="bk-license-label">رقم الترخيص</span>
-                          <div className="bk-license-grid">
-                            {licenseDigits.map((digit, i) => (
-                              <span key={i} className="bk-license-digit">
-                                {digit}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      </div>
+                      </span>
                     </div>
+                  </div>
 
-                    {/* 2. Bannière Titre Officiel */}
-                    <div className="bk-cover-hero">
-                      <div className="bk-cover-kicker">
-                        Baccalauréat International · Bulletin Officiel d'Évaluation
-                      </div>
-                      <h1 className="bk-cover-title">Livret Scolaire</h1>
-                      <div className="bk-cover-gold-rule" />
-                      <div className="bk-cover-grade-term">
-                        {gradeClean} &nbsp;·&nbsp; {termLabel}
-                      </div>
-                      <div className="bk-cover-year">Année scolaire : {schoolYear}</div>
+                  {/* 3. Section Élève (Colonne gauche bleue + Photo à gauche / Infos à droite) */}
+                  <div className="bk-cover-row bk-row-student">
+                    <div className="bk-cover-sidebar">
+                      <span className="bk-cover-sidebar-label">Élève</span>
                     </div>
-
-                    {/* 3. Dossier de l'Élève */}
-                    <div className="bk-cover-card">
-                      <div className="bk-cover-card-head">
-                        <span>Dossier de l'Élève</span>
-                        <span style={{ fontWeight: 500, opacity: 0.85, letterSpacing: '0.4px' }}>
-                          {gradeDisplay}
-                        </span>
-                      </div>
-                      <div className="bk-student-body">
-                        <div className="bk-student-fields">
-                          <div className="bk-field-row">
-                            <span className="bk-field-label">Nom et Prénom</span>
-                            <span className="bk-field-val bk-val-name">{booklet.studentName}</span>
-                          </div>
-                          <div className="bk-field-row">
-                            <span className="bk-field-label">Né(e) le</span>
-                            <span className="bk-field-val">{booklet.birthDate || '—'}</span>
-                          </div>
-                          <div className="bk-field-row">
-                            <span className="bk-field-label">Classe / Niveau</span>
-                            <span className="bk-field-val">{gradeDisplay}</span>
-                          </div>
-                          {booklet.studentNumber && (
-                            <div className="bk-field-row">
-                              <span className="bk-field-label">Matricule</span>
-                              <span className="bk-field-val" style={{ fontVariantNumeric: 'tabular-nums' }}>
-                                {booklet.studentNumber}
-                              </span>
-                            </div>
-                          )}
-                          <div className="bk-field-row">
-                            <span className="bk-field-label">Période</span>
-                            <span className="bk-field-val">
-                              {termLabel} — {schoolYear}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="bk-photo-frame">
-                          <div className="bk-photo-inner">
-                            {photoSrc ? (
-                              <img
-                                src={photoSrc}
-                                alt={booklet.studentName}
-                                referrerPolicy="no-referrer"
-                                onError={e => {
-                                  const match = booklet.photoUrl?.match(
-                                    /(?:drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=|thumbnail\?id=)|lh3\.googleusercontent\.com\/d\/)([a-zA-Z0-9_-]{20,})/i
-                                  );
-                                  if (match && match[1]) {
-                                    const fallbackUrl = `https://drive.google.com/thumbnail?id=${match[1]}&sz=w1000`;
-                                    if (e.currentTarget.src !== fallbackUrl) {
-                                      e.currentTarget.src = fallbackUrl;
-                                      return;
-                                    }
+                    <div className="bk-cover-main">
+                      <div className="bk-cover-year-heading">Année scolaire : {schoolYear}</div>
+                      <div className="bk-student-box">
+                        <div className="bk-student-photo-pane">
+                          {photoSrc ? (
+                            <img
+                              src={photoSrc}
+                              alt={booklet.studentName}
+                              referrerPolicy="no-referrer"
+                              onError={e => {
+                                const match = booklet.photoUrl?.match(
+                                  /(?:drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=|thumbnail\?id=)|lh3\.googleusercontent\.com\/d\/)([a-zA-Z0-9_-]{20,})/i
+                                );
+                                if (match && match[1]) {
+                                  const fallbackUrl = `https://drive.google.com/thumbnail?id=${match[1]}&sz=w1000`;
+                                  if (e.currentTarget.src !== fallbackUrl) {
+                                    e.currentTarget.src = fallbackUrl;
+                                    return;
                                   }
-                                  e.currentTarget.style.display = 'none';
-                                }}
-                              />
-                            ) : (
-                              <div style={{ textAlign: 'center', padding: '3mm', color: '#64748b' }}>
-                                <div
-                                  style={{
-                                    width: '11mm',
-                                    height: '11mm',
-                                    margin: '0 auto 2mm',
-                                    borderRadius: '50%',
-                                    background: '#dbe5ef',
-                                    color: '#0b2a4a',
-                                    fontWeight: 800,
-                                    fontSize: '13pt',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                  }}
-                                >
-                                  {booklet.studentName?.charAt(0) || 'E'}
-                                </div>
-                                <span style={{ fontSize: '7pt', display: 'block', fontWeight: 600 }}>
-                                  Photo élève
-                                </span>
-                              </div>
-                            )}
+                                }
+                                e.currentTarget.style.display = 'none';
+                              }}
+                            />
+                          ) : (
+                            <div className="bk-student-photo-placeholder">Photo de l'élève</div>
+                          )}
+                        </div>
+                        <div className="bk-student-info-pane">
+                          <div className="bk-student-line">
+                            <strong>Nom et Prénom : </strong>
+                            <span className="bk-student-line-val">{booklet.studentName}</span>
+                          </div>
+                          <div className="bk-student-line">
+                            <strong>Né(e) le : </strong>
+                            <span className="bk-student-line-val">
+                              {booklet.birthDate || '....... / ....... / .......'}
+                            </span>
+                          </div>
+                          <div className="bk-student-line">
+                            <strong>Classe : </strong>
+                            <span className="bk-student-line-val">{gradeDisplay}</span>
                           </div>
                         </div>
                       </div>
                     </div>
+                  </div>
 
-                    {/* 4. Repères du Programme IB MYP */}
-                    <div className="bk-overview-strip">
-                      <div className="bk-overview-cell">
-                        <div className="bk-overview-k">Programme</div>
-                        <div className="bk-overview-v">IB MYP — PEI</div>
-                      </div>
-                      <div className="bk-overview-cell">
-                        <div className="bk-overview-k">Évaluation critériée</div>
-                        <div className="bk-overview-v">Critères A, B, C, D (/8)</div>
-                      </div>
-                      <div className="bk-overview-cell">
-                        <div className="bk-overview-k">Champs évalués</div>
-                        <div className="bk-overview-v">9 Matières &amp; ATL</div>
-                      </div>
+                  {/* 4. Section École (Colonne gauche bleue + Coordonnées à droite) */}
+                  <div className="bk-cover-row bk-row-school">
+                    <div className="bk-cover-sidebar">
+                      <span className="bk-cover-sidebar-label">École</span>
                     </div>
-
-                    {/* 5. Coordonnées de l'Établissement */}
-                    <div className="bk-cover-card">
-                      <div className="bk-cover-card-head bk-head-secondary">
-                        <span>Établissement Scolaire</span>
-                        <span style={{ fontWeight: 500, opacity: 0.85 }}>Coordonnées officielles</span>
-                      </div>
-                      <div className="bk-school-grid">
-                        <div>
-                          <div className="bk-school-line">
-                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
-                              Nom de l'établissement
-                            </span>
-                            <strong style={{ color: '#0b2a4a', fontSize: '9.5pt' }}>
-                              {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}
-                            </strong>
-                          </div>
-                          <div className="bk-school-line" style={{ marginTop: '2mm' }}>
-                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
-                              Adresse
-                            </span>
-                            <span style={{ color: '#1e293b' }}>
-                              {booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address}
-                            </span>
-                          </div>
+                    <div className="bk-cover-main">
+                      <div className="bk-school-list">
+                        <div className="bk-school-item">
+                          <span className="bk-school-item-label">Nom : </span>
+                          <span className="bk-school-item-val">
+                            {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}
+                          </span>
                         </div>
-                        <div className="bk-school-col-right">
-                          <div className="bk-school-line">
-                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
-                              Téléphone
-                            </span>
-                            <span style={{ color: '#0f172a', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                              {booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone}
-                            </span>
-                          </div>
-                          <div className="bk-school-line" style={{ marginTop: '2mm' }}>
-                            <span style={{ color: '#64748b', fontWeight: 600, fontSize: '8pt', display: 'block' }}>
-                              Site web
-                            </span>
-                            <span style={{ color: '#155387', fontWeight: 600 }}>
-                              {booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website}
-                            </span>
-                          </div>
+                        <div className="bk-school-item">
+                          <span className="bk-school-item-label">Adresse : </span>
+                          <span className="bk-school-item-val">
+                            {booklet.schoolAddress || DEFAULT_SCHOOL_INFO.address}
+                          </span>
+                        </div>
+                        <div className="bk-school-item">
+                          <span className="bk-school-item-label">Tél : </span>
+                          <span className="bk-school-item-val" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                            {booklet.schoolPhone || DEFAULT_SCHOOL_INFO.phone}
+                          </span>
+                        </div>
+                        <div className="bk-school-item">
+                          <span className="bk-school-item-label">Site web : </span>
+                          <span className="bk-school-item-val">
+                            {booklet.schoolWebsite || DEFAULT_SCHOOL_INFO.website}
+                          </span>
+                        </div>
+                        <div className="bk-school-item">
+                          <span className="bk-school-item-label">Nom de l'enseignant(e) titulaire : </span>
+                          <span className="bk-dotted-fill" />
                         </div>
                       </div>
-                    </div>
-
-                    {/* 6. Pied de couverture */}
-                    <div className="bk-cover-foot">
-                      <span>Document officiel · {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}</span>
-                      <span style={{ fontWeight: 700, color: '#0b2a4a' }}>Couverture</span>
                     </div>
                   </div>
                 </div>

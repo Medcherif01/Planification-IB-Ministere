@@ -729,6 +729,9 @@ export async function importStudentScoresFromOnlineEvaluations(
 
 /**
  * Génère une observation officielle pour le livret scolaire avec l'IA Gemini
+ * strictement basée sur les résultats des deux tableaux :
+ * 1) Critères Initiaux — Compétences Approches de l'Apprentissage (ATL)
+ * 2) Notes par Critère IB (A, B, C, D), Seuil /32 et Note Finale
  */
 export async function generateBookletObservationWithAI(params: {
   studentName: string;
@@ -736,69 +739,184 @@ export async function generateBookletObservationWithAI(params: {
   subject: string;
   teacherName?: string;
   criteriaScores: { A?: number | null; B?: number | null; C?: number | null; D?: number | null };
+  criteriaDetails?: {
+    A?: { name: string; t1?: number | null; t2?: number | null; final?: number | null };
+    B?: { name: string; t1?: number | null; t2?: number | null; final?: number | null };
+    C?: { name: string; t1?: number | null; t2?: number | null; final?: number | null };
+    D?: { name: string; t1?: number | null; t2?: number | null; final?: number | null };
+  };
+  seuil32?: number | null;
+  finalGrade?: number | null;
   atlRatings?: StudentATLSkillRatings;
   term?: string;
   customGuidance?: string;
 }): Promise<string> {
-  const { studentName, grade, subject, teacherName, criteriaScores, atlRatings, term, customGuidance } = params;
+  const {
+    studentName,
+    grade,
+    subject,
+    teacherName,
+    criteriaScores,
+    criteriaDetails,
+    seuil32,
+    finalGrade,
+    atlRatings,
+    term,
+    customGuidance,
+  } = params;
 
   const isArabic = subject.includes('العربية') || subject.includes('Arabe');
   const isEnglish = subject.includes('Anglais') || subject.includes('English');
+
+  const defaultCritMeta = SUBJECT_CRITERIA_NAMES[subject] || {
+    A: 'Critère A',
+    B: 'Critère B',
+    C: 'Critère C',
+    D: 'Critère D',
+  };
+
+  const formatScore = (val?: number | null) =>
+    typeof val === 'number' && !isNaN(val) ? `${val}/8` : 'Non évalué';
+
+  const atlLabelFr: Record<string, string> = {
+    E: 'E (Excellent)',
+    A: 'A (Acquis)',
+    PA: 'PA (Partiellement Acquis)',
+    I: 'I (Insuffisant)',
+  };
+  const atlLabelEn: Record<string, string> = {
+    E: 'E (Exceeds expectations / Excellent)',
+    A: 'A (Meets expectations / Acquired)',
+    PA: 'PA (Approaching expectations / Partially Acquired)',
+    I: 'I (Below expectations / Insufficient)',
+  };
+  const atlLabelAr: Record<string, string> = {
+    E: 'ممتاز (E)',
+    A: 'مكتسب (A)',
+    PA: 'مكتسب جزئياً (PA)',
+    I: 'غير كافٍ (I)',
+  };
+
+  const scoreA = criteriaDetails?.A?.final ?? criteriaScores.A ?? null;
+  const scoreB = criteriaDetails?.B?.final ?? criteriaScores.B ?? null;
+  const scoreC = criteriaDetails?.C?.final ?? criteriaScores.C ?? null;
+  const scoreD = criteriaDetails?.D?.final ?? criteriaScores.D ?? null;
+
+  const nameA = criteriaDetails?.A?.name || defaultCritMeta.A;
+  const nameB = criteriaDetails?.B?.name || defaultCritMeta.B;
+  const nameC = criteriaDetails?.C?.name || defaultCritMeta.C;
+  const nameD = criteriaDetails?.D?.name || defaultCritMeta.D;
+
+  const computedSeuil =
+    typeof seuil32 === 'number'
+      ? seuil32
+      : (scoreA || 0) + (scoreB || 0) + (scoreC || 0) + (scoreD || 0);
+  const computedFinal =
+    typeof finalGrade === 'number' && finalGrade > 0
+      ? finalGrade
+      : computedSeuil > 0
+      ? calculateIBFinalGrade(computedSeuil)
+      : null;
 
   let prompt = '';
   let systemInstruction = '';
 
   if (isArabic) {
     systemInstruction = `أنت أستاذ خبير في برنامج السنوات المتوسطة (MYP) للبكالوريا الدولية (IB).
-اكتب ملاحظة تقييمية وتربوية رسمية وشخصية لدفتر الدرجات المدرسي (Livret Scolaire PEI) للتلميذ ${studentName}.
+اكتب ملاحظة تقييمية وتربوية رسمية وشخصية لدفتر الدرجات المدرسي (Livret Scolaire PEI) للتلميذ ${studentName} بالاعتماد الحصري والدقيق على نتائج الجدولين المرفقين:
+1) جدول مهارات أساليب التعلم (ATL): التواصل، التعاون، الإدارة الذاتية، البحث، التفكير.
+2) جدول درجات المعايير الأربعة للمادة (A، B، C، D من 8) والمجموع من 32 والدرجة النهائية.
 الشروط الإلزامية:
-1. الكتابة باللغة العربية الفصحى الأنيقة والمهنية (أسلوب التقرير المدرسي الرسمي للبكالوريا الدولية).
-2. إبراز نقاط القوة ومستوى التحكم في معايير المادة الأربعة (الاستماع، القراءة، التحدث، الكتابة) ومهارات التعلم (ATL).
-3. تقديم نصائح تشجيعية وتوجيهية لتحقيق المزيد من التقدم في الفصل القادم.
-4. عدم تكرار الدرجات بالأرقام بشكل جاف، بل تحويلها إلى تقييم نوعي راقٍ وبناء (حوالي 4 إلى 6 أسطر).
-5. عدم استخدام علامات التنسيق بالنجوم (markdown asterisks) أو الأقواس الغريبة.`;
+- الكتابة باللغة العربية الفصحى الرسمية والأنيقة (4 إلى 6 جمل مترابطة في فقرة واحدة، حوالي 65 إلى 90 كلمة).
+- ربط التعليق بصدق وبدقة بالدرجات الفعلية في الجدولين (إبراز المهارات والمعايير القوية وتوجيه نصيحة بناءة للمعايير أو مهارات ATL الأقل مستوى إن وُجدت).
+- عدم سرد الأرقام بشكل جاف أو آلي، بل صياغتها في تقييم نوعي تربوي راقٍ ومشجع.
+- عدم استخدام النقاط أو الرموز أو النجوم (لا markdown).`;
 
     prompt = `التلميذ: ${studentName}
 الصف: ${grade}
 المادة: ${subject}
-الفصل: ${term || 'الفصل الأول'}
+الفصل: ${term || 'Semestre 1'}
 الأستاذ: ${teacherName || ''}
-درجات المعايير (من 8): الاستماع=${criteriaScores.A ?? 'جيد'}، القراءة=${criteriaScores.B ?? 'جيد'}، التحدث=${criteriaScores.C ?? 'جيد'}، الكتابة=${criteriaScores.D ?? 'جيد'}.
-${customGuidance ? `توجيه خاص من الأستاذ: ${customGuidance}` : ''}`;
+
+الجدول 1 — مهارات أساليب التعلم (ATL):
+- التواصل (Communication): ${atlLabelAr[atlRatings?.communication || 'A'] || 'مكتسب (A)'}
+- التعاون (Collaboration): ${atlLabelAr[atlRatings?.collaboration || 'A'] || 'مكتسب (A)'}
+- الإدارة الذاتية (Autogestion): ${atlLabelAr[atlRatings?.autogestion || 'A'] || 'مكتسب (A)'}
+- البحث (Recherche): ${atlLabelAr[atlRatings?.recherche || 'A'] || 'مكتسب (A)'}
+- التفكير (Réflexion): ${atlLabelAr[atlRatings?.reflexion || 'A'] || 'مكتسب (A)'}
+
+الجدول 2 — درجات المعايير IB والدرجة النهائية:
+- المعيار A (${nameA}): ${formatScore(scoreA)}
+- المعيار B (${nameB}): ${formatScore(scoreB)}
+- المعيار C (${nameC}): ${formatScore(scoreC)}
+- المعيار D (${nameD}): ${formatScore(scoreD)}
+- المجموع (Seuil /32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'غير محدد'}
+- الدرجة النهائية IB: ${computedFinal ? `${computedFinal}/7` : 'غير محددة'}
+${customGuidance ? `\nتوجيه إضافي من الأستاذ: ${customGuidance}` : ''}`;
   } else if (isEnglish) {
     systemInstruction = `You are an expert International Baccalaureate (IB) Middle Years Programme (MYP) educator.
-Write a formal, comprehensive, encouraging, and personalized narrative observation for the official IB MYP Student Report Card (Livret Scolaire) for ${studentName}.
-CRITICAL MANDATORY RULES:
-1. Write 100% in professional English.
-2. Synthesize student performance across the 4 IB criteria (Listening, Reading, Speaking, Writing) and ATL skills (Communication, Self-management, Collaboration, Research, Thinking).
-3. Balance praise for strengths, active engagement in class, analytical progress, with constructive guidance for continued excellence.
-4. Keep the text between 4 and 7 lines of fluent, elegant prose (no bullet points, no markdown asterisks).`;
+Write a formal, personalized, accurate narrative observation for the official IB MYP Student Report Card for ${studentName}, grounded strictly in the student's actual performance across BOTH tables provided:
+1) Table 1 — Approaches to Learning (ATL) Skills (Communication, Collaboration, Self-management, Research, Thinking).
+2) Table 2 — IB Subject Criteria (A, B, C, D out of 8), Total Boundary (/32), and Final IB Grade.
+MANDATORY RULES:
+- Write 100% in polished, professional English (one fluent paragraph of 4 to 6 sentences, approx. 65 to 95 words).
+- Reflect the exact levels shown in both tables honestly and constructively: celebrate high-scoring criteria and strong ATL skills (E/A), and give clear, encouraging guidance for any lower criteria scores or developing ATL areas (PA/I).
+- Do not list raw numbers mechanically; translate both tables into cohesive, authentic educational commentary.
+- Plain prose only: no bullet points, no markdown asterisks, no quotation marks.`;
 
     prompt = `Student: ${studentName}
 Class: ${grade}
 Subject: ${subject}
-Term: ${term || 'Term 1'}
+Term: ${term || 'Semestre 1'}
 Teacher: ${teacherName || ''}
-Criteria scores (out of 8): Criterion A=${criteriaScores.A ?? 7}, Criterion B=${criteriaScores.B ?? 7}, Criterion C=${criteriaScores.C ?? 7}, Criterion D=${criteriaScores.D ?? 7}.
-${atlRatings ? `ATL Skills: Communication=${atlRatings.communication}, Collaboration=${atlRatings.collaboration}, Self-management=${atlRatings.autogestion}` : ''}
-${customGuidance ? `Teacher Note: ${customGuidance}` : ''}`;
+
+Table 1 — Approaches to Learning (ATL) Skills:
+- Communication: ${atlLabelEn[atlRatings?.communication || 'A'] || 'A (Acquired)'}
+- Collaboration: ${atlLabelEn[atlRatings?.collaboration || 'A'] || 'A (Acquired)'}
+- Self-management: ${atlLabelEn[atlRatings?.autogestion || 'A'] || 'A (Acquired)'}
+- Research: ${atlLabelEn[atlRatings?.recherche || 'A'] || 'A (Acquired)'}
+- Thinking / Reflection: ${atlLabelEn[atlRatings?.reflexion || 'A'] || 'A (Acquired)'}
+
+Table 2 — IB Criteria Scores & Final Grade:
+- Criterion A (${nameA}): ${formatScore(scoreA)}
+- Criterion B (${nameB}): ${formatScore(scoreB)}
+- Criterion C (${nameC}): ${formatScore(scoreC)}
+- Criterion D (${nameD}): ${formatScore(scoreD)}
+- Total Boundary (/32): ${computedSeuil > 0 ? `${computedSeuil}/32` : 'Not yet graded'}
+- Final IB Grade: ${computedFinal ? `${computedFinal}/7` : 'Not yet graded'}
+${customGuidance ? `\nAdditional teacher guidance: ${customGuidance}` : ''}`;
   } else {
     systemInstruction = `Tu es un enseignant expert du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International (IB).
-Rédige une observation pédagogique officielle, personnalisée, constructive et bienveillante pour le livret scolaire (bulletin officiel IB) de l'élève ${studentName} dans la matière "${subject}".
+Rédige une observation pédagogique officielle, personnalisée, constructive et rigoureuse pour le livret scolaire de ${studentName} en "${subject}", en t'appuyant EXCLUSIVEMENT et FIDÈLEMENT sur les résultats des DEUX tableaux fournis :
+1) Tableau 1 — Critères Initiaux : Compétences Approches de l'Apprentissage (ATL : Communication, Collaboration, Autogestion, Recherche, Réflexion).
+2) Tableau 2 — Notes par Critère IB (A, B, C, D sur 8), Seuil d'attribution (/32) et Note Finale.
 RÈGLES IMPÉRATIVES :
-1. Rédiger en français soutenu et élégant (style bulletin officiel IB d'excellence).
-2. Analyser les progrès de l'élève par rapport aux 4 critères IB de la matière et aux compétences d'approche de l'apprentissage (ATL : communication, recherche, pensée, autogestion, collaboration).
-3. Mettre en valeur l'attitude de chercheur, la rigueur, la participation et donner un conseil précis pour le prochain trimestre.
-4. Longueur : 4 à 6 phrases fluides (environ 60 à 90 mots), sans puces, sans astérisques markdown ni listes de notes brutes.`;
+- Rédiger en français soutenu, naturel et bienveillant (un seul paragraphe fluide de 4 à 6 phrases, environ 65 à 95 mots).
+- Traduire fidèlement le niveau réel des deux tableaux : valoriser les critères IB les mieux maîtrisés et les compétences ATL solides (E, A), et formuler un conseil concret et encourageant sur les critères plus fragiles ou les compétences ATL en cours d'acquisition (PA, I).
+- Ne pas réciter mécaniquement la liste chiffrée des notes, mais les synthétiser en appréciation pédagogique nuancée et cohérente avec le niveau final atteint.
+- Texte brut uniquement : aucune puce, aucun astérisque markdown, aucun guillemet encadrant.`;
 
     prompt = `Élève : ${studentName}
 Classe : ${grade}
 Matière : ${subject}
-Période : ${term || '1er trimestre'}
+Période : ${term || 'Semestre 1'}
 Enseignant(e) : ${teacherName || ''}
-Notes critères (/8) : Critère A=${criteriaScores.A ?? 7}, Critère B=${criteriaScores.B ?? 7}, Critère C=${criteriaScores.C ?? 7}, Critère D=${criteriaScores.D ?? 7}.
-${atlRatings ? `Compétences ATL : Communication=${atlRatings.communication}, Collaboration=${atlRatings.collaboration}, Autogestion=${atlRatings.autogestion}, Recherche=${atlRatings.recherche}, Réflexion=${atlRatings.reflexion}` : ''}
-${customGuidance ? `Consigne particulière de l'enseignant : ${customGuidance}` : ''}`;
+
+Tableau 1 — Critères Initiaux (Compétences Approches de l'Apprentissage - ATL) :
+- Communication : ${atlLabelFr[atlRatings?.communication || 'A'] || 'A (Acquis)'}
+- Collaboration : ${atlLabelFr[atlRatings?.collaboration || 'A'] || 'A (Acquis)'}
+- Autogestion : ${atlLabelFr[atlRatings?.autogestion || 'A'] || 'A (Acquis)'}
+- Recherche : ${atlLabelFr[atlRatings?.recherche || 'A'] || 'A (Acquis)'}
+- Réflexion : ${atlLabelFr[atlRatings?.reflexion || 'A'] || 'A (Acquis)'}
+
+Tableau 2 — Notes par Critère IB & Note Finale :
+- Critère A (${nameA}) : ${formatScore(scoreA)}
+- Critère B (${nameB}) : ${formatScore(scoreB)}
+- Critère C (${nameC}) : ${formatScore(scoreC)}
+- Critère D (${nameD}) : ${formatScore(scoreD)}
+- Seuil d'attribution (/32) : ${computedSeuil > 0 ? `${computedSeuil}/32` : 'Non évalué'}
+- Note finale IB : ${computedFinal ? `${computedFinal}/7` : 'Non évaluée'}
+${customGuidance ? `\nConsigne particulière de l'enseignant : ${customGuidance}` : ''}`;
   }
 
   const res = await fetch('/api/generate', {
@@ -808,7 +926,7 @@ ${customGuidance ? `Consigne particulière de l'enseignant : ${customGuidance}` 
       contents: prompt,
       systemInstruction,
       generationConfig: {
-        temperature: 0.7,
+        temperature: 0.65,
       },
     }),
   });
@@ -820,7 +938,6 @@ ${customGuidance ? `Consigne particulière de l'enseignant : ${customGuidance}` 
 
   const data = await res.json();
   const rawText: string = data.text || '';
-  // Clean markdown asterisks and leading/trailing quotes
   return rawText.replace(/\*\*/g, '').replace(/^["']|["']$/g, '').trim();
 }
 
@@ -972,13 +1089,8 @@ export async function syncEvaluationGradeToStudentBooklet(
       ? calculateIBFinalGrade(totalSeuil32)
       : existingSubReport.finalGrade;
 
-    // Transfert automatique des commentaires (appréciation globale ou commentaires par question)
-    const directSubmissionComment = extractCleanCommentFromSubmission(submission);
-    const updatedObservations =
-      imported.combinedObservation ||
-      directSubmissionComment ||
-      existingSubReport.observations ||
-      '';
+    // Ne plus recopier les commentaires bruts des évaluations : conserver uniquement l'observation du livret
+    const updatedObservations = existingSubReport.observations || '';
 
     const cleanTeacher = (
       existingSubReport.teacherName ||
@@ -1201,28 +1313,8 @@ export async function autoSyncGradedEvaluationsToBooklets(
           subChanged = true;
         }
 
-        // Construire les commentaires consolidés
-        let nextObservations = existingSub.observations || '';
-        if (agg.comments.length > 0) {
-          agg.comments.sort((a, b) => b.timestamp - a.timestamp);
-          const unique: { label: string; text: string }[] = [];
-          const seen = new Set<string>();
-          for (const entry of agg.comments) {
-            const k = entry.text.toLowerCase();
-            if (!seen.has(k)) {
-              seen.add(k);
-              unique.push({ label: entry.label, text: entry.text });
-            }
-          }
-          const combined = unique
-            .map(c => (unique.length > 1 ? `[${c.label}] : ${c.text}` : c.text))
-            .join('\n\n');
-
-          if (combined && !nextObservations.trim()) {
-            nextObservations = combined;
-            subChanged = true;
-          }
-        }
+        // Ne plus recopier les commentaires des évaluations dans les observations du livret
+        const nextObservations = existingSub.observations || '';
 
         const nextTeacher = existingSub.teacherName || agg.teacherName || '';
         if (nextTeacher !== existingSub.teacherName) {
