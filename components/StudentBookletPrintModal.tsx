@@ -1,14 +1,15 @@
 import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { StudentBooklet, StudentSubjectReport } from '../types';
 import {
-  BOOKLET_SUBJECTS,
   IB_GRADE_DESCRIPTORS,
   ATL_DESCRIPTORS,
   DEFAULT_SCHOOL_INFO,
   CURRENT_BOOKLET_SCHOOL_YEAR,
   SUBJECT_CRITERIA_NAMES,
   calculateIBFinalGrade,
+  getBookletSubjectsForGrade,
 } from '../services/studentBookletService';
+import { isDPGrade } from '../constants';
 import { convertGoogleDriveUrl } from '../services/studentRosterService';
 import { X, Printer, Download, Award, ChevronLeft, ChevronRight, Layers } from 'lucide-react';
 
@@ -57,6 +58,21 @@ const ORDERED_SUBJECT_ENTRIES: { name: string; isRtl?: boolean; isEnglish?: bool
   { name: 'Éducation physique et sportive' },
   { name: 'Design' },
 ];
+
+const DP_ORDERED_SUBJECT_ENTRIES: { name: string; isRtl?: boolean; isEnglish?: boolean }[] = [
+  { name: 'Langue et littérature' },
+  { name: 'Acquisition de langues – Arabe', isRtl: true },
+  { name: 'Acquisition de langues – Anglais', isEnglish: true },
+  { name: 'Individus et sociétés' },
+  { name: 'Sciences – Biologie' },
+  { name: 'Sciences – Physique Chimie' },
+  { name: 'Mathématiques' },
+  { name: 'Éducation physique et à la santé' },
+];
+
+function getOrderedSubjectEntriesForGrade(grade?: string): { name: string; isRtl?: boolean; isEnglish?: boolean }[] {
+  return isDPGrade(grade) ? DP_ORDERED_SUBJECT_ENTRIES : ORDERED_SUBJECT_ENTRIES;
+}
 
 type BookletPagePlan =
   | { kind: 'cover' }
@@ -230,8 +246,10 @@ export function buildBookletPages(booklet: StudentBooklet): BookletPagePlan[] {
 
   let nextPageNum = 2;
 
+  const subjectEntries = getOrderedSubjectEntriesForGrade(booklet.grade);
+
   // Page 3 : Matrice ATL + Matière 1 (Français) si les deux tiennent sans risque de débordement
-  const firstSubject = ORDERED_SUBJECT_ENTRIES[0];
+  const firstSubject = subjectEntries[0];
   const firstSubHeight = estimateSubjectBlockHeightMm(booklet.subjects?.[firstSubject.name], firstSubject.isRtl);
 
   let startIdx = 0;
@@ -255,12 +273,12 @@ export function buildBookletPages(booklet: StudentBooklet): BookletPagePlan[] {
 
   // Pages suivantes : regrouper par paires de 2 matières quand la hauteur totale reste <= MAX_CONTENT_MM
   let i = startIdx;
-  while (i < ORDERED_SUBJECT_ENTRIES.length) {
-    const subA = ORDERED_SUBJECT_ENTRIES[i];
+  while (i < subjectEntries.length) {
+    const subA = subjectEntries[i];
     const hA = estimateSubjectBlockHeightMm(booklet.subjects?.[subA.name], subA.isRtl);
 
-    if (i + 1 < ORDERED_SUBJECT_ENTRIES.length) {
-      const subB = ORDERED_SUBJECT_ENTRIES[i + 1];
+    if (i + 1 < subjectEntries.length) {
+      const subB = subjectEntries[i + 1];
       const hB = estimateSubjectBlockHeightMm(booklet.subjects?.[subB.name], subB.isRtl);
       if (hA + BLOCK_GAP_MM + hB <= MAX_CONTENT_MM) {
         pages.push({
@@ -1197,7 +1215,8 @@ const BOOKLET_PRINT_STYLES = `
 `;
 
 function buildSummaryStats(booklet: StudentBooklet) {
-  const rows = ORDERED_SUBJECT_ENTRIES.map(entry => {
+  const subjectEntries = getOrderedSubjectEntriesForGrade(booklet.grade);
+  const rows = subjectEntries.map(entry => {
     const m = resolveSubjectMetrics(entry.name, booklet.subjects?.[entry.name]);
     return {
       subject: entry.name,
@@ -1239,6 +1258,12 @@ export function generateBookletPrintHtml(
   const allBookletsHtml = bookletsToPrint
     .map(booklet => {
       const gradeDisplay = booklet.grade || 'PEI 4';
+      const isDp = isDPGrade(gradeDisplay);
+      const programShort = isDp ? 'DP' : 'PEI';
+      const programFull = isDp
+        ? 'Programme du Diplôme (DP) du Baccalauréat International'
+        : "Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International";
+      const bookletSubjectsList = getBookletSubjectsForGrade(gradeDisplay);
       const gradeClean = gradeDisplay.toUpperCase().replace(/\s+/g, '') || 'PEI4';
       const termLabel = normalizeDisplayTerm(booklet.term);
       const schoolYear = booklet.schoolYear || CURRENT_BOOKLET_SCHOOL_YEAR;
@@ -1260,7 +1285,7 @@ export function generateBookletPrintHtml(
 
       const renderRunningFoot = (pageNum: number) => `
         <footer class="bk-running-foot">
-          <span>${escapeHtml(booklet.studentName)} — Livret Scolaire PEI (${escapeHtml(gradeDisplay)} · ${escapeHtml(schoolYear)})</span>
+          <span>${escapeHtml(booklet.studentName)} — Livret Scolaire ${programShort} (${escapeHtml(gradeDisplay)} · ${escapeHtml(schoolYear)})</span>
           <span class="bk-page-num">Page ${pageNum} / ${totalInteriorPages}</span>
         </footer>
       `;
@@ -1461,7 +1486,7 @@ export function generateBookletPrintHtml(
               </tr>
             </thead>
             <tbody>
-              ${BOOKLET_SUBJECTS.map((sub, idx) => {
+              ${bookletSubjectsList.map((sub, idx) => {
                 const ratings = booklet.atlBySubject?.[sub] || {
                   communication: 'A',
                   collaboration: 'A',
@@ -1489,7 +1514,7 @@ export function generateBookletPrintHtml(
         <section>
           <h2 class="bk-section-title">
             <span>Synthèse générale des résultats — ${escapeHtml(termLabel)}</span>
-            <span class="bk-section-sub">Moyenne IB : ${escapeHtml(String(summaryStats.avgGrade))} / 7 (${summaryStats.gradedCount}/9 matières)</span>
+            <span class="bk-section-sub">Moyenne IB : ${escapeHtml(String(summaryStats.avgGrade))} / 7 (${summaryStats.gradedCount}/${summaryStats.rows.length} matières)</span>
           </h2>
           <table class="bk-table">
             <colgroup>
@@ -1571,7 +1596,7 @@ export function generateBookletPrintHtml(
           </div>
         </section>
         <div class="bk-attestation">
-          Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International — ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}.
+          Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du ${programFull} — ${escapeHtml(booklet.schoolName || DEFAULT_SCHOOL_INFO.name)}.
         </div>
       `;
 
@@ -1695,7 +1720,7 @@ export function generateBookletPrintHtml(
                   <div class="bk-page-body">
                     <section>
                       <h2 class="bk-section-title">
-                        <span>Échelle d'évaluation officielle du PEI (Niveaux IB 1 à 7)</span>
+                        <span>Échelle d'évaluation officielle ${isDp ? 'IB — Programme du Diplôme' : 'du PEI'} (Niveaux IB 1 à 7)</span>
                         <span class="bk-section-sub">Seuils sur 32 points</span>
                       </h2>
                       <table class="bk-table">
@@ -2131,6 +2156,9 @@ export const StudentBookletPrintModal: React.FC<StudentBookletPrintModalProps> =
 // ── Vue individuelle d'un livret complet (Strictement identique à l'export PDF/Impression) ──
 export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = ({ booklet }) => {
   const gradeDisplay = booklet.grade || 'PEI 4';
+  const isDp = isDPGrade(gradeDisplay);
+  const programShort = isDp ? 'DP' : 'PEI';
+  const bookletSubjectsList = getBookletSubjectsForGrade(gradeDisplay);
   const gradeClean = gradeDisplay.toUpperCase().replace(/\s+/g, '') || 'PEI4';
   const termLabel = normalizeDisplayTerm(booklet.term);
   const schoolYear = booklet.schoolYear || CURRENT_BOOKLET_SCHOOL_YEAR;
@@ -2155,7 +2183,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
   const renderRunningFoot = (pageNum: number) => (
     <footer className="bk-running-foot">
       <span>
-        {booklet.studentName} — Livret Scolaire PEI ({gradeDisplay} · {schoolYear})
+        {booklet.studentName} — Livret Scolaire {programShort} ({gradeDisplay} · {schoolYear})
       </span>
       <span className="bk-page-num">
         Page {pageNum} / {totalInteriorPages}
@@ -2317,7 +2345,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                 <div className="bk-page-body">
                   <section>
                     <h2 className="bk-section-title">
-                      <span>Échelle d'évaluation officielle du PEI (Niveaux IB 1 à 7)</span>
+                      <span>Échelle d'évaluation officielle {isDp ? 'IB — Programme du Diplôme' : 'du PEI'} (Niveaux IB 1 à 7)</span>
                       <span className="bk-section-sub">Seuils sur 32 points</span>
                     </h2>
                     <table className="bk-table">
@@ -2421,7 +2449,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                           </tr>
                         </thead>
                         <tbody>
-                          {BOOKLET_SUBJECTS.map((sub, idx) => {
+                          {bookletSubjectsList.map((sub, idx) => {
                             const ratings = booklet.atlBySubject?.[sub] || {
                               communication: 'A',
                               collaboration: 'A',
@@ -2473,7 +2501,7 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                     <h2 className="bk-section-title">
                       <span>Synthèse générale des résultats — {termLabel}</span>
                       <span className="bk-section-sub">
-                        Moyenne IB : {summaryStats.avgGrade} / 7 ({summaryStats.gradedCount}/9 matières)
+                        Moyenne IB : {summaryStats.avgGrade} / 7 ({summaryStats.gradedCount}/{summaryStats.rows.length} matières)
                       </span>
                     </h2>
                     <table className="bk-table">
@@ -2577,9 +2605,11 @@ export const SingleStudentBookletView: React.FC<{ booklet: StudentBooklet }> = (
                     </section>
 
                     <div className="bk-attestation">
-                      Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du Programme
-                      d'Éducation Intermédiaire (PEI) du Baccalauréat International —{' '}
-                      {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}.
+                      Ce livret scolaire officiel atteste les niveaux atteints par l'apprenant dans le cadre du{' '}
+                      {isDp
+                        ? 'Programme du Diplôme (DP) du Baccalauréat International'
+                        : "Programme d'Éducation Intermédiaire (PEI) du Baccalauréat International"}{' '}
+                      — {booklet.schoolName || DEFAULT_SCHOOL_INFO.name}.
                     </div>
                   </>
                 )}

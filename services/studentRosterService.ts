@@ -34,12 +34,22 @@ function normalizeNameKey(name?: string): string {
     .trim();
 }
 
-// Normaliser le nom de la classe (ex: "PEI1" -> "PEI 1", "PEI 1 (6ème)" -> "PEI 1")
+// Normaliser le nom de la classe (ex: "PEI1" -> "PEI 1", "DP1" -> "DP 1")
 export function normalizeGradeLabel(grade: string): string {
   if (!grade) return 'PEI 1';
-  const m = grade.match(/PEI\s*([1-5])/i);
-  if (m) return `PEI ${m[1]}`;
+  const mPei = grade.match(/PEI\s*([1-5])/i);
+  if (mPei) return `PEI ${mPei[1]}`;
+  const mDp = grade.match(/DP\s*([1-2])/i);
+  if (mDp) return `DP ${mDp[1]}`;
   return grade.trim();
+}
+
+function buildGradeMatriculePrefix(normGrade: string): string {
+  const mDp = normGrade.match(/DP\s*([1-2])/i);
+  if (mDp) return `DP${mDp[1]}`;
+  const mPei = normGrade.match(/PEI\s*([1-5])/i);
+  if (mPei) return `PEI${mPei[1]}`;
+  return normGrade.replace(/\s+/g, '').toUpperCase() || 'PEI1';
 }
 
 /**
@@ -322,7 +332,7 @@ export async function saveStudentsForGrade(
   const otherGrades = allLocal.filter(s => normalizeGradeLabel(s.grade) !== normGrade);
   const existingInGrade = replaceGrade ? [] : [...latestGradeStudents];
 
-  const gradeDigit = normGrade.replace(/[^1-5]/g, '') || '1';
+  const matriculePrefix = buildGradeMatriculePrefix(normGrade);
   const prepared: ClassStudent[] = [...existingInGrade];
   const detectedReplacements: MatriculeReplacement[] = [];
 
@@ -338,7 +348,7 @@ export async function saveStudentsForGrade(
     );
 
     const seqNum = existingIdx >= 0 ? existingIdx + 1 : prepared.length + 1;
-    const autoMatricule = `PEI${gradeDigit}-${String(seqNum).padStart(3, '0')}`;
+    const autoMatricule = `${matriculePrefix}-${String(seqNum).padStart(3, '0')}`;
     const oldNumber = existingIdx >= 0 ? normalizeMatricule(prepared[existingIdx].studentNumber) : '';
     const cleanNumber = normalizeMatricule(st.studentNumber) || oldNumber || autoMatricule;
 
@@ -517,7 +527,6 @@ export async function clearGradeStudents(grade: string): Promise<void> {
 // Analyse intelligente d'une liste d'élèves collée par l'administrateur
 export function parseBulkStudentText(rawText: string, grade: string, startSeq: number = 1): Partial<ClassStudent>[] {
   const normGrade = normalizeGradeLabel(grade);
-  const gradeDigit = normGrade.replace(/[^1-5]/g, '') || '1';
   const lines = rawText
     .split(/\r?\n/)
     .map(l => l.trim())
@@ -545,7 +554,7 @@ export function parseBulkStudentText(rawText: string, grade: string, startSeq: n
     }
 
     if (!studentNumber) {
-      studentNumber = `PEI${gradeDigit}-${String(startSeq + idx).padStart(3, '0')}`;
+      studentNumber = `${buildGradeMatriculePrefix(normGrade)}-${String(startSeq + idx).padStart(3, '0')}`;
     }
 
     results.push({
@@ -566,13 +575,13 @@ export async function generateCleanStudentCodesForEvaluation(
   existingCodes: IndividualAccessCode[] = []
 ): Promise<{ codes: IndividualAccessCode[]; fromClassRoster: boolean; rosterCount: number }> {
   const normGrade = normalizeGradeLabel(grade);
-  const gradeDigit = normGrade.replace(/[^1-5]/g, '') || '1';
+  const matriculePrefix = buildGradeMatriculePrefix(normGrade);
   const classStudents = await fetchAllStudents(normGrade);
   const cleanPrefix = accessCode.trim().toUpperCase();
 
   if (classStudents.length > 0) {
     const generated: IndividualAccessCode[] = classStudents.map((stu, idx) => {
-      const expectedMat = normalizeMatricule(stu.studentNumber) || `PEI${gradeDigit}-${String(idx + 1).padStart(3, '0')}`;
+      const expectedMat = normalizeMatricule(stu.studentNumber) || `${matriculePrefix}-${String(idx + 1).padStart(3, '0')}`;
       const stuNameKey = normalizeNameKey(stu.name);
 
       // Vérifier si l'élève avait déjà une entrée dans existingCodes (par matricule ou par nom normalisé)
@@ -615,7 +624,7 @@ export async function generateCleanStudentCodesForEvaluation(
   const count = Math.max(1, fallbackCount);
   const fallbackCodes: IndividualAccessCode[] = [];
   for (let i = 1; i <= count; i++) {
-    const defaultMatricule = `PEI${gradeDigit}-${String(i).padStart(3, '0')}`;
+    const defaultMatricule = `${matriculePrefix}-${String(i).padStart(3, '0')}`;
     const existing = existingCodes[i - 1];
     fallbackCodes.push({
       code: cleanPrefix,

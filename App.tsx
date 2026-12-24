@@ -9,6 +9,7 @@ import ErrorBoundary from './components/ErrorBoundary';
 import StudentEvaluationPortal from './components/StudentEvaluationPortal';
 import TeacherEvaluationsManager from './components/TeacherEvaluationsManager';
 import StudentBookletsManager from './components/StudentBookletsManager';
+import ArabicBookletTeacherPortal from './components/ArabicBookletTeacherPortal';
 import { sanitizeUnitPlan } from './services/geminiService';
 import { loadPlansFromDatabase, savePlansToDatabase, migrateLocalStorageToMongoDB, needsMigration, cleanupInvalidLocalStorageKeys } from './services/databaseService';
 import { mergePlansWithReplacement, deduplicatePlans } from './services/excelBackupService';
@@ -54,6 +55,9 @@ function getInitialView(
   try {
     if (typeof window !== 'undefined') {
       const urlParams = new URLSearchParams(window.location.search);
+      if (urlParams.get('mode') === 'arabic-booklet' || urlParams.get('arabicBooklet') === '1') {
+        return AppView.ARABIC_BOOKLET_PORTAL;
+      }
       if (urlParams.get('mode') === 'student' || urlParams.get('code') || urlParams.get('eval')) {
         return AppView.STUDENT_PORTAL;
       }
@@ -91,6 +95,19 @@ const App: React.FC = () => {
       }
     } catch {}
     return '';
+  });
+  const [arabicPortalParams] = useState<{ grade: string; term: string; lockGrade: boolean }>(() => {
+    try {
+      if (typeof window !== 'undefined') {
+        const p = new URLSearchParams(window.location.search);
+        return {
+          grade: p.get('grade') || 'PEI 4',
+          term: p.get('term') || 'Semestre 1',
+          lockGrade: p.get('lock') === '1',
+        };
+      }
+    } catch {}
+    return { grade: 'PEI 4', term: 'Semestre 1', lockGrade: false };
   });
   const [view, setView] = useState<AppView>(() => {
     const auth = getInitialAuthState();
@@ -535,6 +552,25 @@ const App: React.FC = () => {
         onExit={() => {
           setView(isAuthenticated ? AppView.HOME : AppView.LOGIN);
           localStorage.setItem('currentView', isAuthenticated ? AppView.HOME : AppView.LOGIN);
+        }}
+      />
+    );
+  }
+
+  // Portail direct sans connexion pour les enseignants d'Acquisition de langue (Arabe)
+  if (view === AppView.ARABIC_BOOKLET_PORTAL) {
+    return (
+      <ArabicBookletTeacherPortal
+        initialGrade={arabicPortalParams.grade}
+        initialTerm={arabicPortalParams.term}
+        lockGrade={arabicPortalParams.lockGrade}
+        onExit={() => {
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.search = '';
+            window.history.replaceState({}, '', url.toString());
+          }
+          setView(isAuthenticated ? AppView.HOME : AppView.LOGIN);
         }}
       />
     );

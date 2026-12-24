@@ -22,8 +22,10 @@ function normalizeMatDisplay(val: any): string {
 
 function normalizeGradeServer(grade: any): string {
   const raw = String(grade || '').trim();
-  const m = raw.match(/PEI\s*([1-5])/i);
-  if (m) return `PEI ${m[1]}`;
+  const mPei = raw.match(/PEI\s*([1-5])/i);
+  if (mPei) return `PEI ${mPei[1]}`;
+  const mDp = raw.match(/DP\s*([1-2])/i);
+  if (mDp) return `DP ${mDp[1]}`;
   return raw;
 }
 
@@ -38,9 +40,13 @@ function escapeRegex(val: string): string {
 }
 
 function buildGradeRegex(grade: string): RegExp {
-  const m = grade.match(/PEI\s*([1-5])/i);
-  if (m) {
-    return new RegExp(`^PEI\\s*${m[1]}(\\b|$|\\s*\\()`, 'i');
+  const mPei = grade.match(/PEI\s*([1-5])/i);
+  if (mPei) {
+    return new RegExp(`^PEI\\s*${mPei[1]}(\\b|$|\\s*\\()`, 'i');
+  }
+  const mDp = grade.match(/DP\s*([1-2])/i);
+  if (mDp) {
+    return new RegExp(`^DP\\s*${mDp[1]}(\\b|$|\\s*\\()`, 'i');
   }
   return new RegExp(`^${escapeRegex(grade.trim())}$`, 'i');
 }

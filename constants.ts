@@ -83,6 +83,7 @@ export const KEY_CONCEPT_FR_TO_EN: Record<string, string> = {
 /** Detects the Language Acquisition / English subject (content generated in English). */
 export const isEnglishSubject = (subject?: string): boolean => {
   const n = (subject || '').toLowerCase().trim();
+  if (n.includes('arabe') || n.includes('arabic') || n.includes('عربي')) return false;
   return (n.includes('acquisition') && (n.includes('langue') || n.includes('language'))) ||
          n.includes('anglais') || n.includes('english');
 };
@@ -114,12 +115,41 @@ export const SUBJECTS = [
   "Design"
 ];
 
+// Matières du Programme du Diplôme (DP 1 & DP 2)
+export const DP_SUBJECTS = [
+  "Langue et littérature",
+  "Acquisition de langues – Anglais",
+  "Acquisition de langues – Arabe",
+  "Sciences – Biologie",
+  "Sciences – Physique Chimie",
+  "Individus et sociétés",
+  "Mathématiques",
+  "Éducation physique et à la santé"
+];
+
+// Liste combinée unique de toutes les matières (PEI + DP) pour l'attribution des droits enseignants
+export const ALL_UNIQUE_SUBJECTS: string[] = Array.from(new Set([...SUBJECTS, ...DP_SUBJECTS]));
+
 // Thème interdisciplinaire — ajouté séparément pour être débloqué uniquement
 // quand TOUTES les autres matières ont au moins une planification pour le niveau concerné.
 export const INTERDISCIPLINARY_SUBJECT = "Thème interdisciplinaire";
 
 // PEI grades available for planning
 export const PEI_GRADES = ["PEI 1", "PEI 2", "PEI 3", "PEI 4", "PEI 5"];
+
+// Programme du Diplôme (DP) grades
+export const DP_GRADES = ["DP 1", "DP 2"];
+
+// All classes (PEI + DP)
+export const ALL_GRADES = [...PEI_GRADES, ...DP_GRADES];
+
+export const isDPGrade = (grade?: string): boolean => {
+  return /^\s*DP\s*[1-2](\b|$)/i.test(String(grade || '').trim());
+};
+
+export const getSubjectsForGrade = (grade?: string): string[] => {
+  return isDPGrade(grade) ? DP_SUBJECTS : SUBJECTS;
+};
 
 export const PLAN_TEMPLATE_URL = "https://docs.google.com/document/d/144_yUOythmkjTsP9PA4k5YLOpRFyV7Zv/export?format=docx";
 export const EVAL_TEMPLATE_URL = "https://docs.google.com/document/d/15ASfn_LF-jsPh5CYn4FJvEBSpm31hPAA/export?format=docx";

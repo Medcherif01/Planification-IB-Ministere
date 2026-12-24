@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { AppMode } from '../types';
-import { SUBJECTS, PEI_GRADES } from '../constants';
+import { PEI_GRADES, DP_GRADES, ALL_GRADES, getSubjectsForGrade, isDPGrade } from '../constants';
 import { loadAllPlansForGrade, loadPlansFromDatabase } from '../services/databaseService';
 import type { UnitPlan, ServiceActionPlan } from '../types';
 import type { InterdisciplinaryUnit } from '../services/geminiService';
@@ -77,6 +77,24 @@ const SUBJECT_META: Record<string, SubjectMeta> = {
     ring: 'ring-sky-300',
     badge: 'bg-sky-600',
   },
+  'Acquisition de langues – Anglais': {
+    label: 'Acquisition de langues\nAnglais',
+    icon: <Languages size={28} />,
+    bg: 'bg-sky-50',
+    text: 'text-sky-700',
+    border: 'border-sky-200',
+    ring: 'ring-sky-300',
+    badge: 'bg-sky-600',
+  },
+  'Acquisition de langues – Arabe': {
+    label: 'Acquisition de langues\nArabe',
+    icon: <BookMarked size={28} />,
+    bg: 'bg-teal-50',
+    text: 'text-teal-700',
+    border: 'border-teal-200',
+    ring: 'ring-teal-300',
+    badge: 'bg-teal-600',
+  },
   'Individus et sociétés': {
     label: 'Individus et\nsociétés',
     icon: <Users size={28} />,
@@ -94,6 +112,24 @@ const SUBJECT_META: Record<string, SubjectMeta> = {
     border: 'border-emerald-200',
     ring: 'ring-emerald-300',
     badge: 'bg-emerald-600',
+  },
+  'Sciences – Biologie': {
+    label: 'Sciences\nBiologie',
+    icon: <FlaskConical size={28} />,
+    bg: 'bg-emerald-50',
+    text: 'text-emerald-700',
+    border: 'border-emerald-200',
+    ring: 'ring-emerald-300',
+    badge: 'bg-emerald-600',
+  },
+  'Sciences – Physique Chimie': {
+    label: 'Sciences\nPhysique Chimie',
+    icon: <Cpu size={28} />,
+    bg: 'bg-cyan-50',
+    text: 'text-cyan-700',
+    border: 'border-cyan-200',
+    ring: 'ring-cyan-300',
+    badge: 'bg-cyan-600',
   },
   'Mathématiques': {
     label: 'Mathématiques',
@@ -114,7 +150,7 @@ const SUBJECT_META: Record<string, SubjectMeta> = {
     badge: 'bg-yellow-600',
   },
   'Éducation physique et à la santé': {
-    label: 'Éducation\nphysique',
+    label: 'Éducation\nphysique et santé',
     icon: <Dumbbell size={28} />,
     bg: 'bg-pink-50',
     text: 'text-pink-700',
@@ -139,6 +175,8 @@ const GRADE_CONFIG: Record<string, { emoji: string; color: string; textColor: st
   'PEI 3': { emoji: '👧', color: 'from-amber-400 to-amber-600', textColor: 'text-amber-700',  border: 'border-amber-200',  ring: 'ring-amber-300',  label: '4ème' },
   'PEI 4': { emoji: '🧑', color: 'from-rose-400 to-rose-600',   textColor: 'text-rose-700',   border: 'border-rose-200',   ring: 'ring-rose-300',   label: '3ème' },
   'PEI 5': { emoji: '👱', color: 'from-violet-400 to-violet-600', textColor: 'text-violet-700', border: 'border-violet-200', ring: 'ring-violet-300', label: '2nde' },
+  'DP 1':  { emoji: '🎓', color: 'from-indigo-500 to-blue-700', textColor: 'text-indigo-700', border: 'border-indigo-200', ring: 'ring-indigo-300', label: 'Programme du Diplôme — 1ère année' },
+  'DP 2':  { emoji: '🏆', color: 'from-slate-700 to-indigo-900', textColor: 'text-slate-800', border: 'border-slate-300', ring: 'ring-indigo-300', label: 'Programme du Diplôme — 2ème année' },
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -199,7 +237,8 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
 
     // Load per-subject plan counts
     const counts: Record<string, number> = {};
-    await Promise.all(SUBJECTS.map(async (subj) => {
+    const subjectsForGrade = getSubjectsForGrade(grade);
+    await Promise.all(subjectsForGrade.map(async (subj) => {
       try {
         const plans = await loadPlansFromDatabase(subj, grade);
         counts[subj] = plans.length;
@@ -235,7 +274,7 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
       loadSEAPlans().catch(() => [] as ServiceActionPlan[]),
     ]);
 
-    await Promise.all(PEI_GRADES.map(async (grade) => {
+    await Promise.all(ALL_GRADES.map(async (grade) => {
       try {
         const plans = await loadAllPlansForGrade(grade);
         counts[grade] = plans.length;
@@ -771,6 +810,80 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
                 })}
               </div>
             </div>
+
+            {/* ── Nouvelle section : Programme du Diplôme (DP 1 & DP 2) ── */}
+            <div className="bg-white/80 backdrop-blur-xs rounded-2xl border-2 border-indigo-200/80 p-5 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                <div>
+                  <h3 className="text-base font-extrabold text-indigo-950 flex items-center gap-2">
+                    <span className="w-6 h-6 rounded-full bg-indigo-700 text-white flex items-center justify-center text-xs font-bold flex-shrink-0">DP</span>
+                    Programme du Diplôme (IB DP)
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Classes DP 1 et DP 2 — 8 matières et Livrets Scolaires IB (critères identiques au cycle PEI)
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                {DP_GRADES.map(grade => {
+                  const cfg = GRADE_CONFIG[grade];
+                  const units = gradeUnitCounts[grade] ?? 0;
+                  return (
+                    <div key={grade} className="group relative flex flex-col">
+                      <button
+                        onClick={() => handleGradeSelect(grade)}
+                        className="relative flex items-center gap-4 p-5 bg-white rounded-2xl rounded-b-lg border-2 border-indigo-200 hover:border-indigo-400 shadow-sm hover:shadow-xl transition-all duration-200 hover:-translate-y-0.5 active:scale-[0.99] overflow-hidden text-left"
+                      >
+                        <div className="absolute inset-0 bg-gradient-to-br from-indigo-50 to-sky-50 opacity-0 group-hover:opacity-100 transition-opacity rounded-2xl" />
+                        <div className={`relative z-10 w-16 h-16 rounded-2xl bg-gradient-to-br ${cfg.color} flex items-center justify-center text-3xl shadow-lg flex-shrink-0`}>
+                          {cfg.emoji}
+                        </div>
+                        <div className="relative z-10 flex-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <p className="text-lg font-black text-slate-900">{grade}</p>
+                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-800">
+                              8 matières
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 font-medium mt-0.5">{cfg.label}</p>
+                          <div className="mt-2 flex items-center gap-2">
+                            {gradeStatsLoading ? (
+                              <Loader2 size={12} className="animate-spin text-slate-300" />
+                            ) : (
+                              <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${units > 0 ? 'bg-green-100 text-green-700' : 'bg-slate-100 text-slate-500'}`}>
+                                {units > 0 ? `${units} unité${units > 1 ? 's' : ''}` : 'Accéder aux matières'}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </button>
+
+                      <div className="grid grid-cols-2">
+                        <button
+                          onClick={(e) => { e.stopPropagation(); setShowCalendar(grade); }}
+                          className="flex items-center justify-center gap-1.5 py-2 bg-teal-50 hover:bg-teal-100 border border-teal-200 border-t-0 rounded-bl-xl text-teal-700 text-xs font-semibold transition"
+                          title={`Calendrier annuel de ${grade}`}
+                        >
+                          <Calendar size={12} /> Calendrier
+                        </button>
+                        {onGoToBooklets ? (
+                          <button
+                            onClick={(e) => { e.stopPropagation(); onGoToBooklets(grade); }}
+                            className="flex items-center justify-center gap-1.5 py-2 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 border-t-0 border-l-0 rounded-br-xl text-indigo-700 text-xs font-bold transition"
+                            title={`Ouvrir les Livrets Scolaires de ${grade}`}
+                          >
+                            <BookOpen size={12} /> Livrets {grade}
+                          </button>
+                        ) : (
+                          <div className="py-2 bg-slate-50 border border-slate-200 border-t-0 border-l-0 rounded-br-xl" />
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           </div>
         )}
 
@@ -800,6 +913,16 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-2 flex-shrink-0">
+                {onGoToBooklets && (
+                  <button
+                    onClick={() => onGoToBooklets(selectedGrade)}
+                    className="flex items-center gap-1.5 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-sm font-semibold transition shadow-sm border border-indigo-500"
+                    title={`Ouvrir les Livrets Scolaires de ${selectedGrade}`}
+                  >
+                    <BookOpen size={15} />
+                    Livrets {selectedGrade}
+                  </button>
+                )}
                 {/* Bouton Calendrier */}
                 <button
                   onClick={() => setShowCalendar(selectedGrade)}
@@ -822,11 +945,11 @@ const HomeScreen: React.FC<HomeScreenProps> = ({
             <div>
               <h3 className="text-sm font-bold text-slate-500 uppercase tracking-wider mb-3 flex items-center gap-2">
                 <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center text-xs font-bold">2</span>
-                Matières
+                Matières {isDPGrade(selectedGrade) ? '— Programme du Diplôme (DP)' : ''}
               </h3>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {SUBJECTS.map(subject => {
+                {getSubjectsForGrade(selectedGrade).map(subject => {
                   // Filtrer les matières pour les enseignants
                   const canAccess = isAdmin || !currentUser || currentUser.subjects.length === 0 || currentUser.subjects.includes(subject);
 

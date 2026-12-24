@@ -14,7 +14,7 @@ import {
   listModificationRequests, updateRequestStatus,
   type AppUser, type ModificationRequest
 } from '../services/authService';
-import { SUBJECTS, PEI_GRADES } from '../constants';
+import { ALL_UNIQUE_SUBJECTS, ALL_GRADES, isDPGrade } from '../constants';
 import { ClassStudent, OnlineEvaluation, StudentSubmission } from '../types';
 import {
   getEvaluations,
@@ -54,7 +54,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
 
   // ── Students by Class state ───────────────────────────────────────────────
   const [allClassStudents, setAllClassStudents] = useState<ClassStudent[]>([]);
-  const [selectedStudentGrade, setSelectedStudentGrade] = useState<string>(PEI_GRADES[0] || 'PEI 1');
+  const [selectedStudentGrade, setSelectedStudentGrade] = useState<string>(ALL_GRADES[0] || 'PEI 1');
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentNumber, setNewStudentNumber] = useState('');
@@ -841,7 +841,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         Matières attribuées ({newSubjects.length} sélectionnée{newSubjects.length > 1 ? 's' : ''})
                       </label>
                       <div className="flex flex-wrap gap-2">
-                        {SUBJECTS.map(subj => (
+                        {ALL_UNIQUE_SUBJECTS.map(subj => (
                           <button
                             key={subj}
                             type="button"
@@ -956,10 +956,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                   <div>
                     <h3 className="font-bold text-slate-900 flex items-center gap-2 text-base">
                       <UserCheck size={18} className="text-indigo-600" />
-                      Gestion des listes d'élèves par classe (PEI 1 à PEI 5)
+                      Gestion des listes d'élèves par classe (PEI 1 à PEI 5 · DP 1 & DP 2)
                     </h3>
                     <p className="text-xs text-slate-600 mt-0.5">
-                      Ajoutez les noms des élèves par classe afin que la génération des codes d'accès d'évaluation attribue automatiquement un code nominatif propre à chaque élève.
+                      Ajoutez les noms des élèves par classe afin que la génération des codes d'accès d'évaluation et les livrets scolaires (PEI & Programme du Diplôme) soient automatiquement alimentés.
                     </p>
                   </div>
                   <button
@@ -972,11 +972,12 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                   </button>
                 </div>
 
-                {/* Sélecteur de classe PEI 1 .. PEI 5 */}
+                {/* Sélecteur de classe PEI 1 .. PEI 5 + DP 1 .. DP 2 */}
                 <div className="flex items-center gap-2 flex-wrap">
-                  {PEI_GRADES.map(grade => {
+                  {ALL_GRADES.map(grade => {
                     const count = allClassStudents.filter(s => s.grade === grade).length;
                     const isSelected = selectedStudentGrade === grade;
+                    const isDp = isDPGrade(grade);
                     return (
                       <button
                         key={grade}
@@ -987,7 +988,11 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         }}
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border-2 transition ${
                           isSelected
-                            ? 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                            ? isDp
+                              ? 'border-blue-800 bg-blue-800 text-white shadow-sm'
+                              : 'border-indigo-600 bg-indigo-600 text-white shadow-sm'
+                            : isDp
+                            ? 'border-blue-200 bg-blue-50/70 text-blue-900 hover:border-blue-400'
                             : 'border-slate-200 bg-white text-slate-700 hover:border-indigo-300'
                         }`}
                       >

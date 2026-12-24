@@ -143,6 +143,9 @@ export const QUESTION_TYPES: QuestionTypeOption[] = [
 export const isEnglishSubject = (subject?: string): boolean => {
   if (!subject) return false;
   const normalized = subject.toLowerCase().trim();
+  if (normalized.includes('arabe') || normalized.includes('arabic') || normalized.includes('عربي')) {
+    return false;
+  }
   return (
     normalized.includes('anglais') ||
     normalized === 'english' ||

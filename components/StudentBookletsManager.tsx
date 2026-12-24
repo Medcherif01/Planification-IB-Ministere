@@ -6,7 +6,6 @@ import {
 } from '../types';
 import type { AppUser } from '../services/authService';
 import {
-  BOOKLET_SUBJECTS,
   CURRENT_BOOKLET_SCHOOL_YEAR,
   SUBJECT_CRITERIA_NAMES,
   ATL_DESCRIPTORS,
@@ -19,9 +18,10 @@ import {
   generateBookletObservationWithAI,
   matchBookletSubject,
   updateStudentInBooklets,
+  getBookletSubjectsForGrade,
 } from '../services/studentBookletService';
 import { fetchAllStudents, updateStudentProfile, convertGoogleDriveUrl } from '../services/studentRosterService';
-import { PEI_GRADES } from '../constants';
+import { PEI_GRADES, DP_GRADES, ALL_GRADES, isDPGrade } from '../constants';
 import { StudentBookletPrintModal } from './StudentBookletPrintModal';
 import {
   Award,
@@ -69,21 +69,40 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   onClose,
 }) => {
   const isAdmin = currentUser?.role === 'admin';
-  const userSubjects = useMemo(() => {
-    if (isAdmin) return Array.from(BOOKLET_SUBJECTS);
-    return (currentUser?.subjects || []).map(s => matchBookletSubject(s));
-  }, [isAdmin, currentUser]);
 
   // Selected class and term (année scolaire unique en cours : 2026/2027)
   const [selectedGrade, setSelectedGrade] = useState<string>(initialGrade);
   const schoolYear = CURRENT_BOOKLET_SCHOOL_YEAR;
   const [term, setTerm] = useState<string>('Semestre 1');
 
+  const gradeSubjects = useMemo(
+    () => Array.from(getBookletSubjectsForGrade(selectedGrade)),
+    [selectedGrade]
+  );
+
+  const userSubjects = useMemo(() => {
+    if (isAdmin) return gradeSubjects;
+    return (currentUser?.subjects || []).map(s => matchBookletSubject(s, selectedGrade));
+  }, [isAdmin, currentUser, gradeSubjects, selectedGrade]);
+
   // Selected subject for teacher contribution
   const [selectedSubject, setSelectedSubject] = useState<string>(() => {
-    if (userSubjects.length > 0) return userSubjects[0];
-    return 'Langue et littérature (Français)';
+    const initialSubs = Array.from(getBookletSubjectsForGrade(initialGrade));
+    if (isAdmin) return initialSubs[0] || 'Langue et littérature (Français)';
+    const mapped = (currentUser?.subjects || []).map(s => matchBookletSubject(s, initialGrade));
+    return mapped[0] || initialSubs[0] || 'Langue et littérature (Français)';
   });
+
+  // Synchroniser la matière sélectionnée lors du basculement entre PEI et DP
+  useEffect(() => {
+    if (!gradeSubjects.includes(selectedSubject)) {
+      const nextSub =
+        userSubjects.find(s => gradeSubjects.includes(s)) ||
+        gradeSubjects[0] ||
+        'Langue et littérature (Français)';
+      setSelectedSubject(nextSub);
+    }
+  }, [selectedGrade, gradeSubjects, userSubjects, selectedSubject]);
 
   // Students and booklets state
   const [students, setStudents] = useState<ClassStudent[]>([]);
@@ -106,6 +125,40 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   // Print modal state
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [printAllClass, setPrintAllClass] = useState<boolean>(false);
+
+  // Direct Arabic teacher shareable links modal state
+  const [isArabicLinksModalOpen, setIsArabicLinksModalOpen] = useState<boolean>(false);
+  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+
+  const buildArabicDirectLink = (targetGrade?: string, targetTerm?: string, lock?: boolean): string => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const params = new URLSearchParams();
+    params.set('mode', 'arabic-booklet');
+    if (targetGrade) params.set('grade', targetGrade);
+    if (targetTerm) params.set('term', targetTerm);
+    if (lock) params.set('lock', '1');
+    return `${origin}/?${params.toString()}`;
+  };
+
+  const handleCopyArabicLink = async (key: string, url: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLinkKey(key);
+      setTimeout(() => setCopiedLinkKey(prev => (prev === key ? null : prev)), 2500);
+    } catch {
+      // Fallback textarea copy
+      try {
+        const el = document.createElement('textarea');
+        el.value = url;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedLinkKey(key);
+        setTimeout(() => setCopiedLinkKey(prev => (prev === key ? null : prev)), 2500);
+      } catch {}
+    }
+  };
 
   // Edit student profile modal state (Nom, Date de naissance, Photo Drive)
   const [isEditStudentModalOpen, setIsEditStudentModalOpen] = useState<boolean>(false);
@@ -572,7 +625,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
             <div>
               <h1 className="font-extrabold text-base tracking-wide flex items-center gap-2">
                 <BookOpen size={18} />
-                Livrets Scolaires PEI — {isAdmin ? 'Administration Centrale' : 'Espace Enseignant'}
+                Livrets Scolaires {isDPGrade(selectedGrade) ? 'DP (Programme du Diplôme)' : 'PEI'} — {isAdmin ? 'Administration Centrale' : 'Espace Enseignant'}
               </h1>
               <p className="text-xs text-blue-200">
                 Al-Kawthar • {selectedGrade} • {term} • {schoolYear}
@@ -590,11 +643,20 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                 onChange={e => setSelectedGrade(e.target.value)}
                 className="bg-slate-900/40 text-white rounded px-2 py-0.5 outline-none border border-white/20 font-bold"
               >
-                {PEI_GRADES.map(g => (
-                  <option key={g} value={g} className="bg-slate-800 text-white">
-                    {g}
-                  </option>
-                ))}
+                <optgroup label="Cycle PEI" className="bg-slate-900 text-sky-300">
+                  {PEI_GRADES.map(g => (
+                    <option key={g} value={g} className="bg-slate-800 text-white">
+                      {g}
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Programme du Diplôme (DP)" className="bg-slate-900 text-amber-300">
+                  {DP_GRADES.map(g => (
+                    <option key={g} value={g} className="bg-slate-800 text-white">
+                      {g}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
             </div>
 
@@ -617,6 +679,16 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                 <option value="Semestre 2" className="bg-slate-800 text-white">Semestre 2</option>
               </select>
             </div>
+
+            {/* Bouton Liens directs pour enseignants d'Arabe */}
+            <button
+              onClick={() => setIsArabicLinksModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-white rounded-lg text-xs font-bold transition shadow-sm"
+              title="Générer et copier des liens directs pour les enseignants d'Acquisition de langue – Arabe (accès direct sans connexion)"
+            >
+              <Link2 size={14} />
+              Liens directs Arabe
+            </button>
 
             {/* Action buttons: Print preview */}
             <button
@@ -838,7 +910,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                   Matière d'évaluation :
                 </label>
                 <div className="flex flex-wrap gap-1.5">
-                  {BOOKLET_SUBJECTS.map(sub => {
+                  {gradeSubjects.map(sub => {
                     const isAllowed = isAdmin || userSubjects.includes(sub);
                     const isSelected = selectedSubject === sub;
                     return (
@@ -1487,6 +1559,155 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal Liens directs pour les enseignants d'Arabe ── */}
+      {isArabicLinksModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="bg-gradient-to-r from-[#0b2f5c] to-blue-700 text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h3 className="font-extrabold text-base flex items-center gap-2">
+                  <Link2 size={18} className="text-amber-300" />
+                  Liens directs — Enseignants d'Acquisition de langue (Arabe)
+                </h3>
+                <p className="text-xs text-sky-200 mt-0.5">
+                  Envoyez ces liens directement aux enseignants d'Arabe : ils accèdent aux livrets de leur classe sans connexion ni recherche ({term} • {schoolYear}).
+                </p>
+              </div>
+              <button
+                onClick={() => setIsArabicLinksModalOpen(false)}
+                className="p-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              {/* Lien général toutes classes */}
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <p className="text-xs font-extrabold text-amber-900">
+                      Lien multi-classes (toutes les classes PEI 1 à PEI 5 + DP 1 & DP 2)
+                    </p>
+                    <p className="text-[11px] text-amber-700">
+                      Idéal pour un enseignant d'Arabe intervenant sur plusieurs niveaux.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyArabicLink('all', buildArabicDirectLink(selectedGrade, term, false))
+                      }
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                        copiedLinkKey === 'all'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-600 hover:bg-amber-500 text-white'
+                      }`}
+                    >
+                      {copiedLinkKey === 'all' ? '✓ Copié !' : 'Copier le lien'}
+                    </button>
+                    <a
+                      href={buildArabicDirectLink(selectedGrade, term, false)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-1.5 bg-white border border-amber-300 text-amber-800 hover:bg-amber-100 rounded-lg transition"
+                      title="Ouvrir dans un nouvel onglet"
+                    >
+                      <ExternalLink size={14} />
+                    </a>
+                  </div>
+                </div>
+                <div className="text-[11px] font-mono bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 text-slate-600 truncate select-all">
+                  {buildArabicDirectLink(selectedGrade, term, false)}
+                </div>
+              </div>
+
+              {/* Liens ciblés par classe (verrouillés sur la classe) */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-extrabold text-slate-600 uppercase tracking-wider">
+                  Liens directs par classe — {term}
+                </h4>
+                <div className="grid grid-cols-1 gap-2">
+                  {ALL_GRADES.map(g => {
+                    const url = buildArabicDirectLink(g, term, true);
+                    const isDpClass = isDPGrade(g);
+                    const isCopied = copiedLinkKey === g;
+                    return (
+                      <div
+                        key={g}
+                        className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 p-3 rounded-xl border ${
+                          isDpClass
+                            ? 'bg-indigo-50/60 border-indigo-200'
+                            : 'bg-slate-50 border-slate-200'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`text-xs font-black px-2 py-0.5 rounded-md ${
+                                isDpClass
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-blue-600 text-white'
+                              }`}
+                            >
+                              {g}
+                            </span>
+                            <span className="text-xs font-bold text-slate-700">
+                              {isDpClass
+                                ? 'Acquisition de langues – Arabe (DP)'
+                                : 'Acquisition de langue (اللغة العربية)'}
+                            </span>
+                          </div>
+                          <p className="text-[11px] font-mono text-slate-500 truncate mt-1 select-all">
+                            {url}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1.5 flex-shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyArabicLink(g, url)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
+                              isCopied
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-[#0b2f5c] hover:bg-blue-800 text-white'
+                            }`}
+                          >
+                            {isCopied ? '✓ Copié' : 'Copier'}
+                          </button>
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="p-1.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-lg transition"
+                            title={`Ouvrir le portail Arabe pour ${g}`}
+                          >
+                            <ExternalLink size={14} />
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+              <span className="text-[11px] text-slate-500">
+                Les notes et commentaires saisis par l'enseignant d'Arabe sont immédiatement synchronisés dans les livrets.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsArabicLinksModalOpen(false)}
+                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition"
+              >
+                Fermer
+              </button>
+            </div>
           </div>
         </div>
       )}

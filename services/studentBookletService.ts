@@ -1,4 +1,5 @@
 import { StudentBooklet, StudentSubjectReport, StudentATLSkillRatings, ATLLevel, ClassStudent, OnlineEvaluation, StudentSubmission } from '../types';
+import { isDPGrade } from '../constants';
 import { getEvaluations, getSubmissionsForEvaluation } from './onlineEvaluationService';
 import { convertGoogleDriveUrl, fetchAllStudents, normalizeGradeLabel } from './studentRosterService';
 
@@ -131,6 +132,27 @@ export const BOOKLET_SUBJECTS = [
   'Design',
 ] as const;
 
+export const DP_BOOKLET_SUBJECTS = [
+  'Langue et littérature',
+  'Acquisition de langues – Arabe',
+  'Acquisition de langues – Anglais',
+  'Individus et sociétés',
+  'Sciences – Biologie',
+  'Sciences – Physique Chimie',
+  'Mathématiques',
+  'Éducation physique et à la santé',
+] as const;
+
+export function getBookletSubjectsForGrade(grade?: string): readonly string[] {
+  return isDPGrade(grade) ? DP_BOOKLET_SUBJECTS : BOOKLET_SUBJECTS;
+}
+
+export function getArabicBookletSubjectForGrade(grade?: string): string {
+  return isDPGrade(grade)
+    ? 'Acquisition de langues – Arabe'
+    : 'Acquisition de langue (اللغة العربية)';
+}
+
 export interface SubjectCriteriaMeta {
   A: string;
   B: string;
@@ -157,7 +179,19 @@ export const SUBJECT_CRITERIA_NAMES: Record<string, SubjectCriteriaMeta> = {
     C: 'التحدث',
     D: 'الكتابة',
   },
+  'Acquisition de langues – Arabe': {
+    A: 'الاستماع',
+    B: 'القراءة',
+    C: 'التحدث',
+    D: 'الكتابة',
+  },
   'Acquisition de langues (Anglais)': {
+    A: 'Listening',
+    B: 'Reading',
+    C: 'Speaking',
+    D: 'Writing',
+  },
+  'Acquisition de langues – Anglais': {
     A: 'Listening',
     B: 'Reading',
     C: 'Speaking',
@@ -176,6 +210,18 @@ export const SUBJECT_CRITERIA_NAMES: Record<string, SubjectCriteriaMeta> = {
     D: 'Pensée critique',
   },
   'Sciences': {
+    A: 'Connaissances et compréhension',
+    B: 'Recherche et élaboration',
+    C: 'Traitement et évaluation',
+    D: 'Réflexion sur les répercussions',
+  },
+  'Sciences – Biologie': {
+    A: 'Connaissances et compréhension',
+    B: 'Recherche et élaboration',
+    C: 'Traitement et évaluation',
+    D: 'Réflexion sur les répercussions',
+  },
+  'Sciences – Physique Chimie': {
     A: 'Connaissances et compréhension',
     B: 'Recherche et élaboration',
     C: 'Traitement et évaluation',
@@ -314,21 +360,52 @@ function saveLocalBooklets(store: Record<string, StudentBooklet>): void {
 }
 
 /**
- * Normalise le nom de la matière vers le standard du livret scolaire
+ * Normalise le nom de la matière vers le standard du livret scolaire (PEI ou Programme du Diplôme DP)
  */
-export function matchBookletSubject(subjectName: string): string {
-  const norm = subjectName.trim().toLowerCase();
+export function matchBookletSubject(subjectName: string, grade?: string): string {
+  const norm = (subjectName || '').trim().toLowerCase();
+  if (isDPGrade(grade)) {
+    if (norm.includes('langue et litt') || norm === 'français' || norm === 'francais') {
+      return 'Langue et littérature';
+    }
+    if (norm.includes('arabe') || norm.includes('arab') || norm.includes('عربي')) {
+      return 'Acquisition de langues – Arabe';
+    }
+    if (norm.includes('anglais') || norm.includes('english') || norm.includes('langue anglaise') || norm.includes('acquisition')) {
+      return 'Acquisition de langues – Anglais';
+    }
+    if (norm.includes('sport') || norm.includes('eps') || norm.includes('santé') || norm.includes('sante') || (norm.includes('éducation') && norm.includes('physique')) || (norm.includes('education') && norm.includes('physique'))) {
+      return 'Éducation physique et à la santé';
+    }
+    if (norm.includes('biolog') || norm.includes('svt')) {
+      return 'Sciences – Biologie';
+    }
+    if (norm.includes('physique') || norm.includes('chimie')) {
+      return 'Sciences – Physique Chimie';
+    }
+    if (norm.includes('individu') || norm.includes('société') || norm.includes('societe') || norm.includes('histoire') || norm.includes('géo') || norm.includes('geo')) {
+      return 'Individus et sociétés';
+    }
+    if (norm.includes('math')) {
+      return 'Mathématiques';
+    }
+    return subjectName.trim();
+  }
+
   if (norm.includes('langue et litt') || norm === 'français' || norm === 'francais') {
     return 'Langue et littérature (Français)';
   }
   if (norm.includes('arabe') || norm.includes('arab') || norm.includes('عربي')) {
     return 'Acquisition de langue (اللغة العربية)';
   }
-  if (norm.includes('anglais') || norm.includes('english') || norm.includes('langue anglaise')) {
+  if (norm.includes('anglais') || norm.includes('english') || norm.includes('langue anglaise') || norm.includes('acquisition')) {
     return 'Acquisition de langues (Anglais)';
   }
-  if (norm.includes('individu') || norm.includes('société') || norm.includes('histoire') || norm.includes('géo')) {
+  if (norm.includes('individu') || norm.includes('société') || norm.includes('societe') || norm.includes('histoire') || norm.includes('géo') || norm.includes('geo')) {
     return 'Individus et sociétés';
+  }
+  if (norm.includes('sport') || norm.includes('eps') || norm.includes('physique et sportive') || norm.includes('santé') || norm.includes('sante')) {
+    return 'Éducation physique et sportive';
   }
   if (norm.includes('science') || norm.includes('physique') || norm.includes('chimie') || norm.includes('svt') || norm.includes('biologie')) {
     return 'Sciences';
@@ -338,9 +415,6 @@ export function matchBookletSubject(subjectName: string): string {
   }
   if (norm.includes('art') || norm.includes('dessin') || norm.includes('visuel')) {
     return 'Art visuel';
-  }
-  if (norm.includes('sport') || norm.includes('eps') || norm.includes('physique et sportive') || norm.includes('santé')) {
-    return 'Éducation physique et sportive';
   }
   if (norm.includes('design') || norm.includes('techno') || norm.includes('ingénierie')) {
     return 'Design';
@@ -366,7 +440,7 @@ export function createDefaultBooklet(
   const defaultAtl: Record<string, StudentATLSkillRatings> = {};
   const defaultSubjects: Record<string, StudentSubjectReport> = {};
 
-  BOOKLET_SUBJECTS.forEach(sub => {
+  getBookletSubjectsForGrade(normGrade).forEach(sub => {
     defaultAtl[sub] = {
       communication: 'A',
       collaboration: 'A',
@@ -583,7 +657,7 @@ export async function importStudentScoresFromOnlineEvaluations(
 }> {
   const allEvals = await getEvaluations();
   const normGrade = normalizeGradeLabel(grade).toLowerCase();
-  const targetSubject = matchBookletSubject(subject);
+  const targetSubject = matchBookletSubject(subject, grade);
   const cleanTerm = normalizeBookletTerm(targetSemester);
   const targetMat = normalizeMatCompact(studentNumber);
   const targetName = normalizeNameCompact(studentName);
@@ -591,7 +665,7 @@ export async function importStudentScoresFromOnlineEvaluations(
   // Filtrer les évaluations correspondantes
   const matchedEvals = allEvals.filter(ev => {
     const evGrade = normalizeGradeLabel(ev.grade || '').toLowerCase();
-    const evSub = matchBookletSubject(ev.subject || '');
+    const evSub = matchBookletSubject(ev.subject || '', grade);
     if (evGrade !== normGrade || evSub !== targetSubject) return false;
     return evaluationMatchesTerm(ev, cleanTerm);
   });
@@ -996,7 +1070,7 @@ export async function syncEvaluationGradeToStudentBooklet(
     const grade = normalizeGradeLabel(evaluation.grade || 'PEI 1');
     const targetTerm = evaluationMatchesTerm(evaluation, 'Semestre 2') ? 'Semestre 2' : 'Semestre 1';
     const isSem2 = targetTerm === 'Semestre 2';
-    const bookletSubject = matchBookletSubject(evaluation.subject || '');
+    const bookletSubject = matchBookletSubject(evaluation.subject || '', grade);
 
     const subMat = normalizeMatCompact(submission.studentNumber);
     const subName = normalizeNameCompact(submission.studentName);
@@ -1207,7 +1281,7 @@ export async function autoSyncGradedEvaluationsToBooklets(
     const aggByStudent = new Map<string, Record<string, AggregatedSubjectData>>();
 
     for (const { ev, subs } of evalSubsPairs) {
-      const bookletSubject = matchBookletSubject(ev.subject || '');
+      const bookletSubject = matchBookletSubject(ev.subject || '', normGrade);
       if (!bookletSubject) continue;
 
       for (const sub of subs) {

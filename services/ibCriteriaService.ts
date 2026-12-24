@@ -658,6 +658,62 @@ export const STANDARD_IB_CRITERIA_BY_SUBJECT: Record<string, Record<'A'|'B'|'C'|
       formativeAssessment: "Draft reviews with rubric-based peer feedback and targeted grammar/vocabulary checks.",
       summativeAssessment: "Written production (letter, article, blog post, story) assessed on vocabulary, grammar, organisation and audience awareness."
     }
+  },
+  acquisition_langues_arabe: {
+    A: {
+      name: 'الاستماع',
+      strands: [
+        "i. تحديد المعلومات الصريحة والضمنية في نصوص منطوقة",
+        "ii. تحليل الاتفاقيات اللغوية في سياقات متنوعة",
+        "iii. تحليل الروابط بين الأفكار والرسائل المنطوقة"
+      ],
+      aspectsFormatted: "i. تحديد المعلومات الصريحة والضمنية؛ ii. تحليل الاتفاقيات اللغوية؛ iii. تحليل الروابط.",
+      expectedLevel: 'المستوى 5-6 متوقع /8',
+      activities: "أنشطة فهم المسموع باستخدام تسجيلات صوتية ومقاطع حوارية أصيلة مع تحليل الأفكار الرئيسية والضمنية.",
+      formativeAssessment: "تمارين استماع موجهة مع بطاقات تحقق وتغذية راجعة فورية.",
+      summativeAssessment: "تقييم فهم المسموع على نص صوتي أصيل مع أسئلة حول المعلومات الصريحة والضمنية والروابط."
+    },
+    B: {
+      name: 'القراءة',
+      strands: [
+        "i. تحديد المعلومات الصريحة والضمنية في نصوص مكتوبة",
+        "ii. تحليل الاتفاقيات والأساليب اللغوية في النص",
+        "iii. تحليل الروابط بين الأفكار والسياق الثقافي"
+      ],
+      aspectsFormatted: "i. تحديد المعلومات الصريحة والضمنية؛ ii. تحليل الاتفاقيات؛ iii. تحليل الروابط.",
+      expectedLevel: 'المستوى 5-6 متوقع /8',
+      activities: "قراءة نصوص أدبية ومعلوماتية متنوعة مع خرائط مفاهيمية واستخراج المعاني الضمنية.",
+      formativeAssessment: "أسئلة فهم مقروء مرحلية وسجل للمفردات الجديدة.",
+      summativeAssessment: "تقييم فهم المقروء لنص أصيل مع تحليل الأفكار والأساليب والروابط."
+    },
+    C: {
+      name: 'التحدث',
+      strands: [
+        "i. استخدام مجموعة واسعة من المفردات المناسبة",
+        "ii. استخدام تراكيب نحوية متنوعة بدقة عامة",
+        "iii. النطق والتنغيم بوضوح وبأسلوب مفهوم",
+        "iv. إيصال جميع المعلومات المطلوبة بوضوح وفعالية"
+      ],
+      aspectsFormatted: "i. ثراء المفردات؛ ii. دقة التراكيب النحوية؛ iii. وضوح النطق والتنغيم؛ iv. فعالية التواصل الشفهي.",
+      expectedLevel: 'المستوى 5-6 متوقع /8',
+      activities: "عروض شفهية، مناظرات منظمة، تمثيل أدوار ومقابلات مع تغذية راجعة بناءة.",
+      formativeAssessment: "تدريبات تحدث مسجلة مع شبكة تقييم ذاتي.",
+      summativeAssessment: "عرض شفهي فردي أو تفاعلي يُقيّم وفق المفردات والنحو والنطق والتواصل."
+    },
+    D: {
+      name: 'الكتابة',
+      strands: [
+        "i. استخدام مجموعة واسعة من المفردات الدقيقة",
+        "ii. استخدام تراكيب نحوية وصرفية متنوعة بدقة عامة",
+        "iii. تنظيم الأفكار بفعالية وترابط باستخدام أدوات الربط المناسبة",
+        "iv. إيصال المعلومات المطلوبة بوعي واضح بالجمهور والغرض والسياق"
+      ],
+      aspectsFormatted: "i. ثراء المفردات؛ ii. دقة التراكيب النحوية؛ iii. تنظيم النص وترابطه؛ iv. ملاءمة الجمهور والغرض.",
+      expectedLevel: 'المستوى 5-6 متوقع /8',
+      activities: "ورش كتابة مرحلية (التخطيط، المسودة، المراجعة والتحرير) وتدريب على أنواع النصوص.",
+      formativeAssessment: "مراجعة المسودات باستخدام معايير واضحة وتصويب لغوي موجه.",
+      summativeAssessment: "إنتاج كتابي (مقال، رسالة، نص سردي أو إقناعي) يُقيّم وفق المفردات والنحو والتنظيم والغرض."
+    }
   }
 };
 
@@ -697,7 +753,11 @@ export function getSubjectCategory(subjectName?: string): string {
   if (s.includes('hist') || s.includes('geo') || s.includes('individ') || s.includes('societ') || s.includes('humain') || s.includes('econom') || s.includes('citoyen')) {
     return 'individus_societes';
   }
-  // 7. Acquisition de langues (Anglais, Espagnol, Langue seconde / B)
+  // 7a. Acquisition de langues — Arabe (avant Anglais car contient "acquisition")
+  if (s.includes('arabe') || s.includes('arabic') || s.includes('عربي')) {
+    return 'acquisition_langues_arabe';
+  }
+  // 7b. Acquisition de langues (Anglais, Espagnol, Langue seconde / B)
   if (s.includes('anglais') || s.includes('espagnol') || s.includes('allemand') || s.includes('acquisition') || s.includes('langue seconde') || s.includes('fle') || s.includes('langue b')) {
     return 'acquisition_langues';
   }
