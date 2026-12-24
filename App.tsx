@@ -101,13 +101,13 @@ const App: React.FC = () => {
       if (typeof window !== 'undefined') {
         const p = new URLSearchParams(window.location.search);
         return {
-          grade: p.get('grade') || 'PEI 4',
+          grade: p.get('grade') || 'PEI 1',
           term: p.get('term') || 'Semestre 1',
           lockGrade: p.get('lock') === '1',
         };
       }
     } catch {}
-    return { grade: 'PEI 4', term: 'Semestre 1', lockGrade: false };
+    return { grade: 'PEI 1', term: 'Semestre 1', lockGrade: false };
   });
   const [view, setView] = useState<AppView>(() => {
     const auth = getInitialAuthState();

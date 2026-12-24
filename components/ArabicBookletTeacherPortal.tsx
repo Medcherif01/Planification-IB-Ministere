@@ -66,14 +66,14 @@ function normalizeTermParam(raw?: string): 'Semestre 1' | 'Semestre 2' {
 }
 
 export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProps> = ({
-  initialGrade = 'PEI 4',
+  initialGrade = 'PEI 1',
   initialTerm = 'Semestre 1',
   lockGrade = false,
   onExit,
 }) => {
   const resolvedInitialGrade = useMemo(() => {
-    const norm = normalizeGradeLabel(initialGrade || 'PEI 4');
-    return ALL_GRADES.includes(norm) ? norm : 'PEI 4';
+    const norm = normalizeGradeLabel(initialGrade || 'PEI 1');
+    return ALL_GRADES.includes(norm) ? norm : 'PEI 1';
   }, [initialGrade]);
 
   const [selectedGrade, setSelectedGrade] = useState<string>(resolvedInitialGrade);
@@ -545,6 +545,54 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
             )}
           </div>
         </div>
+
+        {/* Barre rapide de sélection de toutes les classes (PEI 1 à PEI 5 + DP 1 & DP 2) */}
+        {!lockGrade && (
+          <div className="bg-[#082447]/95 border-t border-white/10">
+            <div className="max-w-7xl mx-auto px-4 py-2 flex items-center gap-2 overflow-x-auto">
+              <span className="text-[11px] font-bold text-sky-200 flex-shrink-0 ml-1">
+                اختر الصف مباشرة :
+              </span>
+              <div className="flex items-center gap-1.5 flex-shrink-0" dir="ltr">
+                {ALL_GRADES.filter(g => !isDPGrade(g)).map(g => {
+                  const active = selectedGrade === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setSelectedGrade(g)}
+                      className={`px-3 py-1 rounded-lg text-xs font-extrabold transition ${
+                        active
+                          ? 'bg-white text-[#0b2f5c] shadow-sm'
+                          : 'bg-white/10 text-sky-100 hover:bg-white/20'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  );
+                })}
+                <span className="w-px h-5 bg-white/25 mx-1" />
+                {ALL_GRADES.filter(g => isDPGrade(g)).map(g => {
+                  const active = selectedGrade === g;
+                  return (
+                    <button
+                      key={g}
+                      type="button"
+                      onClick={() => setSelectedGrade(g)}
+                      className={`px-3 py-1 rounded-lg text-xs font-extrabold transition ${
+                        active
+                          ? 'bg-amber-400 text-[#082447] shadow-sm'
+                          : 'bg-indigo-500/35 text-amber-200 hover:bg-indigo-500/55 border border-amber-300/30'
+                      }`}
+                    >
+                      {g}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* Notification Toast */}

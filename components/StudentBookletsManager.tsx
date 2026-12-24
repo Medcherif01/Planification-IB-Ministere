@@ -126,27 +126,22 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   const [isPrintModalOpen, setIsPrintModalOpen] = useState<boolean>(false);
   const [printAllClass, setPrintAllClass] = useState<boolean>(false);
 
-  // Direct Arabic teacher shareable links modal state
+  // Direct Arabic teacher single universal shareable link modal state
   const [isArabicLinksModalOpen, setIsArabicLinksModalOpen] = useState<boolean>(false);
-  const [copiedLinkKey, setCopiedLinkKey] = useState<string | null>(null);
+  const [copiedArabicLink, setCopiedArabicLink] = useState<boolean>(false);
 
-  const buildArabicDirectLink = (targetGrade?: string, targetTerm?: string, lock?: boolean): string => {
+  const arabicUniversalDirectLink = useMemo(() => {
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
-    const params = new URLSearchParams();
-    params.set('mode', 'arabic-booklet');
-    if (targetGrade) params.set('grade', targetGrade);
-    if (targetTerm) params.set('term', targetTerm);
-    if (lock) params.set('lock', '1');
-    return `${origin}/?${params.toString()}`;
-  };
+    return `${origin}/?mode=arabic-booklet`;
+  }, []);
 
-  const handleCopyArabicLink = async (key: string, url: string) => {
+  const handleCopyArabicLink = async () => {
+    const url = arabicUniversalDirectLink;
     try {
       await navigator.clipboard.writeText(url);
-      setCopiedLinkKey(key);
-      setTimeout(() => setCopiedLinkKey(prev => (prev === key ? null : prev)), 2500);
+      setCopiedArabicLink(true);
+      setTimeout(() => setCopiedArabicLink(false), 2500);
     } catch {
-      // Fallback textarea copy
       try {
         const el = document.createElement('textarea');
         el.value = url;
@@ -154,8 +149,8 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
         el.select();
         document.execCommand('copy');
         document.body.removeChild(el);
-        setCopiedLinkKey(key);
-        setTimeout(() => setCopiedLinkKey(prev => (prev === key ? null : prev)), 2500);
+        setCopiedArabicLink(true);
+        setTimeout(() => setCopiedArabicLink(false), 2500);
       } catch {}
     }
   };
@@ -680,14 +675,14 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
               </select>
             </div>
 
-            {/* Bouton Liens directs pour enseignants d'Arabe */}
+            {/* Bouton Lien direct unique pour enseignants d'Arabe */}
             <button
               onClick={() => setIsArabicLinksModalOpen(true)}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 hover:bg-amber-400 text-white rounded-lg text-xs font-bold transition shadow-sm"
-              title="Générer et copier des liens directs pour les enseignants d'Acquisition de langue – Arabe (accès direct sans connexion)"
+              title="Obtenir le lien unique d'accès direct pour les enseignants d'Arabe (toutes les classes PEI et DP sans connexion)"
             >
               <Link2 size={14} />
-              Liens directs Arabe
+              Lien direct Arabe
             </button>
 
             {/* Action buttons: Print preview */}
@@ -1563,18 +1558,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
         </div>
       )}
 
-      {/* ── Modal Liens directs pour les enseignants d'Arabe ── */}
+      {/* ── Modal Lien direct unique pour les enseignants d'Arabe (toutes classes) ── */}
       {isArabicLinksModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full overflow-hidden">
             <div className="bg-gradient-to-r from-[#0b2f5c] to-blue-700 text-white px-5 py-4 flex items-center justify-between">
               <div>
                 <h3 className="font-extrabold text-base flex items-center gap-2">
                   <Link2 size={18} className="text-amber-300" />
-                  Liens directs — Enseignants d'Acquisition de langue (Arabe)
+                  Lien direct unique — Enseignants d'Arabe (Toutes les classes)
                 </h3>
                 <p className="text-xs text-sky-200 mt-0.5">
-                  Envoyez ces liens directement aux enseignants d'Arabe : ils accèdent aux livrets de leur classe sans connexion ni recherche ({term} • {schoolYear}).
+                  Un seul lien donnant accès directement aux livrets d'Acquisition de langue (Arabe) de toutes les classes sans connexion.
                 </p>
               </div>
               <button
@@ -1585,125 +1580,75 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
               </button>
             </div>
 
-            <div className="p-5 overflow-y-auto space-y-4">
-              {/* Lien général toutes classes */}
-              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 space-y-2">
+            <div className="p-5 space-y-4">
+              <div className="bg-sky-50/70 border border-sky-200 rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-extrabold text-amber-900">
-                      Lien multi-classes (toutes les classes PEI 1 à PEI 5 + DP 1 & DP 2)
-                    </p>
-                    <p className="text-[11px] text-amber-700">
-                      Idéal pour un enseignant d'Arabe intervenant sur plusieurs niveaux.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5 flex-shrink-0">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleCopyArabicLink('all', buildArabicDirectLink(selectedGrade, term, false))
-                      }
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                        copiedLinkKey === 'all'
-                          ? 'bg-emerald-600 text-white'
-                          : 'bg-amber-600 hover:bg-amber-500 text-white'
-                      }`}
-                    >
-                      {copiedLinkKey === 'all' ? '✓ Copié !' : 'Copier le lien'}
-                    </button>
-                    <a
-                      href={buildArabicDirectLink(selectedGrade, term, false)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="p-1.5 bg-white border border-amber-300 text-amber-800 hover:bg-amber-100 rounded-lg transition"
-                      title="Ouvrir dans un nouvel onglet"
-                    >
-                      <ExternalLink size={14} />
-                    </a>
-                  </div>
+                  <span className="text-xs font-extrabold text-[#0b2f5c]">
+                    Lien unique à partager aux enseignants d'Arabe :
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Accès direct sans mot de passe
+                  </span>
                 </div>
-                <div className="text-[11px] font-mono bg-white border border-amber-200 rounded-lg px-2.5 py-1.5 text-slate-600 truncate select-all">
-                  {buildArabicDirectLink(selectedGrade, term, false)}
+
+                <div className="text-xs font-mono bg-white border-2 border-sky-200 rounded-xl px-3.5 py-2.5 text-slate-800 break-all select-all">
+                  {arabicUniversalDirectLink}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCopyArabicLink}
+                    className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition shadow-sm ${
+                      copiedArabicLink
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[#0b2f5c] hover:bg-blue-800 text-white'
+                    }`}
+                  >
+                    <Link2 size={15} />
+                    <span>{copiedArabicLink ? '✓ Lien copié !' : 'Copier le lien unique'}</span>
+                  </button>
+                  <a
+                    href={arabicUniversalDirectLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-white rounded-xl text-xs font-extrabold transition shadow-sm"
+                  >
+                    <ExternalLink size={15} />
+                    <span>Ouvrir le portail</span>
+                  </a>
                 </div>
               </div>
 
-              {/* Liens ciblés par classe (verrouillés sur la classe) */}
               <div className="space-y-2">
-                <h4 className="text-xs font-extrabold text-slate-600 uppercase tracking-wider">
-                  Liens directs par classe — {term}
-                </h4>
-                <div className="grid grid-cols-1 gap-2">
-                  {ALL_GRADES.map(g => {
-                    const url = buildArabicDirectLink(g, term, true);
-                    const isDpClass = isDPGrade(g);
-                    const isCopied = copiedLinkKey === g;
-                    return (
-                      <div
-                        key={g}
-                        className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 p-3 rounded-xl border ${
-                          isDpClass
-                            ? 'bg-indigo-50/60 border-indigo-200'
-                            : 'bg-slate-50 border-slate-200'
-                        }`}
-                      >
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`text-xs font-black px-2 py-0.5 rounded-md ${
-                                isDpClass
-                                  ? 'bg-indigo-600 text-white'
-                                  : 'bg-blue-600 text-white'
-                              }`}
-                            >
-                              {g}
-                            </span>
-                            <span className="text-xs font-bold text-slate-700">
-                              {isDpClass
-                                ? 'Acquisition de langues – Arabe (DP)'
-                                : 'Acquisition de langue (اللغة العربية)'}
-                            </span>
-                          </div>
-                          <p className="text-[11px] font-mono text-slate-500 truncate mt-1 select-all">
-                            {url}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-1.5 flex-shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyArabicLink(g, url)}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold transition ${
-                              isCopied
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-[#0b2f5c] hover:bg-blue-800 text-white'
-                            }`}
-                          >
-                            {isCopied ? '✓ Copié' : 'Copier'}
-                          </button>
-                          <a
-                            href={url}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="p-1.5 bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded-lg transition"
-                            title={`Ouvrir le portail Arabe pour ${g}`}
-                          >
-                            <ExternalLink size={14} />
-                          </a>
-                        </div>
-                      </div>
-                    );
-                  })}
+                <p className="text-xs font-bold text-slate-600">
+                  Classes accessibles directement depuis ce lien ({ALL_GRADES.length} classes) :
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {ALL_GRADES.map(g => (
+                    <span
+                      key={g}
+                      className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border ${
+                        isDPGrade(g)
+                          ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {g}
+                    </span>
+                  ))}
                 </div>
               </div>
             </div>
 
-            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
               <span className="text-[11px] text-slate-500">
-                Les notes et commentaires saisis par l'enseignant d'Arabe sont immédiatement synchronisés dans les livrets.
+                Toutes les notes, compétences ATL et observations IA enregistrées se synchronisent instantanément.
               </span>
               <button
                 type="button"
                 onClick={() => setIsArabicLinksModalOpen(false)}
-                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition"
+                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition flex-shrink-0"
               >
                 Fermer
               </button>
