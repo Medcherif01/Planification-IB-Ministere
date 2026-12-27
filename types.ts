@@ -720,6 +720,9 @@ export interface SubjectCriteriaScore {
   t1?: number | null; // Note Trimestre 1 (0-8)
   t2?: number | null; // Note Trimestre 2 (0-8)
   final?: number | null; // Note finale atteinte (0-8)
+  manualT1?: boolean; // Note S1 saisie/modifiée manuellement (prioritaire sur l'évaluation)
+  manualT2?: boolean; // Note S2 saisie/modifiée manuellement (prioritaire sur l'évaluation)
+  manualFinal?: boolean; // Niveau final saisi/modifié manuellement (prioritaire sur l'évaluation)
 }
 
 export interface StudentSubjectReport {

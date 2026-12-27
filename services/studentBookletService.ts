@@ -1152,9 +1152,12 @@ export async function syncEvaluationGradeToStudentBooklet(
       const prev = updatedCriteria[c] || { name: criteriaMeta[c], t1: null, t2: null, final: null };
       const bestNew = bestCriteria[c];
       if (bestNew !== null && bestNew > 0) {
-        const t1Val = !isSem2 ? bestNew : prev.t1;
-        const t2Val = isSem2 ? bestNew : prev.t2;
-        const finalVal = isSem2 ? (t2Val ?? t1Val ?? bestNew) : (t1Val ?? t2Val ?? bestNew);
+        const isTargetManual = isSem2 ? Boolean(prev.manualT2) : Boolean(prev.manualT1);
+        const t1Val = !isSem2 ? (prev.manualT1 ? prev.t1 : bestNew) : prev.t1;
+        const t2Val = isSem2 ? (prev.manualT2 ? prev.t2 : bestNew) : prev.t2;
+        const autoFinal = isSem2 ? (t2Val ?? t1Val ?? bestNew) : (t1Val ?? t2Val ?? bestNew);
+        const preserveFinal = Boolean(prev.manualFinal) || (isTargetManual && prev.final !== null && prev.final !== undefined);
+        const finalVal = preserveFinal ? prev.final : autoFinal;
         updatedCriteria[c] = {
           ...prev,
           name: prev.name || criteriaMeta[c],
@@ -1376,13 +1379,18 @@ export async function autoSyncGradedEvaluationsToBooklets(
             const best = Math.min(8, Math.max(1, Math.max(...agg.criteria[c])));
             const prev = updatedCriteria[c] || { name: criteriaMeta[c], t1: null, t2: null, final: null };
             const targetField = isSem2 ? 't2' : 't1';
-            const prevVal = prev[targetField];
-            if (prevVal !== best || prev.final !== best) {
+            const isTargetManual = isSem2 ? Boolean(prev.manualT2) : Boolean(prev.manualT1);
+            const preserveFinal = Boolean(prev.manualFinal) || (isTargetManual && prev.final !== null && prev.final !== undefined);
+
+            const nextTargetVal = isTargetManual ? prev[targetField] : best;
+            const nextFinalVal = preserveFinal ? prev.final : nextTargetVal;
+
+            if (prev[targetField] !== nextTargetVal || prev.final !== nextFinalVal) {
               updatedCriteria[c] = {
                 ...prev,
                 name: prev.name || criteriaMeta[c],
-                [targetField]: best,
-                final: best,
+                [targetField]: nextTargetVal,
+                final: nextFinalVal,
               };
               subChanged = true;
             }

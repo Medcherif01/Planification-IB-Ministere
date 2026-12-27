@@ -348,15 +348,25 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   const handleUpdateCriteria = (criterion: 'A' | 'B' | 'C' | 'D', field: 't1' | 't2' | 'final', value: string) => {
     if (!currentStudent || !currentBooklet) return;
 
+    const isManualEntry = value !== '';
     const numValue = value === '' ? null : Math.max(0, Math.min(8, Number(value) || 0));
+    const prevCrit = currentSubjectReport.criteria[criterion];
+    const manualKey = field === 't1' ? 'manualT1' : field === 't2' ? 'manualT2' : 'manualFinal';
+    const isSem2 = term.includes('2');
+
+    const shouldMirrorToFinal =
+      (field === 't1' && !prevCrit.manualFinal) ||
+      (field === 't2' && isSem2 && !prevCrit.manualFinal);
 
     const updatedCriteria = {
       ...currentSubjectReport.criteria,
       [criterion]: {
-        ...currentSubjectReport.criteria[criterion],
+        ...prevCrit,
         [field]: numValue,
-        // Auto-update final if final not manually overridden and t1 is set
-        final: field === 'final' ? numValue : (field === 't1' ? numValue : currentSubjectReport.criteria[criterion].final),
+        [manualKey]: isManualEntry,
+        // Met à jour la note finale si elle n'a pas été verrouillée manuellement
+        final: field === 'final' ? numValue : (shouldMirrorToFinal ? numValue : prevCrit.final),
+        manualFinal: field === 'final' ? isManualEntry : (shouldMirrorToFinal ? isManualEntry : prevCrit.manualFinal),
       },
     };
 
@@ -385,6 +395,35 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
     };
 
     setBooklets(prev => ({ ...prev, [currentStudent.id]: updatedBooklet }));
+  };
+
+  // Déverrouiller une note manuelle pour permettre à nouveau le transfert automatique depuis l'évaluation
+  const handleUnlockManualCriterion = (criterion: 'A' | 'B' | 'C' | 'D', field: 't1' | 't2' | 'final') => {
+    if (!currentStudent || !currentBooklet) return;
+    const prevCrit = currentSubjectReport.criteria[criterion];
+    const manualKey = field === 't1' ? 'manualT1' : field === 't2' ? 'manualT2' : 'manualFinal';
+    const updatedCriteria = {
+      ...currentSubjectReport.criteria,
+      [criterion]: {
+        ...prevCrit,
+        [manualKey]: false,
+      },
+    };
+    const updatedBooklet: StudentBooklet = {
+      ...currentBooklet,
+      subjects: {
+        ...currentBooklet.subjects,
+        [selectedSubject]: {
+          ...currentSubjectReport,
+          criteria: updatedCriteria,
+        },
+      },
+    };
+    setBooklets(prev => ({ ...prev, [currentStudent.id]: updatedBooklet }));
+    setImportNotice(
+      `🔓 Critère ${criterion} (${field === 't1' ? 'S1' : field === 't2' ? 'S2' : 'Final'}) déverrouillé. Cliquez sur « Actualiser depuis les Évals en ligne » puis « Enregistrer » pour reprendre la note d'évaluation.`
+    );
+    setTimeout(() => setImportNotice(''), 6000);
   };
 
   const handleUpdateATL = (skill: keyof typeof currentSubjectATL, value: ATLLevel) => {
@@ -483,40 +522,36 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
         return;
       }
 
-      // Update criteria (Règle IB : meilleure note par critère parmi les unités du semestre)
+      // Update criteria (Règle IB : meilleure note par critère, SAUF si l'enseignant a saisi une note manuellement)
       const isSem2 = term.includes('2');
+      const targetField = isSem2 ? 't2' : 't1';
       const newCriteria = { ...currentSubjectReport.criteria };
-      if (res.criteria.A !== undefined) {
-        newCriteria.A = {
-          ...newCriteria.A,
-          [isSem2 ? 't2' : 't1']: res.criteria.A,
-          final: res.criteria.A,
-        };
-      }
-      if (res.criteria.B !== undefined) {
-        newCriteria.B = {
-          ...newCriteria.B,
-          [isSem2 ? 't2' : 't1']: res.criteria.B,
-          final: res.criteria.B,
-        };
-      }
-      if (res.criteria.C !== undefined) {
-        newCriteria.C = {
-          ...newCriteria.C,
-          [isSem2 ? 't2' : 't1']: res.criteria.C,
-          final: res.criteria.C,
-        };
-      }
-      if (res.criteria.D !== undefined) {
-        newCriteria.D = {
-          ...newCriteria.D,
-          [isSem2 ? 't2' : 't1']: res.criteria.D,
-          final: res.criteria.D,
-        };
-      }
+      const keptManualCriteria: string[] = [];
 
-      const total = res.seuil32;
-      const finalGrade = res.finalGrade;
+      (['A', 'B', 'C', 'D'] as const).forEach(c => {
+        const evalScore = res.criteria[c];
+        if (evalScore === undefined) return;
+        const prev = newCriteria[c];
+        const isTargetManual = isSem2 ? Boolean(prev.manualT2) : Boolean(prev.manualT1);
+        const preserveFinal = Boolean(prev.manualFinal) || (isTargetManual && prev.final !== null && prev.final !== undefined);
+
+        if (isTargetManual || preserveFinal) {
+          keptManualCriteria.push(c);
+        }
+
+        newCriteria[c] = {
+          ...prev,
+          [targetField]: isTargetManual ? prev[targetField] : evalScore,
+          final: preserveFinal ? prev.final : evalScore,
+        };
+      });
+
+      const scoreA = newCriteria.A.final ?? newCriteria.A.t1 ?? 0;
+      const scoreB = newCriteria.B.final ?? newCriteria.B.t1 ?? 0;
+      const scoreC = newCriteria.C.final ?? newCriteria.C.t1 ?? 0;
+      const scoreD = newCriteria.D.final ?? newCriteria.D.t1 ?? 0;
+      const total = scoreA + scoreB + scoreC + scoreD;
+      const finalGrade = calculateIBFinalGrade(total);
 
       // Ne plus recopier les commentaires des évaluations : conserver l'observation du livret
       const observation = currentSubjectReport.observations;
@@ -541,10 +576,13 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
 
       const persisted = await saveBooklet(updatedBooklet);
       setBooklets(prev => ({ ...prev, [currentStudent.id]: persisted }));
+      const manualSuffix = keptManualCriteria.length > 0
+        ? ` (Note(s) manuelle(s) conservée(s) : Critère(s) ${keptManualCriteria.join(', ')})`
+        : '';
       setImportNotice(
-        `✅ Notes par critère (${term}) transférées depuis ${res.evalCount} évaluation(s) dans le livret ${schoolYear} ! Seuil /32 : ${total}, Note finale : ${finalGrade}/7.`
+        `✅ Notes par critère (${term}) synchronisées depuis ${res.evalCount} évaluation(s) ! Seuil /32 : ${total}, Note finale : ${finalGrade}/7.${manualSuffix}`
       );
-      setTimeout(() => setImportNotice(''), 6000);
+      setTimeout(() => setImportNotice(''), 7000);
     } catch (e: any) {
       alert(`Erreur lors de l'import : ${e?.message || e}`);
     } finally {
@@ -982,7 +1020,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       Notes par Critère IB & Note Finale ({selectedSubject})
                     </h3>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      Les notes /8 des évaluations électroniques corrigées sont transférées automatiquement dans ce livret ({schoolYear}). Vous pouvez les ajuster librement si besoin.
+                      Les notes /8 des évaluations électroniques corrigées sont transférées automatiquement dans ce livret ({schoolYear}). Si vous modifiez une note manuellement, elle est verrouillée (🔒 Manuel) et reste prioritaire sur la note de l'évaluation.
                     </p>
                   </div>
 
@@ -1086,8 +1124,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                     value={critData.t1 ?? ''}
                                     onChange={e => handleUpdateCriteria(critLetter, 't1', e.target.value)}
                                     placeholder="—"
-                                    className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                    className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualT1 ? 'border-amber-500 bg-amber-50/70' : 'border-slate-300'}`}
                                   />
+                                  {critData.manualT1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnlockManualCriterion(critLetter, 't1')}
+                                      title="درجة يدوية (تتجاهل التقييم الإلكتروني) — اضغط لإلغاء القفل والعودة للنقل التلقائي"
+                                      className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                    >
+                                      🔒 يدوي
+                                    </button>
+                                  )}
                                 </td>
                                 <td className="p-2 border-l border-[#0b2a4a]">
                                   <input
@@ -1097,8 +1145,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                     value={critData.t2 ?? ''}
                                     onChange={e => handleUpdateCriteria(critLetter, 't2', e.target.value)}
                                     placeholder="—"
-                                    className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                    className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualT2 ? 'border-amber-500 bg-amber-50/70' : 'border-slate-300'}`}
                                   />
+                                  {critData.manualT2 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnlockManualCriterion(critLetter, 't2')}
+                                      title="درجة يدوية (تتجاهل التقييم الإلكتروني) — اضغط لإلغاء القفل والعودة للنقل التلقائي"
+                                      className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                    >
+                                      🔒 يدوي
+                                    </button>
+                                  )}
                                 </td>
                                 <td className="p-2 border-l border-[#0b2a4a]">
                                   <input
@@ -1108,8 +1166,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                     value={critData.final ?? ''}
                                     onChange={e => handleUpdateCriteria(critLetter, 'final', e.target.value)}
                                     placeholder="—"
-                                    className="w-16 p-1 text-center font-bold text-xs border border-blue-400 bg-blue-50/40 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                    className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualFinal ? 'border-amber-500 bg-amber-50/70' : 'border-blue-400 bg-blue-50/40'}`}
                                   />
+                                  {critData.manualFinal && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleUnlockManualCriterion(critLetter, 'final')}
+                                      title="درجة يدوية (تتجاهل التقييم الإلكتروني) — اضغط لإلغاء القفل والعودة للنقل التلقائي"
+                                      className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                    >
+                                      🔒 يدوي
+                                    </button>
+                                  )}
                                 </td>
                                 {idx === 0 && (
                                   <>
@@ -1176,8 +1244,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                   value={critData.t1 ?? ''}
                                   onChange={e => handleUpdateCriteria(critLetter, 't1', e.target.value)}
                                   placeholder="—"
-                                  className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualT1 ? 'border-amber-500 bg-amber-50/70' : 'border-slate-300'}`}
                                 />
+                                {critData.manualT1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnlockManualCriterion(critLetter, 't1')}
+                                    title="Note saisie manuellement (ignore l'évaluation). Cliquer pour revenir au transfert automatique."
+                                    className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                  >
+                                    🔒 Manuel
+                                  </button>
+                                )}
                               </td>
                               <td className="p-2 border-r border-slate-300">
                                 <input
@@ -1187,8 +1265,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                   value={critData.t2 ?? ''}
                                   onChange={e => handleUpdateCriteria(critLetter, 't2', e.target.value)}
                                   placeholder="—"
-                                  className="w-16 p-1 text-center font-bold text-xs border border-slate-300 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualT2 ? 'border-amber-500 bg-amber-50/70' : 'border-slate-300'}`}
                                 />
+                                {critData.manualT2 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnlockManualCriterion(critLetter, 't2')}
+                                    title="Note saisie manuellement (ignore l'évaluation). Cliquer pour revenir au transfert automatique."
+                                    className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                  >
+                                    🔒 Manuel
+                                  </button>
+                                )}
                               </td>
                               <td className="p-2 border-r border-slate-300">
                                 <input
@@ -1198,8 +1286,18 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                                   value={critData.final ?? ''}
                                   onChange={e => handleUpdateCriteria(critLetter, 'final', e.target.value)}
                                   placeholder="—"
-                                  className="w-16 p-1 text-center font-bold text-xs border border-blue-400 bg-blue-50/40 rounded outline-none focus:ring-2 focus:ring-blue-500"
+                                  className={`w-16 p-1 text-center font-bold text-xs border rounded outline-none focus:ring-2 focus:ring-blue-500 ${critData.manualFinal ? 'border-amber-500 bg-amber-50/70' : 'border-blue-400 bg-blue-50/40'}`}
                                 />
+                                {critData.manualFinal && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleUnlockManualCriterion(critLetter, 'final')}
+                                    title="Note saisie manuellement (ignore l'évaluation). Cliquer pour revenir au transfert automatique."
+                                    className="block mx-auto mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded px-1.5 py-0.2 transition"
+                                  >
+                                    🔒 Manuel
+                                  </button>
+                                )}
                               </td>
                               {idx === 0 && (
                                 <>

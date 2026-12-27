@@ -206,24 +206,36 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
             t1: existing?.criteria?.A?.t1 ?? null,
             t2: existing?.criteria?.A?.t2 ?? null,
             final: existing?.criteria?.A?.final ?? null,
+            manualT1: existing?.criteria?.A?.manualT1,
+            manualT2: existing?.criteria?.A?.manualT2,
+            manualFinal: existing?.criteria?.A?.manualFinal,
           },
           B: {
             name: ARABIC_CRITERIA_META.B,
             t1: existing?.criteria?.B?.t1 ?? null,
             t2: existing?.criteria?.B?.t2 ?? null,
             final: existing?.criteria?.B?.final ?? null,
+            manualT1: existing?.criteria?.B?.manualT1,
+            manualT2: existing?.criteria?.B?.manualT2,
+            manualFinal: existing?.criteria?.B?.manualFinal,
           },
           C: {
             name: ARABIC_CRITERIA_META.C,
             t1: existing?.criteria?.C?.t1 ?? null,
             t2: existing?.criteria?.C?.t2 ?? null,
             final: existing?.criteria?.C?.final ?? null,
+            manualT1: existing?.criteria?.C?.manualT1,
+            manualT2: existing?.criteria?.C?.manualT2,
+            manualFinal: existing?.criteria?.C?.manualFinal,
           },
           D: {
             name: ARABIC_CRITERIA_META.D,
             t1: existing?.criteria?.D?.t1 ?? null,
             t2: existing?.criteria?.D?.t2 ?? null,
             final: existing?.criteria?.D?.final ?? null,
+            manualT1: existing?.criteria?.D?.manualT1,
+            manualT2: existing?.criteria?.D?.manualT2,
+            manualFinal: existing?.criteria?.D?.manualFinal,
           },
         },
         seuil32: existing?.seuil32 ?? null,
@@ -331,14 +343,19 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
       final: null,
     };
 
-    const nextCritEntry = { ...existing, [field]: numVal };
+    const isManualEntry = rawVal !== '';
+    const manualKey = field === 't1' ? 'manualT1' : field === 't2' ? 'manualT2' : 'manualFinal';
+    const nextCritEntry = { ...existing, [field]: numVal, [manualKey]: isManualEntry };
 
-    if (field === 't1' && nextCritEntry.t2 === null) {
+    if (field === 't1' && nextCritEntry.t2 === null && !existing.manualFinal) {
       nextCritEntry.final = numVal;
-    } else if (field === 't2' && numVal !== null) {
+      nextCritEntry.manualFinal = isManualEntry;
+    } else if (field === 't2' && numVal !== null && !existing.manualFinal) {
       nextCritEntry.final = numVal;
-    } else if (field === 't1' && nextCritEntry.t2 !== null && term === 'Semestre 1') {
+      nextCritEntry.manualFinal = isManualEntry;
+    } else if (field === 't1' && nextCritEntry.t2 !== null && term === 'Semestre 1' && !existing.manualFinal) {
       nextCritEntry.final = numVal;
+      nextCritEntry.manualFinal = isManualEntry;
     }
 
     nextCriteria[crit] = nextCritEntry;

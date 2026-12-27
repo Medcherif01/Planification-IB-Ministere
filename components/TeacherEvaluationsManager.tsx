@@ -202,6 +202,23 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [editedOverallFeedback, setEditedOverallFeedback] = useState('');
   const [editedComments, setEditedComments] = useState<Record<string, string>>({}); // key: `${criterion}_${exerciseIndex}`
   const [isAiGrading, setIsAiGrading] = useState(false);
+  const [isBatchAiGrading, setIsBatchAiGrading] = useState(false);
+  const [batchGradingProgress, setBatchGradingProgress] = useState<{
+    current: number;
+    total: number;
+    currentStudentName: string;
+    succeeded: number;
+    failed: number;
+    mode: 'ungraded' | 'all';
+  } | null>(null);
+  const [batchGradingSummary, setBatchGradingSummary] = useState<{
+    succeeded: number;
+    failed: number;
+    total: number;
+    stopped: boolean;
+    errors: string[];
+  } | null>(null);
+  const batchGradingCancelRef = useRef(false);
   const [isGeneratingAllComments, setIsGeneratingAllComments] = useState(false);
   const [generatingCommentKey, setGeneratingCommentKey] = useState<string | null>(null);
   const [isSavingGrade, setIsSavingGrade] = useState(false);
@@ -1957,6 +1974,166 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     }
   };
 
+  // ── CORRECTION AUTOMATIQUE PAR LOT (TOUS LES ÉLÈVES ENSEMBLE) + TRANSFERT AUTO VERS LES LIVRETS ──
+  const handleBatchAiAutoGrading = async (mode: 'ungraded' | 'all') => {
+    if (!selectedEvaluation || isBatchAiGrading) return;
+
+    const targetSubmissions =
+      mode === 'all'
+        ? submissions
+        : submissions.filter(s => s.status !== 'graded');
+
+    if (targetSubmissions.length === 0) {
+      alert('Toutes les copies de cette évaluation sont déjà corrigées ! Utilisez « Recorriger tout (IA) » si vous souhaitez tout relancer.');
+      return;
+    }
+
+    batchGradingCancelRef.current = false;
+    setIsBatchAiGrading(true);
+    setBatchGradingSummary(null);
+    setBatchGradingProgress({
+      current: 0,
+      total: targetSubmissions.length,
+      currentStudentName: targetSubmissions[0].studentName || targetSubmissions[0].studentNumber || 'Élève',
+      succeeded: 0,
+      failed: 0,
+      mode,
+    });
+
+    const isEnEval = isEnglishSubject(selectedEvaluation.subject);
+    const teacherLabel = currentUser?.displayName || selectedEvaluation.teacherName || 'Enseignant (IA)';
+    let succeeded = 0;
+    let failed = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < targetSubmissions.length; i++) {
+      if (batchGradingCancelRef.current) break;
+
+      const sub = targetSubmissions[i];
+      const studentLabel = sub.studentName || sub.studentNumber || `Élève ${i + 1}`;
+      setBatchGradingProgress({
+        current: i + 1,
+        total: targetSubmissions.length,
+        currentStudentName: studentLabel,
+        succeeded,
+        failed,
+        mode,
+      });
+
+      try {
+        const aiResult = await generateAIGradingWithGemini(selectedEvaluation, sub);
+
+        const clampedCriteriaScores: Record<string, number> = {};
+        Object.entries(aiResult.criteriaScores || {}).forEach(([crit, sc]) => {
+          const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === crit);
+          clampedCriteriaScores[crit] = Math.max(1, Math.min(critObj?.maxPoints || 8, Math.round(Number(sc) || 1)));
+        });
+
+        let feedbackText = aiResult.overallFeedback;
+        if (aiResult.strengths?.length > 0) {
+          feedbackText += `\n\nPoints forts : ${aiResult.strengths.join(' ; ')}`;
+        }
+        if (aiResult.areasForImprovement?.length > 0) {
+          feedbackText += `\n\nAxes d'amélioration : ${aiResult.areasForImprovement.join(' ; ')}`;
+        }
+
+        const gradingByKey = new Map<string, typeof aiResult.answersGrading[number]>();
+        const newComments: Record<string, string> = {};
+        aiResult.answersGrading.forEach(g => {
+          const key = `${g.criterion}_${g.exerciseIndex}`;
+          gradingByKey.set(key, g);
+          if (g.comment && g.comment.trim()) {
+            newComments[key] = g.comment.trim();
+          }
+        });
+
+        const updatedAnswers = (sub.answers || []).map(ans => {
+          const key = `${ans.criterion}_${ans.exerciseIndex}`;
+          const matchedGrading = gradingByKey.get(key);
+          const comment = newComments[key] || ans.teacherComment || '';
+          const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
+          const maxPts = critObj?.maxPoints || 8;
+          const rawQScore =
+            matchedGrading?.suggestedScore !== undefined
+              ? matchedGrading.suggestedScore
+              : clampedCriteriaScores[ans.criterion] ?? ans.score ?? 1;
+          const qScore = Math.max(1, Math.min(maxPts, Math.round(Number(rawQScore) || 1)));
+          const rubricRows = getEffectiveRubricRowsForCriterion(
+            critObj,
+            selectedEvaluation.subject,
+            selectedEvaluation.grade
+          );
+          const rubricMatch = findRubricRowForScore(rubricRows, qScore, isEnEval);
+          return {
+            ...ans,
+            teacherComment: comment,
+            aiFeedback: comment || ans.aiFeedback,
+            score: qScore,
+            aiSuggestedScore: qScore,
+            levelBand: rubricMatch.levelBand,
+            matchedDescriptor: matchedGrading?.matchedDescriptor || rubricMatch.descriptor,
+          };
+        });
+
+        const total = Object.values(clampedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
+
+        const graded = await gradeSubmission(sub.id, {
+          criteriaScores: clampedCriteriaScores,
+          criteriaDescriptors: aiResult.criteriaDescriptors,
+          totalScore: total,
+          overallFeedback: feedbackText,
+          answers: updatedAnswers,
+          gradedBy: teacherLabel,
+        });
+
+        setSubmissions(prev => {
+          const next = prev.map(s => (s.id === graded.id ? graded : s));
+          if (selectedEvaluation?.id) {
+            setAllSubmissionsMap(m => ({ ...m, [selectedEvaluation.id]: next }));
+          }
+          return next;
+        });
+        setActiveSubmission(prev => (prev?.id === graded.id ? graded : prev));
+
+        // Transfert automatique vers le livret (respecte les notes modifiées manuellement)
+        await syncEvaluationGradeToStudentBooklet(
+          selectedEvaluation,
+          graded,
+          currentUser?.displayName || selectedEvaluation.teacherName || 'Enseignant'
+        );
+
+        succeeded++;
+      } catch (err: any) {
+        failed++;
+        errors.push(`${studentLabel} : ${err?.message || 'Erreur inconnue'}`);
+      }
+
+      setBatchGradingProgress({
+        current: i + 1,
+        total: targetSubmissions.length,
+        currentStudentName: studentLabel,
+        succeeded,
+        failed,
+        mode,
+      });
+
+      if (i < targetSubmissions.length - 1 && !batchGradingCancelRef.current) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+
+    const stopped = batchGradingCancelRef.current;
+    setIsBatchAiGrading(false);
+    setBatchGradingProgress(null);
+    setBatchGradingSummary({
+      succeeded,
+      failed,
+      total: targetSubmissions.length,
+      stopped,
+      errors,
+    });
+  };
+
   // ── GÉNÉRER TOUS LES COMMENTAIRES (QUESTION PAR QUESTION + APPRÉCIATION GÉNÉRALE) SANS TOUCHER AUX NOTES ──
   const handleGenerateAllComments = async () => {
     if (!selectedEvaluation || !activeSubmission) return;
@@ -2522,22 +2699,148 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {(() => {
+                    const ungradedCount = submissions.filter(s => s.status !== 'graded').length;
+                    if (submissions.length === 0) return null;
+                    return (
+                      <>
+                        {ungradedCount > 0 && (
+                          <button
+                            onClick={() => handleBatchAiAutoGrading('ungraded')}
+                            disabled={isBatchAiGrading || loadingSubmissions}
+                            className="px-3.5 py-1.5 bg-purple-600 hover:bg-purple-700 disabled:opacity-50 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm transition"
+                            title="Corriger automatiquement toutes les copies non encore corrigées et transférer les notes vers les livrets (notes manuelles conservées)"
+                          >
+                            {isBatchAiGrading && batchGradingProgress?.mode === 'ungraded' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <Sparkles size={13} />
+                            )}
+                            <span>
+                              {ungradedCount === submissions.length
+                                ? `Corriger tout (${ungradedCount})`
+                                : `Corriger les ${ungradedCount} restantes`}
+                            </span>
+                          </button>
+                        )}
+                        {ungradedCount < submissions.length && (
+                          <button
+                            onClick={() => handleBatchAiAutoGrading('all')}
+                            disabled={isBatchAiGrading || loadingSubmissions}
+                            className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-800 border border-indigo-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                            title="Relancer la correction automatique IA pour l'ensemble des copies remises"
+                          >
+                            {isBatchAiGrading && batchGradingProgress?.mode === 'all' ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <Sparkles size={13} />
+                            )}
+                            <span>Recorriger tout ({submissions.length})</span>
+                          </button>
+                        )}
+                      </>
+                    );
+                  })()}
                   <button
                     onClick={() => handleOpenSubmissions(selectedEvaluation)}
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                    disabled={isBatchAiGrading}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-50 text-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
                   >
                     <RefreshCw size={13} className={loadingSubmissions ? 'animate-spin' : ''} />
                     Actualiser les copies
                   </button>
                   <button
-                    onClick={() => setSelectedEvaluation(null)}
+                    onClick={() => {
+                      if (isBatchAiGrading) {
+                        batchGradingCancelRef.current = true;
+                      }
+                      setSelectedEvaluation(null);
+                    }}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition"
                   >
                     ✕ Fermer le panneau des copies
                   </button>
                 </div>
               </div>
+
+              {/* Progression de la correction automatique groupée */}
+              {isBatchAiGrading && batchGradingProgress && (
+                <div className="p-4 rounded-2xl bg-purple-50 border border-purple-200 space-y-2.5 animate-fadeIn">
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-2 text-xs font-black text-purple-900">
+                      <Loader2 size={15} className="animate-spin text-purple-600" />
+                      <span>
+                        Correction automatique en cours : {batchGradingProgress.current} / {batchGradingProgress.total} —{' '}
+                        <span className="text-purple-700">{batchGradingProgress.currentStudentName}</span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-bold text-emerald-700">
+                        ✓ {batchGradingProgress.succeeded}
+                      </span>
+                      {batchGradingProgress.failed > 0 && (
+                        <span className="text-[11px] font-bold text-rose-700">
+                          ✕ {batchGradingProgress.failed}
+                        </span>
+                      )}
+                      <button
+                        onClick={() => {
+                          batchGradingCancelRef.current = true;
+                        }}
+                        className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition"
+                      >
+                        Arrêter
+                      </button>
+                    </div>
+                  </div>
+                  <div className="w-full h-2.5 bg-purple-100 rounded-full overflow-hidden">
+                    <div
+                      className="h-full bg-purple-600 transition-all duration-300"
+                      style={{
+                        width: `${Math.round((batchGradingProgress.current / Math.max(1, batchGradingProgress.total)) * 100)}%`,
+                      }}
+                    />
+                  </div>
+                  <p className="text-[11px] text-purple-800/80">
+                    Les notes corrigées sont transférées automatiquement vers les livrets scolaires (les notes saisies manuellement dans les livrets sont conservées).
+                  </p>
+                </div>
+              )}
+
+              {/* Résumé de la correction automatique groupée */}
+              {!isBatchAiGrading && batchGradingSummary && (
+                <div className={`p-3.5 rounded-2xl border flex items-start justify-between gap-3 text-xs animate-fadeIn ${
+                  batchGradingSummary.failed > 0
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}>
+                  <div className="space-y-1">
+                    <p className="font-black">
+                      {batchGradingSummary.stopped ? '⏹️ Correction interrompue : ' : '✅ Correction automatique terminée : '}
+                      {batchGradingSummary.succeeded} / {batchGradingSummary.total} copie(s) corrigée(s) et transférées vers les livrets
+                      {batchGradingSummary.failed > 0 ? ` (${batchGradingSummary.failed} échec(s))` : ''}.
+                    </p>
+                    <p className="text-[11px] opacity-80">
+                      Les notes déjà saisies manuellement dans les livrets scolaires ont été conservées intactes.
+                    </p>
+                    {batchGradingSummary.errors.length > 0 && (
+                      <ul className="list-disc list-inside text-[11px] text-rose-700 mt-1">
+                        {batchGradingSummary.errors.slice(0, 5).map((e, idx) => (
+                          <li key={idx}>{e}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <button
+                    onClick={() => setBatchGradingSummary(null)}
+                    className="p-1 rounded-lg hover:bg-black/5 transition shrink-0"
+                    title="Fermer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              )}
 
               {loadingSubmissions ? (
                 <div className="p-8 text-center text-slate-400">
