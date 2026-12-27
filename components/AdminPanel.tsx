@@ -3,11 +3,12 @@ import {
   Users, Plus, Edit2, Trash2, Shield, BookOpen, CheckCircle,
   XCircle, Clock, Download, Upload, RefreshCw, Eye, EyeOff,
   AlertCircle, Loader2, ChevronDown, ChevronUp, X, Save,
-  Bell, UserCheck, UserX, Database, FileText, FileSpreadsheet, Check, Award
+  Bell, UserCheck, UserX, Database, FileText, FileSpreadsheet, Check, Award, Sparkles
 } from 'lucide-react';
 import {
   getGlobalSchoolLogo, setGlobalSchoolLogo,
-  getGlobalIbLogo, setGlobalIbLogo, convertGoogleDriveUrl
+  getGlobalIbLogo, setGlobalIbLogo, convertGoogleDriveUrl,
+  autoGradeSubmissionAndSyncBooklet
 } from '../services/studentBookletService';
 import {
   listUsers, createTeacher, updateTeacher, deleteTeacher,
@@ -97,6 +98,31 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
   const [resetMatriculeCopyIds, setResetMatriculeCopyIds] = useState<Record<string, boolean>>({});
   const [deletingCopyId, setDeletingCopyId] = useState<string | null>(null);
 
+  // ── Admin Subject-Wide Batch AI Grading (all units) state ────────────────
+  const [batchSubject, setBatchSubject] = useState<string>('');
+  const [batchGradeFilter, setBatchGradeFilter] = useState<string>('ALL');
+  const [isAdminBatchGrading, setIsAdminBatchGrading] = useState(false);
+  const [adminBatchProgress, setAdminBatchProgress] = useState<{
+    current: number;
+    total: number;
+    currentEvalTitle: string;
+    currentGrade: string;
+    currentStudentName: string;
+    succeeded: number;
+    failed: number;
+  } | null>(null);
+  const [adminBatchSummary, setAdminBatchSummary] = useState<{
+    subject: string;
+    gradeLabel: string;
+    evalCount: number;
+    succeeded: number;
+    failed: number;
+    total: number;
+    stopped: boolean;
+    errors: string[];
+  } | null>(null);
+  const adminBatchCancelRef = useRef(false);
+
   // ── Import ref ────────────────────────────────────────────────────────────
   const importRef = useRef<HTMLInputElement>(null);
 
@@ -170,11 +196,117 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
         })
       );
       setAdminSubmissionsByEval(map);
+      // Sélectionner automatiquement la première matière ayant des copies si aucune sélectionnée
+      setBatchSubject(prev => {
+        if (prev && evals.some(e => (e.subject || '').trim() === prev)) return prev;
+        const firstWithSubs = evals.find(e => e.id && (map[e.id]?.length || 0) > 0 && e.subject);
+        return firstWithSubs?.subject?.trim() || evals[0]?.subject?.trim() || '';
+      });
     } catch (e) {
       console.error('Erreur chargement copies admin:', e);
     } finally {
       setCopiesLoading(false);
     }
+  };
+
+  const handleAdminBatchGradeSubject = async (mode: 'ungraded' | 'all') => {
+    if (!batchSubject || isAdminBatchGrading) return;
+
+    const matchingEvals = adminEvaluations.filter(ev => {
+      const sameSubject = (ev.subject || '').trim().toLowerCase() === batchSubject.trim().toLowerCase();
+      const sameGrade = batchGradeFilter === 'ALL' || (ev.grade || '').trim() === batchGradeFilter;
+      return sameSubject && sameGrade && Boolean(ev.id);
+    });
+
+    const queue: { ev: OnlineEvaluation; sub: StudentSubmission }[] = [];
+    matchingEvals.forEach(ev => {
+      const subs = adminSubmissionsByEval[ev.id!] || [];
+      subs.forEach(sub => {
+        if (mode === 'all' || sub.status !== 'graded') {
+          queue.push({ ev, sub });
+        }
+      });
+    });
+
+    if (queue.length === 0) {
+      alert(
+        mode === 'ungraded'
+          ? `Toutes les copies de « ${batchSubject} » sont déjà corrigées ! Utilisez « Recorriger tout » pour tout relancer.`
+          : `Aucune copie trouvée pour « ${batchSubject} ».`
+      );
+      return;
+    }
+
+    adminBatchCancelRef.current = false;
+    setIsAdminBatchGrading(true);
+    setAdminBatchSummary(null);
+
+    let succeeded = 0;
+    let failed = 0;
+    const errors: string[] = [];
+
+    for (let i = 0; i < queue.length; i++) {
+      if (adminBatchCancelRef.current) break;
+
+      const { ev, sub } = queue[i];
+      const studentLabel = sub.studentName || sub.studentNumber || `Élève ${i + 1}`;
+      setAdminBatchProgress({
+        current: i + 1,
+        total: queue.length,
+        currentEvalTitle: ev.unitTitle || ev.title || batchSubject,
+        currentGrade: ev.grade || '',
+        currentStudentName: studentLabel,
+        succeeded,
+        failed,
+      });
+
+      try {
+        const graded = await autoGradeSubmissionAndSyncBooklet(
+          ev,
+          sub,
+          ev.teacherName || 'Administrateur (IA)'
+        );
+
+        if (ev.id) {
+          setAdminSubmissionsByEval(prev => ({
+            ...prev,
+            [ev.id!]: (prev[ev.id!] || []).map(item => (item.id === graded.id ? graded : item)),
+          }));
+        }
+        succeeded++;
+      } catch (err: any) {
+        failed++;
+        errors.push(`${ev.grade || ''} · ${ev.unitTitle || ev.title} · ${studentLabel} : ${err?.message || 'Erreur'}`);
+      }
+
+      setAdminBatchProgress({
+        current: i + 1,
+        total: queue.length,
+        currentEvalTitle: ev.unitTitle || ev.title || batchSubject,
+        currentGrade: ev.grade || '',
+        currentStudentName: studentLabel,
+        succeeded,
+        failed,
+      });
+
+      if (i < queue.length - 1 && !adminBatchCancelRef.current) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+
+    const stopped = adminBatchCancelRef.current;
+    setIsAdminBatchGrading(false);
+    setAdminBatchProgress(null);
+    setAdminBatchSummary({
+      subject: batchSubject,
+      gradeLabel: batchGradeFilter === 'ALL' ? 'Toutes les classes' : batchGradeFilter,
+      evalCount: matchingEvals.length,
+      succeeded,
+      failed,
+      total: queue.length,
+      stopped,
+      errors,
+    });
   };
 
   const handleAdminDeleteCopy = async (ev: OnlineEvaluation, sub: StudentSubmission) => {
@@ -1304,9 +1436,190 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
               </div>
             )}
 
-            {/* ══ TAB: COPIES D'ÉLÈVES (VALIDATION & SUPPRESSION ADMIN SEUL) ══ */}
+            {/* ══ TAB: COPIES D'ÉLÈVES (CORRECTION IA PAR MATIÈRE & SUPPRESSION ADMIN SEUL) ══ */}
             {activeTab === 'copies' && (
               <div className="space-y-4">
+                {/* ── Correction automatique groupée par matière (TOUTES les unités) — Admin uniquement ── */}
+                {(() => {
+                  const uniqueSubjects = Array.from(
+                    new Set(adminEvaluations.map(ev => (ev.subject || '').trim()).filter(Boolean))
+                  ).sort((a, b) => a.localeCompare(b, 'fr'));
+
+                  const uniqueGradesForSubject = Array.from(
+                    new Set(
+                      adminEvaluations
+                        .filter(ev => !batchSubject || (ev.subject || '').trim().toLowerCase() === batchSubject.trim().toLowerCase())
+                        .map(ev => (ev.grade || '').trim())
+                        .filter(Boolean)
+                    )
+                  ).sort((a, b) => a.localeCompare(b, 'fr'));
+
+                  const matchedEvals = adminEvaluations.filter(ev => {
+                    if (!batchSubject) return false;
+                    const sameSub = (ev.subject || '').trim().toLowerCase() === batchSubject.trim().toLowerCase();
+                    const sameGrade = batchGradeFilter === 'ALL' || (ev.grade || '').trim() === batchGradeFilter;
+                    return sameSub && sameGrade && Boolean(ev.id);
+                  });
+
+                  let totalSubs = 0;
+                  let gradedSubs = 0;
+                  matchedEvals.forEach(ev => {
+                    const subs = adminSubmissionsByEval[ev.id!] || [];
+                    totalSubs += subs.length;
+                    gradedSubs += subs.filter(s => s.status === 'graded').length;
+                  });
+                  const pendingSubs = totalSubs - gradedSubs;
+
+                  return (
+                    <div className="bg-gradient-to-r from-purple-50 via-indigo-50 to-emerald-50 border-2 border-purple-200 rounded-2xl p-4 space-y-3 shadow-xs">
+                      <div className="flex items-start justify-between flex-wrap gap-3">
+                        <div>
+                          <h3 className="font-black text-purple-950 text-sm flex items-center gap-2">
+                            <Sparkles size={16} className="text-purple-700" />
+                            Correction automatique IA par matière (Toutes les unités ensemble)
+                          </h3>
+                          <p className="text-xs text-purple-800/80 mt-0.5">
+                            Corrige en une seule fois toutes les copies des élèves d'une matière (toutes unités confondues) et transfère les notes vers les livrets scolaires en conservant intactes les notes saisies manuellement.
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-end gap-3">
+                        <div className="flex flex-col gap-1 min-w-[210px]">
+                          <label className="text-[11px] font-bold text-purple-900">Matière</label>
+                          <select
+                            value={batchSubject}
+                            disabled={isAdminBatchGrading || uniqueSubjects.length === 0}
+                            onChange={e => {
+                              setBatchSubject(e.target.value);
+                              setBatchGradeFilter('ALL');
+                            }}
+                            className="px-3 py-2 bg-white border border-purple-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
+                          >
+                            {uniqueSubjects.length === 0 ? (
+                              <option value="">Aucune matière disponible</option>
+                            ) : (
+                              uniqueSubjects.map(sub => (
+                                <option key={sub} value={sub}>{sub}</option>
+                              ))
+                            )}
+                          </select>
+                        </div>
+
+                        <div className="flex flex-col gap-1 min-w-[160px]">
+                          <label className="text-[11px] font-bold text-purple-900">Classe (optionnel)</label>
+                          <select
+                            value={batchGradeFilter}
+                            disabled={isAdminBatchGrading}
+                            onChange={e => setBatchGradeFilter(e.target.value)}
+                            className="px-3 py-2 bg-white border border-purple-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-purple-500 disabled:opacity-60"
+                          >
+                            <option value="ALL">Toutes les classes</option>
+                            {uniqueGradesForSubject.map(g => (
+                              <option key={g} value={g}>{g}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 ml-auto">
+                          <span className="px-2.5 py-1.5 bg-white border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700">
+                            {matchedEvals.length} unité(s) · {totalSubs} copie(s) ·{' '}
+                            <span className="text-amber-700">{pendingSubs} à corriger</span> ·{' '}
+                            <span className="text-emerald-700">{gradedSubs} corrigée(s)</span>
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isAdminBatchGrading || pendingSubs === 0 || !batchSubject}
+                            onClick={() => handleAdminBatchGradeSubject('ungraded')}
+                            className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 disabled:bg-slate-300 disabled:text-slate-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-sm transition"
+                          >
+                            <Sparkles size={14} />
+                            <span>Corriger les {pendingSubs} non corrigée(s)</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isAdminBatchGrading || totalSubs === 0 || !batchSubject}
+                            onClick={() => handleAdminBatchGradeSubject('all')}
+                            className="px-3 py-2 bg-white hover:bg-indigo-50 disabled:opacity-50 text-indigo-800 border border-indigo-300 rounded-xl text-xs font-bold flex items-center gap-1.5 transition"
+                          >
+                            <Sparkles size={13} />
+                            <span>Recorriger tout ({totalSubs})</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {isAdminBatchGrading && adminBatchProgress && (
+                        <div className="p-3.5 bg-white border border-purple-200 rounded-xl space-y-2">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
+                            <div className="flex items-center gap-2 text-xs font-black text-purple-950">
+                              <Loader2 size={14} className="animate-spin text-purple-600" />
+                              <span>
+                                {adminBatchProgress.current} / {adminBatchProgress.total} —{' '}
+                                <span className="text-indigo-700">{adminBatchProgress.currentGrade} · {adminBatchProgress.currentEvalTitle}</span>{' '}
+                                — {adminBatchProgress.currentStudentName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[11px] font-bold text-emerald-700">✓ {adminBatchProgress.succeeded}</span>
+                              {adminBatchProgress.failed > 0 && (
+                                <span className="text-[11px] font-bold text-rose-700">✕ {adminBatchProgress.failed}</span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => { adminBatchCancelRef.current = true; }}
+                                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition"
+                              >
+                                Arrêter
+                              </button>
+                            </div>
+                          </div>
+                          <div className="w-full h-2.5 bg-purple-100 rounded-full overflow-hidden">
+                            <div
+                              className="h-full bg-purple-600 transition-all duration-300"
+                              style={{
+                                width: `${Math.round((adminBatchProgress.current / Math.max(1, adminBatchProgress.total)) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {!isAdminBatchGrading && adminBatchSummary && (
+                        <div className={`p-3 rounded-xl border flex items-start justify-between gap-3 text-xs ${
+                          adminBatchSummary.failed > 0
+                            ? 'bg-amber-50 border-amber-200 text-amber-900'
+                            : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        }`}>
+                          <div className="space-y-1">
+                            <p className="font-black">
+                              {adminBatchSummary.stopped ? '⏹️ Correction interrompue : ' : '✅ Correction terminée : '}
+                              {adminBatchSummary.succeeded} / {adminBatchSummary.total} copie(s) corrigée(s) pour « {adminBatchSummary.subject} » ({adminBatchSummary.gradeLabel}, {adminBatchSummary.evalCount} unité(s)).
+                            </p>
+                            <p className="text-[11px] opacity-80">
+                              Les notes ont été transférées vers les livrets scolaires (notes manuelles conservées).
+                            </p>
+                            {adminBatchSummary.errors.length > 0 && (
+                              <ul className="list-disc list-inside text-[11px] text-rose-700 mt-1">
+                                {adminBatchSummary.errors.slice(0, 5).map((e, idx) => (
+                                  <li key={idx}>{e}</li>
+                                ))}
+                              </ul>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setAdminBatchSummary(null)}
+                            className="p-1 rounded-lg hover:bg-black/5 transition shrink-0"
+                            title="Fermer"
+                          >
+                            <X size={14} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 <div className="flex items-center justify-between flex-wrap gap-3 bg-rose-50 border border-rose-200 rounded-2xl p-4">
                   <div>
                     <h3 className="font-bold text-rose-950 text-sm flex items-center gap-2">
@@ -1319,7 +1632,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                   </div>
                   <button
                     onClick={loadAdminCopies}
-                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-rose-100 text-rose-800 border border-rose-300 rounded-xl text-xs font-bold transition"
+                    disabled={isAdminBatchGrading}
+                    className="flex items-center gap-1.5 px-3 py-1.5 bg-white hover:bg-rose-100 disabled:opacity-50 text-rose-800 border border-rose-300 rounded-xl text-xs font-bold transition"
                   >
                     <RefreshCw size={13} /> Actualiser les copies
                   </button>
@@ -1340,6 +1654,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         .filter(ev => ev.id && (adminSubmissionsByEval[ev.id]?.length || 0) > 0)
                         .map(ev => {
                           const subs = adminSubmissionsByEval[ev.id!] || [];
+                          const evGradedCount = subs.filter(s => s.status === 'graded').length;
                           return (
                             <div key={ev.id} className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
                               <div className="bg-slate-800 text-white px-4 py-3 flex items-center justify-between flex-wrap gap-2">
@@ -1350,7 +1665,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                                   <span className="font-bold text-sm">{ev.title}</span>
                                 </div>
                                 <span className="text-xs font-mono bg-white/10 px-2.5 py-0.5 rounded">
-                                  Code Classe : {ev.accessCode} · {subs.length} copie(s)
+                                  Code : {ev.accessCode} · {evGradedCount}/{subs.length} corrigée(s)
                                 </span>
                               </div>
 
@@ -1361,6 +1676,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                                       <th className="px-4 py-2.5">Élève</th>
                                       <th className="px-4 py-2.5">Matricule</th>
                                       <th className="px-4 py-2.5">Remise</th>
+                                      <th className="px-4 py-2.5">Statut / Notes</th>
                                       <th className="px-4 py-2.5">Validation Administrateur</th>
                                       <th className="px-4 py-2.5 text-right">Suppression</th>
                                     </tr>
@@ -1369,12 +1685,29 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                                     {subs.map(sub => {
                                       const isValidated = Boolean(validatedCopyIds[sub.id]);
                                       const shouldReset = resetMatriculeCopyIds[sub.id] !== false;
+                                      const isGraded = sub.status === 'graded';
                                       return (
                                         <tr key={sub.id} className="hover:bg-slate-50">
                                           <td className="px-4 py-3 font-bold text-slate-900">{sub.studentName}</td>
                                           <td className="px-4 py-3 font-mono font-bold text-indigo-700">{sub.studentNumber}</td>
                                           <td className="px-4 py-3 text-slate-500">
                                             {new Date(sub.submittedAt).toLocaleString('fr-FR')}
+                                          </td>
+                                          <td className="px-4 py-3">
+                                            <div className="flex flex-wrap items-center gap-1">
+                                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+                                                isGraded
+                                                  ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                                                  : 'bg-amber-100 text-amber-800 border border-amber-300'
+                                              }`}>
+                                                {isGraded ? '✓ Corrigée' : '⏳ À corriger'}
+                                              </span>
+                                              {isGraded && sub.criteriaScores && Object.entries(sub.criteriaScores).map(([c, sc]) => (
+                                                <span key={c} className="px-1.5 py-0.5 bg-slate-100 border border-slate-200 rounded text-[10px] font-bold text-slate-700">
+                                                  {c}:{sc}
+                                                </span>
+                                              ))}
+                                            </div>
                                           </td>
                                           <td className="px-4 py-3 space-y-1">
                                             <label className="flex items-center gap-2 cursor-pointer font-bold text-rose-900">

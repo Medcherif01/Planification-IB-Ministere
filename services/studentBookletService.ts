@@ -1,6 +1,14 @@
 import { StudentBooklet, StudentSubjectReport, StudentATLSkillRatings, ATLLevel, ClassStudent, OnlineEvaluation, StudentSubmission } from '../types';
 import { isDPGrade } from '../constants';
-import { getEvaluations, getSubmissionsForEvaluation } from './onlineEvaluationService';
+import {
+  getEvaluations,
+  getSubmissionsForEvaluation,
+  generateAIGradingWithGemini,
+  gradeSubmission,
+  getEffectiveRubricRowsForCriterion,
+  findRubricRowForScore,
+} from './onlineEvaluationService';
+import { isEnglishSubject } from './criterialQuestionGeneratorService';
 import { convertGoogleDriveUrl, fetchAllStudents, normalizeGradeLabel } from './studentRosterService';
 
 export { convertGoogleDriveUrl };
@@ -1458,5 +1466,88 @@ export async function autoSyncGradedEvaluationsToBooklets(
 
   return { booklets: resultMap, syncedCount };
 }
+
+/**
+ * Corrige automatiquement une copie élève via l'IA Gemini (avec repli local IB),
+ * enregistre la correction complète et transfère automatiquement les notes vers
+ * le livret scolaire de l'élève en conservant intactes les notes saisies manuellement.
+ */
+export async function autoGradeSubmissionAndSyncBooklet(
+  evaluation: OnlineEvaluation,
+  submission: StudentSubmission,
+  gradedByLabel?: string
+): Promise<StudentSubmission> {
+  const teacherLabel = gradedByLabel || evaluation.teacherName || 'Enseignant (IA)';
+  const isEnEval = isEnglishSubject(evaluation.subject || '');
+
+  const aiResult = await generateAIGradingWithGemini(evaluation, submission);
+
+  const clampedCriteriaScores: Record<string, number> = {};
+  Object.entries(aiResult.criteriaScores || {}).forEach(([crit, sc]) => {
+    const critObj = (evaluation.assessments || []).find(a => a.criterion === crit);
+    clampedCriteriaScores[crit] = Math.max(1, Math.min(critObj?.maxPoints || 8, Math.round(Number(sc) || 1)));
+  });
+
+  let feedbackText = aiResult.overallFeedback;
+  if (aiResult.strengths?.length > 0) {
+    feedbackText += `\n\nPoints forts : ${aiResult.strengths.join(' ; ')}`;
+  }
+  if (aiResult.areasForImprovement?.length > 0) {
+    feedbackText += `\n\nAxes d'amélioration : ${aiResult.areasForImprovement.join(' ; ')}`;
+  }
+
+  const gradingByKey = new Map<string, (typeof aiResult.answersGrading)[number]>();
+  const newComments: Record<string, string> = {};
+  aiResult.answersGrading.forEach(g => {
+    const key = `${g.criterion}_${g.exerciseIndex}`;
+    gradingByKey.set(key, g);
+    if (g.comment && g.comment.trim()) {
+      newComments[key] = g.comment.trim();
+    }
+  });
+
+  const updatedAnswers = (submission.answers || []).map(ans => {
+    const key = `${ans.criterion}_${ans.exerciseIndex}`;
+    const matchedGrading = gradingByKey.get(key);
+    const comment = newComments[key] || ans.teacherComment || '';
+    const critObj = (evaluation.assessments || []).find(a => a.criterion === ans.criterion);
+    const maxPts = critObj?.maxPoints || 8;
+    const rawQScore =
+      matchedGrading?.suggestedScore !== undefined
+        ? matchedGrading.suggestedScore
+        : clampedCriteriaScores[ans.criterion] ?? ans.score ?? 1;
+    const qScore = Math.max(1, Math.min(maxPts, Math.round(Number(rawQScore) || 1)));
+    const rubricRows = getEffectiveRubricRowsForCriterion(
+      critObj,
+      evaluation.subject,
+      evaluation.grade
+    );
+    const rubricMatch = findRubricRowForScore(rubricRows, qScore, isEnEval);
+    return {
+      ...ans,
+      teacherComment: comment,
+      aiFeedback: comment || ans.aiFeedback,
+      score: qScore,
+      aiSuggestedScore: qScore,
+      levelBand: rubricMatch.levelBand,
+      matchedDescriptor: matchedGrading?.matchedDescriptor || rubricMatch.descriptor,
+    };
+  });
+
+  const total = Object.values(clampedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
+
+  const graded = await gradeSubmission(submission.id, {
+    criteriaScores: clampedCriteriaScores,
+    criteriaDescriptors: aiResult.criteriaDescriptors,
+    totalScore: total,
+    overallFeedback: feedbackText,
+    answers: updatedAnswers,
+    gradedBy: teacherLabel,
+  });
+
+  await syncEvaluationGradeToStudentBooklet(evaluation, graded, teacherLabel);
+  return graded;
+}
+
 
 

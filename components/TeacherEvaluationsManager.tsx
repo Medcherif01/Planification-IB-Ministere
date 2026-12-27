@@ -52,7 +52,7 @@ import {
   ExerciseQuestionNature,
   ExerciseDifficultyLevel,
 } from '../services/evaluationAiOptimizerService';
-import { syncEvaluationGradeToStudentBooklet } from '../services/studentBookletService';
+import { syncEvaluationGradeToStudentBooklet, autoGradeSubmissionAndSyncBooklet } from '../services/studentBookletService';
 import RichExerciseContent, { InlineMathText } from './RichExerciseContent';
 import InteractiveExerciseWidgets from './InteractiveExerciseWidgets';
 import DesignWorkUploader from './DesignWorkUploader';
@@ -219,6 +219,16 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     errors: string[];
   } | null>(null);
   const batchGradingCancelRef = useRef(false);
+  const [isAdminAllUnitsGrading, setIsAdminAllUnitsGrading] = useState(false);
+  const [adminAllUnitsProgress, setAdminAllUnitsProgress] = useState<{
+    current: number;
+    total: number;
+    unitLabel: string;
+    studentName: string;
+    succeeded: number;
+    failed: number;
+  } | null>(null);
+  const adminAllUnitsCancelRef = useRef(false);
   const [isGeneratingAllComments, setIsGeneratingAllComments] = useState(false);
   const [generatingCommentKey, setGeneratingCommentKey] = useState<string | null>(null);
   const [isSavingGrade, setIsSavingGrade] = useState(false);
@@ -2021,70 +2031,11 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       });
 
       try {
-        const aiResult = await generateAIGradingWithGemini(selectedEvaluation, sub);
-
-        const clampedCriteriaScores: Record<string, number> = {};
-        Object.entries(aiResult.criteriaScores || {}).forEach(([crit, sc]) => {
-          const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === crit);
-          clampedCriteriaScores[crit] = Math.max(1, Math.min(critObj?.maxPoints || 8, Math.round(Number(sc) || 1)));
-        });
-
-        let feedbackText = aiResult.overallFeedback;
-        if (aiResult.strengths?.length > 0) {
-          feedbackText += `\n\nPoints forts : ${aiResult.strengths.join(' ; ')}`;
-        }
-        if (aiResult.areasForImprovement?.length > 0) {
-          feedbackText += `\n\nAxes d'amélioration : ${aiResult.areasForImprovement.join(' ; ')}`;
-        }
-
-        const gradingByKey = new Map<string, typeof aiResult.answersGrading[number]>();
-        const newComments: Record<string, string> = {};
-        aiResult.answersGrading.forEach(g => {
-          const key = `${g.criterion}_${g.exerciseIndex}`;
-          gradingByKey.set(key, g);
-          if (g.comment && g.comment.trim()) {
-            newComments[key] = g.comment.trim();
-          }
-        });
-
-        const updatedAnswers = (sub.answers || []).map(ans => {
-          const key = `${ans.criterion}_${ans.exerciseIndex}`;
-          const matchedGrading = gradingByKey.get(key);
-          const comment = newComments[key] || ans.teacherComment || '';
-          const critObj = (selectedEvaluation.assessments || []).find(a => a.criterion === ans.criterion);
-          const maxPts = critObj?.maxPoints || 8;
-          const rawQScore =
-            matchedGrading?.suggestedScore !== undefined
-              ? matchedGrading.suggestedScore
-              : clampedCriteriaScores[ans.criterion] ?? ans.score ?? 1;
-          const qScore = Math.max(1, Math.min(maxPts, Math.round(Number(rawQScore) || 1)));
-          const rubricRows = getEffectiveRubricRowsForCriterion(
-            critObj,
-            selectedEvaluation.subject,
-            selectedEvaluation.grade
-          );
-          const rubricMatch = findRubricRowForScore(rubricRows, qScore, isEnEval);
-          return {
-            ...ans,
-            teacherComment: comment,
-            aiFeedback: comment || ans.aiFeedback,
-            score: qScore,
-            aiSuggestedScore: qScore,
-            levelBand: rubricMatch.levelBand,
-            matchedDescriptor: matchedGrading?.matchedDescriptor || rubricMatch.descriptor,
-          };
-        });
-
-        const total = Object.values(clampedCriteriaScores).reduce((sum, v) => sum + (Number(v) || 0), 0);
-
-        const graded = await gradeSubmission(sub.id, {
-          criteriaScores: clampedCriteriaScores,
-          criteriaDescriptors: aiResult.criteriaDescriptors,
-          totalScore: total,
-          overallFeedback: feedbackText,
-          answers: updatedAnswers,
-          gradedBy: teacherLabel,
-        });
+        const graded = await autoGradeSubmissionAndSyncBooklet(
+          selectedEvaluation,
+          sub,
+          teacherLabel
+        );
 
         setSubmissions(prev => {
           const next = prev.map(s => (s.id === graded.id ? graded : s));
@@ -2094,13 +2045,6 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           return next;
         });
         setActiveSubmission(prev => (prev?.id === graded.id ? graded : prev));
-
-        // Transfert automatique vers le livret (respecte les notes modifiées manuellement)
-        await syncEvaluationGradeToStudentBooklet(
-          selectedEvaluation,
-          graded,
-          currentUser?.displayName || selectedEvaluation.teacherName || 'Enseignant'
-        );
 
         succeeded++;
       } catch (err: any) {
@@ -2132,6 +2076,70 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
       stopped,
       errors,
     });
+  };
+
+  // ── ADMIN : CORRIGER TOUTES LES UNITÉS D'UNE MATIÈRE ENSEMBLE ──
+  const handleAdminBatchGradeAllUnits = async () => {
+    if (!isAdmin || isAdminAllUnitsGrading) return;
+
+    const queue: { ev: OnlineEvaluation; sub: StudentSubmission }[] = [];
+    evaluations.forEach(ev => {
+      const subs = allSubmissionsMap[ev.id] || [];
+      subs.forEach(sub => {
+        if (sub.status !== 'graded') {
+          queue.push({ ev, sub });
+        }
+      });
+    });
+
+    if (queue.length === 0) {
+      alert('Toutes les copies de toutes les unités affichées sont déjà corrigées ! Pour tout relancer par matière, ouvrez le Panneau Admin → Copies d\'élèves.');
+      return;
+    }
+
+    adminAllUnitsCancelRef.current = false;
+    setIsAdminAllUnitsGrading(true);
+
+    const teacherLabel = currentUser?.displayName || 'Administrateur (IA)';
+    let succeeded = 0;
+    let failed = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+      if (adminAllUnitsCancelRef.current) break;
+      const { ev, sub } = queue[i];
+      const studentLabel = sub.studentName || sub.studentNumber || `Élève ${i + 1}`;
+      setAdminAllUnitsProgress({
+        current: i + 1,
+        total: queue.length,
+        unitLabel: ev.unitTitle || ev.title,
+        studentName: studentLabel,
+        succeeded,
+        failed,
+      });
+
+      try {
+        const graded = await autoGradeSubmissionAndSyncBooklet(ev, sub, teacherLabel);
+        setAllSubmissionsMap(prev => ({
+          ...prev,
+          [ev.id]: (prev[ev.id] || []).map(item => (item.id === graded.id ? graded : item)),
+        }));
+        if (selectedEvaluation?.id === ev.id) {
+          setSubmissions(prev => prev.map(item => (item.id === graded.id ? graded : item)));
+        }
+        setActiveSubmission(prev => (prev?.id === graded.id ? graded : prev));
+        succeeded++;
+      } catch {
+        failed++;
+      }
+
+      if (i < queue.length - 1 && !adminAllUnitsCancelRef.current) {
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+
+    setIsAdminAllUnitsGrading(false);
+    setAdminAllUnitsProgress(null);
+    alert(`✅ Correction admin terminée : ${succeeded} / ${queue.length} copie(s) corrigée(s) et transférées vers les livrets${failed > 0 ? ` (${failed} échec(s))` : ''}. Les notes manuelles des livrets ont été conservées.`);
   };
 
   // ── GÉNÉRER TOUS LES COMMENTAIRES (QUESTION PAR QUESTION + APPRÉCIATION GÉNÉRALE) SANS TOUCHER AUX NOTES ──
@@ -2648,7 +2656,34 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           </div>
 
           {/* Résumé synthétique des copies */}
-          <div className="flex items-center gap-2 text-xs font-bold">
+          <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
+            {isAdmin && (globalEvalStats.pendingCopiesCount + globalEvalStats.inProgressCopiesCount) > 0 && (
+              <button
+                onClick={handleAdminBatchGradeAllUnits}
+                disabled={isAdminAllUnitsGrading || isBatchAiGrading}
+                className="px-3 py-1.5 rounded-xl bg-purple-700 hover:bg-purple-800 disabled:opacity-50 text-white font-black text-xs flex items-center gap-1.5 shadow-sm transition"
+                title="Admin : corriger automatiquement toutes les copies restantes de toutes les unités de cette matière et transférer les notes vers les livrets (notes manuelles conservées)"
+              >
+                {isAdminAllUnitsGrading ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : (
+                  <Sparkles size={13} />
+                )}
+                <span>
+                  {isAdminAllUnitsGrading && adminAllUnitsProgress
+                    ? `Admin : ${adminAllUnitsProgress.current}/${adminAllUnitsProgress.total}…`
+                    : `Corriger toutes les unités (${globalEvalStats.pendingCopiesCount + globalEvalStats.inProgressCopiesCount})`}
+                </span>
+              </button>
+            )}
+            {isAdmin && isAdminAllUnitsGrading && (
+              <button
+                onClick={() => { adminAllUnitsCancelRef.current = true; }}
+                className="px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-[11px] transition"
+              >
+                Arrêter
+              </button>
+            )}
             <span className="px-3 py-1 rounded-xl bg-emerald-100 text-emerald-900 border border-emerald-300">
               📥 {globalEvalStats.totalCopiesCount} copie(s) remise(s)
             </span>
@@ -2667,6 +2702,31 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
             </span>
           </div>
         </div>
+
+        {/* Barre de progression Admin toutes les unités */}
+        {isAdmin && isAdminAllUnitsGrading && adminAllUnitsProgress && (
+          <div className="bg-purple-50 border-b border-purple-200 px-5 py-2.5 space-y-1.5 flex-shrink-0">
+            <div className="flex items-center justify-between gap-2 text-xs font-black text-purple-900">
+              <span className="flex items-center gap-2">
+                <Loader2 size={14} className="animate-spin text-purple-600" />
+                Correction globale Admin ({adminAllUnitsProgress.current}/{adminAllUnitsProgress.total}) :{' '}
+                <span className="text-indigo-700">{adminAllUnitsProgress.unitLabel}</span> — {adminAllUnitsProgress.studentName}
+              </span>
+              <span className="text-[11px] font-bold text-emerald-700">
+                ✓ {adminAllUnitsProgress.succeeded}
+                {adminAllUnitsProgress.failed > 0 ? ` · ✕ ${adminAllUnitsProgress.failed}` : ''}
+              </span>
+            </div>
+            <div className="w-full h-2 bg-purple-100 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-purple-600 transition-all duration-300"
+                style={{
+                  width: `${Math.round((adminAllUnitsProgress.current / Math.max(1, adminAllUnitsProgress.total)) * 100)}%`,
+                }}
+              />
+            </div>
+          </div>
+        )}
 
         {/* ── BODY DE GESTION ── */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6 bg-slate-50/60">
