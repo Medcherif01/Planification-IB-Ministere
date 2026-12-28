@@ -1667,7 +1667,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                   Lien direct unique — Enseignants d'Arabe (Toutes les classes)
                 </h3>
                 <p className="text-xs text-sky-200 mt-0.5">
-                  Un seul lien donnant accès directement aux livrets d'Acquisition de langue (Arabe) de toutes les classes sans connexion.
+                  Un seul lien donnant accès exclusivement aux livrets des élèves (Arabe) sans login ni mot de passe, et sans accès au reste du site.
                 </p>
               </div>
               <button
@@ -1685,7 +1685,7 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                     Lien unique à partager aux enseignants d'Arabe :
                   </span>
                   <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
-                    Accès direct sans mot de passe
+                    Sans login · Livrets uniquement
                   </span>
                 </div>
 

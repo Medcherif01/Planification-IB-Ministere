@@ -48,16 +48,31 @@ function getInitialSession(): { subject: string; grade: string; mode?: AppMode }
   } catch { return null; }
 }
 
+function isArabicBookletDirectUrl(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const urlParams = new URLSearchParams(window.location.search);
+    const pathname = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    return (
+      urlParams.get('mode') === 'arabic-booklet' ||
+      urlParams.get('arabicBooklet') === '1' ||
+      pathname === '/arabic-booklet'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function getInitialView(
   authenticated: boolean,
   session: { subject: string; grade: string; mode?: AppMode } | null
 ): AppView {
   try {
     if (typeof window !== 'undefined') {
-      const urlParams = new URLSearchParams(window.location.search);
-      if (urlParams.get('mode') === 'arabic-booklet' || urlParams.get('arabicBooklet') === '1') {
+      if (isArabicBookletDirectUrl()) {
         return AppView.ARABIC_BOOKLET_PORTAL;
       }
+      const urlParams = new URLSearchParams(window.location.search);
       if (urlParams.get('mode') === 'student' || urlParams.get('code') || urlParams.get('eval')) {
         return AppView.STUDENT_PORTAL;
       }
@@ -131,8 +146,9 @@ const App: React.FC = () => {
     return () => window.removeEventListener('planifications_updated', handlePlansUpdated);
   }, []);
 
-  // Migration automatique au démarrage
+  // Migration automatique au démarrage (ignorée sur le lien direct des enseignants d'arabe)
   useEffect(() => {
+    if (view === AppView.ARABIC_BOOKLET_PORTAL) return;
     const runMigration = async () => {
       if (migrationDone) return;
       try {
@@ -162,6 +178,7 @@ const App: React.FC = () => {
 
   // Charger les plans et les critères IB quand la session change (et vider immédiatement pour éviter toute fuite vers une autre classe)
   useEffect(() => {
+    if (view === AppView.ARABIC_BOOKLET_PORTAL) return;
     if (session && session.subject && session.grade) {
       const targetKey = `${session.subject.trim()}_${session.grade.trim()}`;
       const currentSeq = ++loadSeqRef.current;
@@ -558,20 +575,13 @@ const App: React.FC = () => {
   }
 
   // Portail direct sans connexion pour les enseignants d'Acquisition de langue (Arabe)
-  if (view === AppView.ARABIC_BOOKLET_PORTAL) {
+  // Accès strictement limité aux livrets scolaires des élèves (aucun bouton de retour vers le reste du site)
+  if (view === AppView.ARABIC_BOOKLET_PORTAL || isArabicBookletDirectUrl()) {
     return (
       <ArabicBookletTeacherPortal
         initialGrade={arabicPortalParams.grade}
         initialTerm={arabicPortalParams.term}
         lockGrade={arabicPortalParams.lockGrade}
-        onExit={() => {
-          if (typeof window !== 'undefined') {
-            const url = new URL(window.location.href);
-            url.search = '';
-            window.history.replaceState({}, '', url.toString());
-          }
-          setView(isAuthenticated ? AppView.HOME : AppView.LOGIN);
-        }}
       />
     );
   }
