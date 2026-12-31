@@ -10,7 +10,7 @@ import {
   generateBookletObservationWithAI,
   getArabicBookletSubjectForGrade,
 } from '../services/studentBookletService';
-import { fetchAllStudents, normalizeGradeLabel } from '../services/studentRosterService';
+import { fetchAllStudents, normalizeGradeLabel, normalizeStudentSection, sortStudentsBySectionAndName } from '../services/studentRosterService';
 import {
   BookOpen,
   CheckCircle2,
@@ -97,7 +97,12 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
   const [booklets, setBooklets] = useState<Record<string, StudentBooklet>>({});
   const [selectedStudentId, setSelectedStudentId] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [sectionFilter, setSectionFilter] = useState<'all' | 'filles' | 'garcons' | 'unassigned'>('all');
   const [loading, setLoading] = useState<boolean>(true);
+
+  useEffect(() => {
+    setSectionFilter('all');
+  }, [selectedGrade]);
   const [saving, setSaving] = useState<boolean>(false);
   const [isGeneratingAI, setIsGeneratingAI] = useState<boolean>(false);
   const [customGuidance, setCustomGuidance] = useState<string>('');
@@ -164,13 +169,27 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
     };
   }, [selectedGrade, schoolYear, term, showToast]);
 
+  const sectionCounts = useMemo(() => {
+    const filles = students.filter(s => normalizeStudentSection(s.section) === 'filles').length;
+    const garcons = students.filter(s => normalizeStudentSection(s.section) === 'garcons').length;
+    const unassigned = students.length - filles - garcons;
+    return { filles, garcons, unassigned, hasAny: filles > 0 || garcons > 0 };
+  }, [students]);
+
   const filteredStudents = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
-    if (!q) return students;
-    return students.filter(
-      s => s.name.toLowerCase().includes(q) || (s.studentNumber || '').toLowerCase().includes(q)
-    );
-  }, [students, searchTerm]);
+    const list = students.filter(s => {
+      const matchesQuery =
+        !q || s.name.toLowerCase().includes(q) || (s.studentNumber || '').toLowerCase().includes(q);
+      if (!matchesQuery) return false;
+      const sec = normalizeStudentSection(s.section);
+      if (sectionFilter === 'filles') return sec === 'filles';
+      if (sectionFilter === 'garcons') return sec === 'garcons';
+      if (sectionFilter === 'unassigned') return sec === '';
+      return true;
+    });
+    return sectionCounts.hasAny ? sortStudentsBySectionAndName(list) : list;
+  }, [students, searchTerm, sectionFilter, sectionCounts.hasAny]);
 
   const currentStudent = useMemo(
     () => students.find(s => s.id === selectedStudentId) || null,
@@ -649,10 +668,48 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
                 type="text"
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
-                placeholder="ابحث عن تلميذ..."
+                placeholder="ابحث عن تلميذ أو رقم القيد..."
                 className="w-full pr-9 pl-3 py-1.5 text-xs bg-white border border-slate-300 rounded-xl outline-none focus:ring-2 focus:ring-blue-400"
               />
             </div>
+
+            {sectionCounts.hasAny && (
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('all')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'all'
+                      ? 'bg-[#0b2f5c] border-[#0b2f5c] text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  الكل ({students.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('filles')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'filles'
+                      ? 'bg-rose-600 border-rose-600 text-white'
+                      : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
+                  }`}
+                >
+                  قسم البنات ({sectionCounts.filles})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('garcons')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'garcons'
+                      ? 'bg-sky-600 border-sky-600 text-white'
+                      : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                  }`}
+                >
+                  قسم الأولاد ({sectionCounts.garcons})
+                </button>
+              </div>
+            )}
           </div>
 
           <div className="flex-1 overflow-y-auto divide-y divide-slate-100 max-h-64 lg:max-h-none">
@@ -665,8 +722,8 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
               <div className="p-6 text-center text-xs text-slate-400">
                 لا يوجد تلاميذ مسجلون في هذا الصف حالياً.
               </div>
-            ) : (
-              filteredStudents.map((stu, idx) => {
+            ) : (() => {
+              const renderArabicStudentBtn = (stu: ClassStudent, displayIdx: number) => {
                 const isSelected = stu.id === selectedStudentId;
                 const status = getStudentCompletionStatus(stu.id);
                 const isDirty = Boolean(dirtyStudentIds[stu.id]);
@@ -688,7 +745,7 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
                           isSelected ? 'bg-[#0b2f5c] text-white' : 'bg-slate-100 text-slate-600'
                         }`}
                       >
-                        {idx + 1}
+                        {displayIdx + 1}
                       </span>
                       <div className="min-w-0">
                         <p
@@ -698,6 +755,11 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
                         >
                           {stu.name}
                         </p>
+                        {stu.studentNumber && (
+                          <span className="block text-[10px] font-mono text-slate-500" dir="ltr">
+                            {stu.studentNumber}
+                          </span>
+                        )}
                         {isDirty && (
                           <span className="text-[10px] font-bold text-amber-600">• تعديل غير محفوظ</span>
                         )}
@@ -717,8 +779,45 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
                     </span>
                   </button>
                 );
-              })
-            )}
+              };
+
+              if (!sectionCounts.hasAny || sectionFilter !== 'all') {
+                return filteredStudents.map((stu, idx) => renderArabicStudentBtn(stu, idx));
+              }
+
+              const groups = [
+                {
+                  key: 'filles',
+                  label: 'قسم البنات',
+                  cls: 'bg-rose-50 text-rose-800 border-y border-rose-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === 'filles'),
+                },
+                {
+                  key: 'garcons',
+                  label: 'قسم الأولاد',
+                  cls: 'bg-sky-50 text-sky-800 border-y border-sky-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === 'garcons'),
+                },
+                {
+                  key: 'unassigned',
+                  label: 'غير مصنف',
+                  cls: 'bg-slate-100 text-slate-600 border-y border-slate-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === ''),
+                },
+              ].filter(g => g.items.length > 0);
+
+              return groups.map(group => (
+                <div key={group.key}>
+                  <div className={`px-3.5 py-1.5 text-[11px] font-extrabold flex items-center justify-between ${group.cls}`}>
+                    <span>{group.label}</span>
+                    <span>{group.items.length}</span>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {group.items.map((stu, idx) => renderArabicStudentBtn(stu, idx))}
+                  </div>
+                </div>
+              ));
+            })()}
           </div>
         </aside>
 
@@ -754,6 +853,17 @@ export const ArabicBookletTeacherPortal: React.FC<ArabicBookletTeacherPortalProp
                       >
                         {selectedGrade}
                       </span>
+                      {normalizeStudentSection(currentStudent.section) && (
+                        <span
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full border ${
+                            normalizeStudentSection(currentStudent.section) === 'filles'
+                              ? 'bg-rose-50 text-rose-800 border-rose-200'
+                              : 'bg-sky-50 text-sky-800 border-sky-200'
+                          }`}
+                        >
+                          {normalizeStudentSection(currentStudent.section) === 'filles' ? 'قسم البنات' : 'قسم الأولاد'}
+                        </span>
+                      )}
                       {dirtyStudentIds[currentStudent.id] && (
                         <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800">
                           تعديلات بانتظار الحفظ

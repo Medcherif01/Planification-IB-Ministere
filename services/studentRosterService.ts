@@ -1,4 +1,4 @@
-import { ClassStudent, IndividualAccessCode } from '../types';
+import { ClassStudent, IndividualAccessCode, StudentSection } from '../types';
 import {
   getEvaluations,
   createOrUpdateEvaluation,
@@ -42,6 +42,48 @@ export function normalizeGradeLabel(grade: string): string {
   const mDp = grade.match(/DP\s*([1-2])/i);
   if (mDp) return `DP ${mDp[1]}`;
   return grade.trim();
+}
+
+export function normalizeStudentSection(val?: string | null): StudentSection | '' {
+  const s = String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!s) return '';
+  if (s === 'filles' || s === 'fille' || s === 'f' || s === 'girl' || s === 'girls' || s === 'feminin' || s === 'بنات' || s === 'بنت' || s.includes('fille')) {
+    return 'filles';
+  }
+  if (s === 'garcons' || s === 'garcon' || s === 'g' || s === 'm' || s === 'boy' || s === 'boys' || s === 'masculin' || s === 'اولاد' || s === 'أولاد' || s === 'ولد' || s.includes('garcon')) {
+    return 'garcons';
+  }
+  return '';
+}
+
+export function getStudentSectionLabel(section?: StudentSection | '', lang: 'fr' | 'ar' = 'fr'): string {
+  const norm = normalizeStudentSection(section);
+  if (lang === 'ar') {
+    if (norm === 'filles') return 'قسم البنات';
+    if (norm === 'garcons') return 'قسم الأولاد';
+    return 'غير مصنف';
+  }
+  if (norm === 'filles') return 'Section Filles';
+  if (norm === 'garcons') return 'Section Garçons';
+  return 'Non assignée';
+}
+
+export function sortStudentsBySectionAndName<T extends { section?: StudentSection | ''; name?: string }>(list: T[]): T[] {
+  const rank = (sec?: StudentSection | '') => {
+    const n = normalizeStudentSection(sec);
+    if (n === 'filles') return 0;
+    if (n === 'garcons') return 1;
+    return 2;
+  };
+  return [...list].sort((a, b) => {
+    const diff = rank(a.section) - rank(b.section);
+    if (diff !== 0) return diff;
+    return (a.name || '').localeCompare(b.name || '', 'fr');
+  });
 }
 
 function buildGradeMatriculePrefix(normGrade: string): string {
@@ -127,6 +169,7 @@ function deduplicateStudentsList(list: ClassStudent[]): ClassStudent[] {
       grade: normGrade,
       name: stu.name.trim(),
       studentNumber: normalizeMatricule(stu.studentNumber),
+      section: normalizeStudentSection(stu.section),
     };
     const key = `${normGrade}::${normalizeNameKey(cleanStu.name)}`;
     const existing = byKey.get(key);
@@ -137,6 +180,7 @@ function deduplicateStudentsList(list: ClassStudent[]): ClassStudent[] {
         ...existing,
         ...cleanStu,
         studentNumber: cleanStu.studentNumber || existing.studentNumber,
+        section: cleanStu.section || existing.section || '',
         birthDate: cleanStu.birthDate || existing.birthDate || '',
         photoUrl: cleanStu.photoUrl || existing.photoUrl || '',
       });
@@ -357,6 +401,7 @@ export async function saveStudentsForGrade(
       name: cleanName,
       studentNumber: cleanNumber,
       grade: normGrade,
+      section: st.section !== undefined ? normalizeStudentSection(st.section) : (existingIdx >= 0 ? normalizeStudentSection(prepared[existingIdx].section) : ''),
       birthDate: st.birthDate !== undefined ? st.birthDate.trim() : (existingIdx >= 0 ? prepared[existingIdx].birthDate || '' : ''),
       photoUrl: convertGoogleDriveUrl(st.photoUrl !== undefined ? st.photoUrl : (existingIdx >= 0 ? prepared[existingIdx].photoUrl || '' : '')),
       createdAt: (existingIdx >= 0 ? prepared[existingIdx].createdAt : undefined) || st.createdAt || new Date().toISOString(),
@@ -465,6 +510,7 @@ export async function updateStudentProfile(
     ...current,
     name: updates.name !== undefined ? updates.name.trim() : current.name,
     studentNumber: newNumber || oldNumber,
+    section: updates.section !== undefined ? normalizeStudentSection(updates.section) : normalizeStudentSection(current.section),
     birthDate: updates.birthDate !== undefined ? updates.birthDate.trim() : (current.birthDate || ''),
     photoUrl: updates.photoUrl !== undefined ? convertGoogleDriveUrl(updates.photoUrl) : (current.photoUrl || ''),
     grade: updates.grade ? normalizeGradeLabel(updates.grade) : current.grade,
@@ -525,8 +571,14 @@ export async function clearGradeStudents(grade: string): Promise<void> {
 }
 
 // Analyse intelligente d'une liste d'élèves collée par l'administrateur
-export function parseBulkStudentText(rawText: string, grade: string, startSeq: number = 1): Partial<ClassStudent>[] {
+export function parseBulkStudentText(
+  rawText: string,
+  grade: string,
+  startSeq: number = 1,
+  defaultSection: StudentSection | '' = ''
+): Partial<ClassStudent>[] {
   const normGrade = normalizeGradeLabel(grade);
+  const normDefaultSection = normalizeStudentSection(defaultSection);
   const lines = rawText
     .split(/\r?\n/)
     .map(l => l.trim())
@@ -538,18 +590,33 @@ export function parseBulkStudentText(rawText: string, grade: string, startSeq: n
     const cleaned = line.replace(/^(?:\d+[\.\)\-\s]+|[\-\•\*]\s+)/, '').trim();
     if (!cleaned) return;
 
-    // Supporter le format "Nom Prénom ; Matricule" ou "Nom Prénom | Matricule" ou "Nom Prénom \t Matricule"
+    // Supporter le format "Nom Prénom ; Matricule ; Section" ou "Nom Prénom | Matricule" ou "Nom Prénom \t Matricule"
     const parts = cleaned.split(/[;\|\t]+/).map(p => p.trim()).filter(Boolean);
     let name = cleaned;
     let studentNumber = '';
+    let lineSection: StudentSection | '' = '';
 
     if (parts.length >= 2) {
-      if (/^[A-Z0-9\-_]{2,15}$/i.test(parts[0]) && /\d/.test(parts[0]) && !/\d/.test(parts[1])) {
-        studentNumber = parts[0].toUpperCase();
-        name = parts.slice(1).join(' ');
+      const maybeLastSection = parts.length >= 3 ? normalizeStudentSection(parts[parts.length - 1]) : '';
+      const workingParts = maybeLastSection ? parts.slice(0, -1) : parts;
+      lineSection = maybeLastSection;
+
+      if (workingParts.length >= 2) {
+        if (/^[A-Z0-9\-_]{2,15}$/i.test(workingParts[0]) && /\d/.test(workingParts[0]) && !/\d/.test(workingParts[1])) {
+          studentNumber = workingParts[0].toUpperCase();
+          name = workingParts.slice(1).join(' ');
+        } else {
+          const secondAsSection = workingParts.length === 2 ? normalizeStudentSection(workingParts[1]) : '';
+          if (secondAsSection && !/\d/.test(workingParts[1])) {
+            name = workingParts[0];
+            lineSection = secondAsSection;
+          } else {
+            name = workingParts[0];
+            studentNumber = workingParts[1].toUpperCase();
+          }
+        }
       } else {
-        name = parts[0];
-        studentNumber = parts[1].toUpperCase();
+        name = workingParts[0];
       }
     }
 
@@ -561,6 +628,7 @@ export function parseBulkStudentText(rawText: string, grade: string, startSeq: n
       name,
       studentNumber,
       grade: normGrade,
+      section: lineSection || normDefaultSection,
     });
   });
 
@@ -598,6 +666,7 @@ export async function generateCleanStudentCodesForEvaluation(
           code: cleanPrefix,
           studentName: stu.name,
           studentNumber: expectedMat,
+          section: normalizeStudentSection(stu.section) || normalizeStudentSection(alreadyAssigned.section),
           isUsed: Boolean(alreadyAssigned.isUsed),
           allowedRetake: Boolean(alreadyAssigned.allowedRetake),
         };
@@ -607,6 +676,7 @@ export async function generateCleanStudentCodesForEvaluation(
         code: cleanPrefix,
         studentName: stu.name,
         studentNumber: expectedMat,
+        section: normalizeStudentSection(stu.section),
         isUsed: false,
         allowedRetake: false,
         createdAt: new Date().toISOString(),

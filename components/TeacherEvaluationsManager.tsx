@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Award, CheckCircle, Copy, Eye, FileText, Filter, Loader2, LogOut, Plus, Printer, RefreshCw, Search, Sparkles, Trash2, User, X, ExternalLink, AlertTriangle, AlertCircle, ShieldCheck, ChevronRight, Check, Edit3, Download, Image as ImageIcon, Key, Lock, Unlock, Users, Sliders, Calculator, Layers, BookOpen, Calendar, Clock } from 'lucide-react';
-import { OnlineEvaluation, StudentSubmission, StudentAnswer, UnitPlan, AssessmentData, AssessmentExercise, AssessmentSubQuestion, IndividualAccessCode, CriterionRubricAssessment } from '../types';
+import { OnlineEvaluation, StudentSubmission, StudentAnswer, UnitPlan, AssessmentData, AssessmentExercise, AssessmentSubQuestion, IndividualAccessCode, CriterionRubricAssessment, StudentSection } from '../types';
 import {
   getEvaluations,
   createOrUpdateEvaluation,
@@ -29,6 +29,7 @@ import {
   convertGoogleDriveUrl,
   replaceStudentMatricules,
   normalizeMatricule,
+  normalizeStudentSection,
 } from '../services/studentRosterService';
 import { GenerateQuestionOptions, isEnglishSubject, generateCriterialQuestion } from '../services/criterialQuestionGeneratorService';
 import { getCriteriaSync } from '../services/ibCriteriaService';
@@ -256,6 +257,8 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
   const [newCustomStudentNumber, setNewCustomStudentNumber] = useState('');
   const [showPrintCodesModal, setShowPrintCodesModal] = useState(false);
   const [isSavingCodes, setIsSavingCodes] = useState(false);
+  const [codesSectionFilter, setCodesSectionFilter] = useState<'all' | 'filles' | 'garcons' | 'unassigned'>('all');
+  const [rosterSectionLookup, setRosterSectionLookup] = useState<{ byMat: Record<string, StudentSection | ''>; byName: Record<string, StudentSection | ''> }>({ byMat: {}, byName: {} });
 
   // Charger les évaluations déjà lancées en garantissant l'indépendance STRICTE par classe et matière (Exigence 4)
   const loadEvaluationsList = async () => {
@@ -1597,10 +1600,48 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
           studentName: (c.studentName || '').trim(),
         })),
       };
+      setCodesSectionFilter('all');
     } else if (!managingCodesEval) {
       originalMatriculesSnapshotRef.current = { evalId: '', rows: [] };
+      setRosterSectionLookup({ byMat: {}, byName: {} });
+      setCodesSectionFilter('all');
     }
   }, [managingCodesEval?.id]);
+
+  // Charger les sections (Filles / Garçons) depuis la liste officielle de la classe pour faciliter la lecture des matricules
+  useEffect(() => {
+    if (!managingCodesEval) return;
+    let active = true;
+    const normKey = (v?: string) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const matKey = (v?: string) => String(v || '').trim().toUpperCase().replace(/[\s\-_]/g, '');
+    fetchAllStudents(managingCodesEval.grade || currentGrade || 'PEI 1')
+      .then(list => {
+        if (!active) return;
+        const byMat: Record<string, StudentSection | ''> = {};
+        const byName: Record<string, StudentSection | ''> = {};
+        list.forEach(st => {
+          const sec = normalizeStudentSection(st.section);
+          if (!sec) return;
+          if (st.studentNumber) byMat[matKey(st.studentNumber)] = sec;
+          if (st.name) byName[normKey(st.name)] = sec;
+        });
+        setRosterSectionLookup({ byMat, byName });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [managingCodesEval?.id, managingCodesEval?.grade, currentGrade]);
+
+  const resolveCodeSection = (codeObj: IndividualAccessCode): StudentSection | '' => {
+    const direct = normalizeStudentSection(codeObj.section);
+    if (direct) return direct;
+    const mk = String(codeObj.studentNumber || '').trim().toUpperCase().replace(/[\s\-_]/g, '');
+    if (mk && rosterSectionLookup.byMat[mk]) return rosterSectionLookup.byMat[mk];
+    const nk = String(codeObj.studentName || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    if (nk && rosterSectionLookup.byName[nk]) return rosterSectionLookup.byName[nk];
+    return '';
+  };
 
   // Sauvegarder toutes les modifications de noms et matricules des élèves (et remplacer les anciens matricules partout)
   const handleSaveAllStudentMatricules = async (evalToSave?: OnlineEvaluation) => {
@@ -1868,11 +1909,33 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
     const codes = managingCodesEval.studentAccessCodes || [];
     const directUrl = `${window.location.origin}?mode=student&code=${encodeURIComponent(managingCodesEval.accessCode)}`;
     const header = `ÉVALUATION : ${managingCodesEval.title} (${managingCodesEval.subject} - ${managingCodesEval.grade})\nCODE D'ACCÈS UNIQUE DE LA CLASSE : ${managingCodesEval.accessCode}\nLIEN DIRECT (Classroom / Tablettes / PC) : ${directUrl}\n\nLISTE DES MATRICULES ÉLÈVES AUTORISÉS :\n`;
-    const lines = codes.map((c, i) => {
+    const formatLine = (c: IndividualAccessCode, num: number) => {
       const statusText = c.isUsed ? (c.allowedRetake ? 'Accès réouvert (2e essai)' : 'A déjà composé (Verrouillé)') : 'Autorisé / Disponible';
-      return `${i + 1}. Élève: ${c.studentName || '(À compléter)'} | Matricule obligatoire: ${c.studentNumber || '—'} | Statut: ${statusText}`;
-    });
-    navigator.clipboard.writeText(header + lines.join('\n'));
+      return `${num}. Élève: ${c.studentName || '(À compléter)'} | Matricule obligatoire: ${c.studentNumber || '—'} | Statut: ${statusText}`;
+    };
+    const filles = codes.filter(c => resolveCodeSection(c) === 'filles');
+    const garcons = codes.filter(c => resolveCodeSection(c) === 'garcons');
+    const unassigned = codes.filter(c => resolveCodeSection(c) === '');
+    const hasSections = filles.length > 0 || garcons.length > 0;
+
+    let body = '';
+    if (hasSections) {
+      const blocks: string[] = [];
+      if (filles.length > 0) {
+        blocks.push(`--- SECTION FILLES (${filles.length}) ---\n${filles.map((c, i) => formatLine(c, i + 1)).join('\n')}`);
+      }
+      if (garcons.length > 0) {
+        blocks.push(`--- SECTION GARÇONS (${garcons.length}) ---\n${garcons.map((c, i) => formatLine(c, i + 1)).join('\n')}`);
+      }
+      if (unassigned.length > 0) {
+        blocks.push(`--- NON ASSIGNÉS (${unassigned.length}) ---\n${unassigned.map((c, i) => formatLine(c, i + 1)).join('\n')}`);
+      }
+      body = blocks.join('\n\n');
+    } else {
+      body = codes.map((c, i) => formatLine(c, i + 1)).join('\n');
+    }
+
+    navigator.clipboard.writeText(header + body);
     setCopiedCode('all_codes');
     setTimeout(() => setCopiedCode(null), 3000);
     alert(`📋 Le Code d'Accès Unique (${managingCodesEval.accessCode}), le lien direct et la liste des ${codes.length} matricules élèves ont été copiés !`);
@@ -6436,135 +6499,270 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-100 text-slate-700 uppercase text-[10px] font-bold border-b border-slate-200">
-                        <tr>
-                          <th className="px-3 py-2.5 w-12 text-center">N°</th>
-                          <th className="px-4 py-2.5">Nom et Prénom de l'élève</th>
-                          <th className="px-4 py-2.5">Matricule d'Accès de l'élève (Obligatoire)</th>
-                          <th className="px-4 py-2.5">Statut d'accès</th>
-                          <th className="px-4 py-2.5 text-right">Actions de l'enseignant</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {managingCodesEval.studentAccessCodes.map((codeObj, idx) => {
-                          const isUsed = Boolean(codeObj.isUsed);
-                          const isRetakeAllowed = Boolean(codeObj.allowedRetake);
-                          const gradeDigit = (managingCodesEval.grade || '').replace(/[^1-5]/g, '') || '1';
-                          const fallbackMat = `PEI${gradeDigit}-${String(idx + 1).padStart(3, '0')}`;
+                  (() => {
+                    const indexedCodes = managingCodesEval.studentAccessCodes.map((codeObj, idx) => ({
+                      codeObj,
+                      idx,
+                      section: resolveCodeSection(codeObj),
+                    }));
+                    const fillesItems = indexedCodes.filter(x => x.section === 'filles');
+                    const garconsItems = indexedCodes.filter(x => x.section === 'garcons');
+                    const unassignedItems = indexedCodes.filter(x => x.section === '');
+                    const hasSections = fillesItems.length > 0 || garconsItems.length > 0;
 
-                          return (
-                            <tr key={`stu_row_${idx}`} className="hover:bg-slate-50/80 transition">
-                              <td className="px-3 py-2.5 text-center font-mono text-slate-400 text-[11px]">
-                                {idx + 1}
-                              </td>
+                    const filteredItems = indexedCodes.filter(x => {
+                      if (codesSectionFilter === 'filles') return x.section === 'filles';
+                      if (codesSectionFilter === 'garcons') return x.section === 'garcons';
+                      if (codesSectionFilter === 'unassigned') return x.section === '';
+                      return true;
+                    });
 
-                              <td className="px-4 py-2">
-                                <input
-                                  type="text"
-                                  value={codeObj.studentName || ''}
-                                  onChange={e => handleUpdateStudentRowField(idx, 'studentName', e.target.value)}
-                                  onBlur={() => handleSaveAllStudentMatricules()}
-                                  placeholder={`Nom de l'élève ${idx + 1}`}
-                                  className="w-full px-2.5 py-1.5 bg-white border border-slate-200 focus:border-purple-500 rounded-lg text-xs font-bold text-slate-800 outline-none transition"
-                                />
-                              </td>
+                    const renderCodeRow = (
+                      codeObj: IndividualAccessCode,
+                      idx: number,
+                      displayNum: number,
+                      sec: StudentSection | ''
+                    ) => {
+                      const isUsed = Boolean(codeObj.isUsed);
+                      const isRetakeAllowed = Boolean(codeObj.allowedRetake);
+                      const gradeDigit = (managingCodesEval.grade || '').replace(/[^1-5]/g, '') || '1';
+                      const fallbackMat = `PEI${gradeDigit}-${String(idx + 1).padStart(3, '0')}`;
 
-                              <td className="px-4 py-2">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="text-indigo-600 text-xs">🔒</span>
-                                  <input
-                                    type="text"
-                                    value={codeObj.studentNumber ?? fallbackMat}
-                                    onChange={e => handleUpdateStudentRowField(idx, 'studentNumber', e.target.value.toUpperCase())}
-                                    onBlur={() => handleSaveAllStudentMatricules()}
-                                    placeholder={fallbackMat}
-                                    className="w-40 px-2.5 py-1.5 bg-indigo-50/70 border-2 border-indigo-200 focus:border-indigo-600 rounded-lg text-xs font-mono font-black text-indigo-950 uppercase outline-none transition"
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={() => handleCopyCode(codeObj.studentNumber || fallbackMat)}
-                                    className="p-1 text-slate-400 hover:text-indigo-700 rounded transition"
-                                    title="Copier ce matricule"
-                                  >
-                                    {copiedCode === (codeObj.studentNumber || fallbackMat) ? (
-                                      <Check size={13} className="text-green-600" />
-                                    ) : (
-                                      <Copy size={13} />
-                                    )}
-                                  </button>
-                                </div>
-                              </td>
+                      return (
+                        <tr key={`stu_row_${idx}`} className="hover:bg-slate-50/80 transition">
+                          <td className="px-3 py-2.5 text-center font-mono text-slate-400 text-[11px]">
+                            {displayNum}
+                          </td>
 
-                              <td className="px-4 py-2.5">
-                                {isUsed && !isRetakeAllowed && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
-                                    <Lock size={11} className="text-rose-600" />
-                                    <span>A composé (2e essai bloqué)</span>
-                                  </span>
-                                )}
-                                {isUsed && isRetakeAllowed && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
-                                    <Unlock size={11} className="text-amber-700" />
-                                    <span>Accès réouvert (2e essai autorisé)</span>
-                                  </span>
-                                )}
-                                {!isUsed && (
-                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
-                                    <CheckCircle size={11} className="text-emerald-600" />
-                                    <span>Autorisé (Prêt à composer)</span>
-                                  </span>
-                                )}
-                                {codeObj.usedAt && (
-                                  <span className="block text-[9px] text-slate-400 mt-0.5">
-                                    {new Date(codeObj.usedAt).toLocaleString('fr-FR')}
-                                  </span>
-                                )}
-                              </td>
-
-                              <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
-                                {/* Bouton de déblocage / réouverture du matricule pour un deuxième essai */}
-                                {isUsed && (
-                                  <button
-                                    onClick={() => handleToggleCodeRetake(idx)}
-                                    className={`px-3 py-1 rounded-lg text-xs font-bold transition shadow-2xs ${
-                                      isRetakeAllowed
-                                        ? 'bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300'
-                                        : 'bg-amber-400 hover:bg-amber-300 text-amber-950 font-black'
-                                    }`}
-                                    title={isRetakeAllowed ? "Reverrouiller l'accès" : "Autoriser l'élève à repasser l'épreuve avec son matricule"}
-                                  >
-                                    {isRetakeAllowed ? '🔒 Reverrouiller' : '🔓 Réouvrir l\'accès (2e essai)'}
-                                  </button>
-                                )}
-
-                                {/* Réinitialiser l'accès à neuf */}
-                                {isUsed && (
-                                  <button
-                                    onClick={() => handleResetCodeUsage(idx)}
-                                    className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition"
-                                    title="Réinitialiser l'accès de ce matricule"
-                                  >
-                                    <RefreshCw size={13} />
-                                  </button>
-                                )}
-
-                                {/* Supprimer */}
-                                <button
-                                  onClick={() => handleDeleteCode(idx)}
-                                  className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
-                                  title="Supprimer cet élève / matricule"
+                          <td className="px-4 py-2">
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="text"
+                                value={codeObj.studentName || ''}
+                                onChange={e => handleUpdateStudentRowField(idx, 'studentName', e.target.value)}
+                                onBlur={() => handleSaveAllStudentMatricules()}
+                                placeholder={`Nom de l'élève ${idx + 1}`}
+                                className="w-full px-2.5 py-1.5 bg-white border border-slate-200 focus:border-purple-500 rounded-lg text-xs font-bold text-slate-800 outline-none transition"
+                              />
+                              {hasSections && sec && (
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-black uppercase flex-shrink-0 ${
+                                    sec === 'filles'
+                                      ? 'bg-rose-100 text-rose-700'
+                                      : 'bg-sky-100 text-sky-700'
+                                  }`}
                                 >
-                                  <Trash2 size={13} />
-                                </button>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                                  {sec === 'filles' ? 'Fille' : 'Garçon'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-2">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-indigo-600 text-xs">🔒</span>
+                              <input
+                                type="text"
+                                value={codeObj.studentNumber ?? fallbackMat}
+                                onChange={e => handleUpdateStudentRowField(idx, 'studentNumber', e.target.value.toUpperCase())}
+                                onBlur={() => handleSaveAllStudentMatricules()}
+                                placeholder={fallbackMat}
+                                className="w-40 px-2.5 py-1.5 bg-indigo-50/70 border-2 border-indigo-200 focus:border-indigo-600 rounded-lg text-xs font-mono font-black text-indigo-950 uppercase outline-none transition"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => handleCopyCode(codeObj.studentNumber || fallbackMat)}
+                                className="p-1 text-slate-400 hover:text-indigo-700 rounded transition"
+                                title="Copier ce matricule"
+                              >
+                                {copiedCode === (codeObj.studentNumber || fallbackMat) ? (
+                                  <Check size={13} className="text-green-600" />
+                                ) : (
+                                  <Copy size={13} />
+                                )}
+                              </button>
+                            </div>
+                          </td>
+
+                          <td className="px-4 py-2.5">
+                            {isUsed && !isRetakeAllowed && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-200">
+                                <Lock size={11} className="text-rose-600" />
+                                <span>A composé (2e essai bloqué)</span>
+                              </span>
+                            )}
+                            {isUsed && isRetakeAllowed && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                                <Unlock size={11} className="text-amber-700" />
+                                <span>Accès réouvert (2e essai autorisé)</span>
+                              </span>
+                            )}
+                            {!isUsed && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                                <CheckCircle size={11} className="text-emerald-600" />
+                                <span>Autorisé (Prêt à composer)</span>
+                              </span>
+                            )}
+                            {codeObj.usedAt && (
+                              <span className="block text-[9px] text-slate-400 mt-0.5">
+                                {new Date(codeObj.usedAt).toLocaleString('fr-FR')}
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="px-4 py-2.5 text-right space-x-1.5 whitespace-nowrap">
+                            {/* Bouton de déblocage / réouverture du matricule pour un deuxième essai */}
+                            {isUsed && (
+                              <button
+                                onClick={() => handleToggleCodeRetake(idx)}
+                                className={`px-3 py-1 rounded-lg text-xs font-bold transition shadow-2xs ${
+                                  isRetakeAllowed
+                                    ? 'bg-rose-100 hover:bg-rose-200 text-rose-800 border border-rose-300'
+                                    : 'bg-amber-400 hover:bg-amber-300 text-amber-950 font-black'
+                                }`}
+                                title={isRetakeAllowed ? "Reverrouiller l'accès" : "Autoriser l'élève à repasser l'épreuve avec son matricule"}
+                              >
+                                {isRetakeAllowed ? '🔒 Reverrouiller' : '🔓 Réouvrir l\'accès (2e essai)'}
+                              </button>
+                            )}
+
+                            {/* Réinitialiser l'accès à neuf */}
+                            {isUsed && (
+                              <button
+                                onClick={() => handleResetCodeUsage(idx)}
+                                className="p-1 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg transition"
+                                title="Réinitialiser l'accès de ce matricule"
+                              >
+                                <RefreshCw size={13} />
+                              </button>
+                            )}
+
+                            {/* Supprimer */}
+                            <button
+                              onClick={() => handleDeleteCode(idx)}
+                              className="p-1 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition"
+                              title="Supprimer cet élève / matricule"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    };
+
+                    const groups = [
+                      {
+                        key: 'filles',
+                        title: 'Section Filles',
+                        rowCls: 'bg-rose-50 border-y border-rose-200 text-rose-900',
+                        badgeCls: 'bg-rose-600 text-white',
+                        items: fillesItems,
+                      },
+                      {
+                        key: 'garcons',
+                        title: 'Section Garçons',
+                        rowCls: 'bg-sky-50 border-y border-sky-200 text-sky-900',
+                        badgeCls: 'bg-sky-600 text-white',
+                        items: garconsItems,
+                      },
+                      {
+                        key: 'unassigned',
+                        title: 'Section non assignée',
+                        rowCls: 'bg-slate-100 border-y border-slate-200 text-slate-700',
+                        badgeCls: 'bg-slate-600 text-white',
+                        items: unassignedItems,
+                      },
+                    ].filter(g => g.items.length > 0);
+
+                    return (
+                      <div className="space-y-2.5">
+                        {hasSections && (
+                          <div className="flex items-center gap-1.5 flex-wrap bg-white border border-slate-200 rounded-xl px-3 py-2">
+                            <span className="text-[11px] font-bold text-slate-500 mr-1">Filtrer par section :</span>
+                            <button
+                              type="button"
+                              onClick={() => setCodesSectionFilter('all')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                codesSectionFilter === 'all'
+                                  ? 'bg-slate-800 border-slate-800 text-white'
+                                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              Toutes ({indexedCodes.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCodesSectionFilter('filles')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                codesSectionFilter === 'filles'
+                                  ? 'bg-rose-600 border-rose-600 text-white'
+                                  : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
+                              }`}
+                            >
+                              Section Filles ({fillesItems.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCodesSectionFilter('garcons')}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                codesSectionFilter === 'garcons'
+                                  ? 'bg-sky-600 border-sky-600 text-white'
+                                  : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                              }`}
+                            >
+                              Section Garçons ({garconsItems.length})
+                            </button>
+                            {unassignedItems.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => setCodesSectionFilter('unassigned')}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                                  codesSectionFilter === 'unassigned'
+                                    ? 'bg-amber-600 border-amber-600 text-white'
+                                    : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                                }`}
+                              >
+                                Non assignés ({unassignedItems.length})
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="border border-slate-200 rounded-2xl overflow-hidden shadow-2xs">
+                          <table className="w-full text-xs text-left">
+                            <thead className="bg-slate-100 text-slate-700 uppercase text-[10px] font-bold border-b border-slate-200">
+                              <tr>
+                                <th className="px-3 py-2.5 w-12 text-center">N°</th>
+                                <th className="px-4 py-2.5">Nom et Prénom de l'élève</th>
+                                <th className="px-4 py-2.5">Matricule d'Accès de l'élève (Obligatoire)</th>
+                                <th className="px-4 py-2.5">Statut d'accès</th>
+                                <th className="px-4 py-2.5 text-right">Actions de l'enseignant</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100">
+                              {hasSections && codesSectionFilter === 'all'
+                                ? groups.map(group => (
+                                    <React.Fragment key={group.key}>
+                                      <tr className={group.rowCls}>
+                                        <td colSpan={5} className="px-4 py-2 text-[11px] font-black uppercase tracking-wide">
+                                          <div className="flex items-center gap-2">
+                                            <span>{group.title}</span>
+                                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${group.badgeCls}`}>
+                                              {group.items.length} élève{group.items.length > 1 ? 's' : ''}
+                                            </span>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                      {group.items.map((item, i) => renderCodeRow(item.codeObj, item.idx, i + 1, item.section))}
+                                    </React.Fragment>
+                                  ))
+                                : filteredItems.map((item, i) => renderCodeRow(item.codeObj, item.idx, i + 1, item.section))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()
                 )}
               </div>
 
@@ -6684,7 +6882,20 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
 
               {/* Grille de coupons découpables */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                {(managingCodesEval.studentAccessCodes || []).map((codeObj, cIdx) => {
+                {(managingCodesEval.studentAccessCodes || [])
+                  .map((codeObj, origIdx) => ({ codeObj, origIdx, sec: resolveCodeSection(codeObj) }))
+                  .filter(item => {
+                    if (codesSectionFilter === 'filles') return item.sec === 'filles';
+                    if (codesSectionFilter === 'garcons') return item.sec === 'garcons';
+                    if (codesSectionFilter === 'unassigned') return item.sec === '';
+                    return true;
+                  })
+                  .sort((a, b) => {
+                    const rank = (s: StudentSection | '') => (s === 'filles' ? 0 : s === 'garcons' ? 1 : 2);
+                    const diff = rank(a.sec) - rank(b.sec);
+                    return diff !== 0 ? diff : a.origIdx - b.origIdx;
+                  })
+                  .map(({ codeObj, sec }, cIdx) => {
                   const gradeDigit = (managingCodesEval.grade || '').replace(/[^1-5]/g, '') || '1';
                   const studentMat = codeObj.studentNumber || `PEI${gradeDigit}-${String(cIdx + 1).padStart(3, '0')}`;
                   return (
@@ -6694,7 +6905,18 @@ const TeacherEvaluationsManager: React.FC<TeacherEvaluationsManagerProps> = ({
                     >
                       <div className="flex items-center justify-between border-b border-slate-200 pb-1.5 text-[10px] text-slate-500 font-bold uppercase">
                         <span>✂️ Découper</span>
-                        <span className="text-purple-700">Élève N° {cIdx + 1}</span>
+                        <span className="flex items-center gap-1.5">
+                          {sec && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[9px] font-black ${
+                                sec === 'filles' ? 'bg-rose-100 text-rose-800' : 'bg-sky-100 text-sky-800'
+                              }`}
+                            >
+                              {sec === 'filles' ? 'Section Filles' : 'Section Garçons'}
+                            </span>
+                          )}
+                          <span className="text-purple-700">Élève N° {cIdx + 1}</span>
+                        </span>
                       </div>
 
                       <div>

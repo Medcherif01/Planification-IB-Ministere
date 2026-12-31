@@ -20,7 +20,7 @@ import {
   updateStudentInBooklets,
   getBookletSubjectsForGrade,
 } from '../services/studentBookletService';
-import { fetchAllStudents, updateStudentProfile, convertGoogleDriveUrl } from '../services/studentRosterService';
+import { fetchAllStudents, updateStudentProfile, convertGoogleDriveUrl, normalizeStudentSection, sortStudentsBySectionAndName } from '../services/studentRosterService';
 import { PEI_GRADES, DP_GRADES, ALL_GRADES, isDPGrade } from '../constants';
 import { StudentBookletPrintModal } from './StudentBookletPrintModal';
 import {
@@ -111,7 +111,12 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState<string>('');
+  const [sectionFilter, setSectionFilter] = useState<'all' | 'filles' | 'garcons' | 'unassigned'>('all');
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string>('');
+
+  useEffect(() => {
+    setSectionFilter('all');
+  }, [selectedGrade]);
 
   // AI observation generation state
   const [isGeneratingAI, setIsGeneratingAI] = useState<boolean>(false);
@@ -335,14 +340,30 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
     reflexion: 'A',
   };
 
-  // Filtered students for sidebar list
+  const sectionCounts = useMemo(() => {
+    const filles = students.filter(s => normalizeStudentSection(s.section) === 'filles').length;
+    const garcons = students.filter(s => normalizeStudentSection(s.section) === 'garcons').length;
+    const unassigned = students.length - filles - garcons;
+    return { filles, garcons, unassigned, hasAny: filles > 0 || garcons > 0 };
+  }, [students]);
+
+  // Filtered students for sidebar list (ordered by section when sections are assigned)
   const filteredStudents = useMemo(() => {
-    if (!searchTerm.trim()) return students;
-    const q = searchTerm.toLowerCase();
-    return students.filter(
-      s => s.name.toLowerCase().includes(q) || (s.studentNumber && s.studentNumber.toLowerCase().includes(q))
-    );
-  }, [students, searchTerm]);
+    const q = searchTerm.trim().toLowerCase();
+    const list = students.filter(s => {
+      const matchesQuery =
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        (s.studentNumber && s.studentNumber.toLowerCase().includes(q));
+      if (!matchesQuery) return false;
+      const sec = normalizeStudentSection(s.section);
+      if (sectionFilter === 'filles') return sec === 'filles';
+      if (sectionFilter === 'garcons') return sec === 'garcons';
+      if (sectionFilter === 'unassigned') return sec === '';
+      return true;
+    });
+    return sectionCounts.hasAny ? sortStudentsBySectionAndName(list) : list;
+  }, [students, searchTerm, sectionFilter, sectionCounts.hasAny]);
 
   // Handlers for modifying booklet
   const handleUpdateCriteria = (criterion: 'A' | 'B' | 'C' | 'D', field: 't1' | 't2' | 'final', value: string) => {
@@ -780,12 +801,63 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
               <Search size={14} className="absolute left-3 top-2.5 text-slate-400" />
               <input
                 type="text"
-                placeholder="Rechercher un élève..."
+                placeholder="Rechercher un élève ou matricule..."
                 value={searchTerm}
                 onChange={e => setSearchTerm(e.target.value)}
                 className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-200 rounded-xl outline-none focus:border-blue-500 bg-slate-50"
               />
             </div>
+
+            {sectionCounts.hasAny && (
+              <div className="flex items-center gap-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('all')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'all'
+                      ? 'bg-slate-800 border-slate-800 text-white'
+                      : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Tous ({students.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('filles')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'filles'
+                      ? 'bg-rose-600 border-rose-600 text-white'
+                      : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
+                  }`}
+                >
+                  Filles ({sectionCounts.filles})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSectionFilter('garcons')}
+                  className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                    sectionFilter === 'garcons'
+                      ? 'bg-sky-600 border-sky-600 text-white'
+                      : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                  }`}
+                >
+                  Garçons ({sectionCounts.garcons})
+                </button>
+                {sectionCounts.unassigned > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setSectionFilter('unassigned')}
+                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition ${
+                      sectionFilter === 'unassigned'
+                        ? 'bg-amber-600 border-amber-600 text-white'
+                        : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                    }`}
+                  >
+                    Autres ({sectionCounts.unassigned})
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Student list */}
@@ -800,14 +872,14 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                 Aucun élève trouvé pour {selectedGrade}.
                 {isAdmin && <p className="mt-1 text-blue-600">Importez des élèves depuis l'Admin.</p>}
               </div>
-            ) : (
-              filteredStudents.map((stu, idx) => {
+            ) : (() => {
+              const renderStudentBtn = (stu: ClassStudent, displayIdx: number) => {
                 const isSelected = stu.id === selectedStudentId;
                 const b = booklets[stu.id];
                 const subReport = b?.subjects?.[selectedSubject];
                 const hasScore = subReport && subReport.finalGrade && subReport.finalGrade > 0;
-
                 const photoSrc = convertGoogleDriveUrl(stu.photoUrl || b?.photoUrl);
+
                 return (
                   <button
                     key={stu.id}
@@ -835,10 +907,14 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                       </div>
                       <div className="min-w-0">
                         <p className="font-semibold text-xs truncate">
-                          {idx + 1}. {stu.name}
+                          {displayIdx + 1}. {stu.name}
                         </p>
-                        <p className="text-[11px] text-slate-400">
-                          Élève #{idx + 1}
+                        <p className="text-[11px] text-slate-400 truncate">
+                          {stu.studentNumber ? (
+                            <span className="font-mono text-slate-600 font-semibold">{stu.studentNumber}</span>
+                          ) : (
+                            <span>Élève #{displayIdx + 1}</span>
+                          )}
                           {stu.birthDate && <span className="ml-1 text-[10px] text-slate-400">· {stu.birthDate}</span>}
                         </p>
                       </div>
@@ -858,8 +934,43 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
                     </div>
                   </button>
                 );
-              })
-            )}
+              };
+
+              if (!sectionCounts.hasAny || sectionFilter !== 'all') {
+                return filteredStudents.map((stu, idx) => renderStudentBtn(stu, idx));
+              }
+
+              const groups = [
+                {
+                  key: 'filles',
+                  label: 'Section Filles',
+                  cls: 'bg-rose-50 text-rose-800 border-rose-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === 'filles'),
+                },
+                {
+                  key: 'garcons',
+                  label: 'Section Garçons',
+                  cls: 'bg-sky-50 text-sky-800 border-sky-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === 'garcons'),
+                },
+                {
+                  key: 'unassigned',
+                  label: 'Non assignés',
+                  cls: 'bg-slate-100 text-slate-600 border-slate-200',
+                  items: filteredStudents.filter(s => normalizeStudentSection(s.section) === ''),
+                },
+              ].filter(g => g.items.length > 0);
+
+              return groups.map(group => (
+                <div key={group.key} className="py-1 space-y-0.5 border-none">
+                  <div className={`px-2.5 py-1 rounded-lg border text-[10px] font-black uppercase tracking-wide flex items-center justify-between ${group.cls}`}>
+                    <span>{group.label}</span>
+                    <span>{group.items.length}</span>
+                  </div>
+                  {group.items.map((stu, idx) => renderStudentBtn(stu, idx))}
+                </div>
+              ));
+            })()}
           </div>
         </div>
 

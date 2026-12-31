@@ -16,7 +16,7 @@ import {
   type AppUser, type ModificationRequest
 } from '../services/authService';
 import { ALL_UNIQUE_SUBJECTS, ALL_GRADES, isDPGrade } from '../constants';
-import { ClassStudent, OnlineEvaluation, StudentSubmission } from '../types';
+import { ClassStudent, OnlineEvaluation, StudentSubmission, StudentSection } from '../types';
 import {
   getEvaluations,
   getSubmissionsForEvaluation,
@@ -29,6 +29,8 @@ import {
   removeStudentById,
   clearGradeStudents,
   parseBulkStudentText,
+  normalizeStudentSection,
+  sortStudentsBySectionAndName,
 } from '../services/studentRosterService';
 import {
   downloadCompleteExcelBackup,
@@ -59,13 +61,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
   const [studentsLoading, setStudentsLoading] = useState(false);
   const [newStudentName, setNewStudentName] = useState('');
   const [newStudentNumber, setNewStudentNumber] = useState('');
+  const [newStudentSection, setNewStudentSection] = useState<StudentSection | ''>('');
   const [showBulkStudentBox, setShowBulkStudentBox] = useState(false);
   const [bulkStudentText, setBulkStudentText] = useState('');
+  const [bulkStudentSection, setBulkStudentSection] = useState<StudentSection | ''>('');
   const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
   const [editStudentName, setEditStudentName] = useState('');
   const [editStudentNumber, setEditStudentNumber] = useState('');
+  const [editStudentSection, setEditStudentSection] = useState<StudentSection | ''>('');
+  const [studentSectionFilter, setStudentSectionFilter] = useState<'all' | 'filles' | 'garcons' | 'unassigned'>('all');
+  const [groupStudentsBySection, setGroupStudentsBySection] = useState<boolean>(true);
+  const [selectedStudentIds, setSelectedStudentIds] = useState<Record<string, boolean>>({});
   const [isBatchEditingMatricules, setIsBatchEditingMatricules] = useState(false);
-  const [batchMatriculeDrafts, setBatchMatriculeDrafts] = useState<Record<string, { name: string; studentNumber: string }>>({});
+  const [batchMatriculeDrafts, setBatchMatriculeDrafts] = useState<Record<string, { name: string; studentNumber: string; section: StudentSection | '' }>>({});
   const [matriculeUpdateNotice, setMatriculeUpdateNotice] = useState('');
   const [savingStudents, setSavingStudents] = useState(false);
 
@@ -344,12 +352,36 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
     s => s.grade === selectedStudentGrade
   );
 
+  const fillesCount = studentsForCurrentGrade.filter(s => normalizeStudentSection(s.section) === 'filles').length;
+  const garconsCount = studentsForCurrentGrade.filter(s => normalizeStudentSection(s.section) === 'garcons').length;
+  const unassignedCount = studentsForCurrentGrade.length - fillesCount - garconsCount;
+  const hasAnySectionInGrade = fillesCount > 0 || garconsCount > 0;
+
+  const filteredStudentsForCurrentGrade = sortStudentsBySectionAndName(
+    studentsForCurrentGrade.filter(s => {
+      const sec = normalizeStudentSection(s.section);
+      if (studentSectionFilter === 'filles') return sec === 'filles';
+      if (studentSectionFilter === 'garcons') return sec === 'garcons';
+      if (studentSectionFilter === 'unassigned') return sec === '';
+      return true;
+    })
+  );
+
+  const selectedIdsList = studentsForCurrentGrade
+    .filter(s => selectedStudentIds[s.id])
+    .map(s => s.id);
+
   const handleAddSingleStudent = async () => {
     if (!newStudentName.trim()) return;
     setSavingStudents(true);
     try {
       await saveStudentsForGrade(
-        [{ name: newStudentName.trim(), studentNumber: newStudentNumber.trim(), grade: selectedStudentGrade }],
+        [{
+          name: newStudentName.trim(),
+          studentNumber: newStudentNumber.trim(),
+          grade: selectedStudentGrade,
+          section: newStudentSection,
+        }],
         selectedStudentGrade,
         false
       );
@@ -368,13 +400,68 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
       const parsed = parseBulkStudentText(
         bulkStudentText,
         selectedStudentGrade,
-        studentsForCurrentGrade.length + 1
+        studentsForCurrentGrade.length + 1,
+        bulkStudentSection
       );
       if (parsed.length === 0) return;
       await saveStudentsForGrade(parsed, selectedStudentGrade, false);
       setBulkStudentText('');
       setShowBulkStudentBox(false);
       await loadStudents();
+      if (bulkStudentSection) {
+        const secLabel = bulkStudentSection === 'filles' ? 'Section Filles' : 'Section Garçons';
+        setMatriculeUpdateNotice(`✅ ${parsed.length} élève(s) ajouté(s) dans ${selectedStudentGrade} (${secLabel}).`);
+        setTimeout(() => setMatriculeUpdateNotice(''), 5000);
+      }
+    } finally {
+      setSavingStudents(false);
+    }
+  };
+
+  const handleQuickUpdateStudentSection = async (stu: ClassStudent, section: StudentSection | '') => {
+    setSavingStudents(true);
+    try {
+      await saveStudentsForGrade(
+        [{
+          id: stu.id,
+          name: stu.name,
+          studentNumber: stu.studentNumber,
+          grade: selectedStudentGrade,
+          section,
+        }],
+        selectedStudentGrade,
+        false
+      );
+      await loadStudents();
+    } finally {
+      setSavingStudents(false);
+    }
+  };
+
+  const handleBatchAssignSection = async (targetSection: StudentSection | '') => {
+    if (selectedIdsList.length === 0) return;
+    setSavingStudents(true);
+    try {
+      const toUpdate = studentsForCurrentGrade
+        .filter(s => selectedStudentIds[s.id])
+        .map(s => ({
+          id: s.id,
+          name: s.name,
+          studentNumber: s.studentNumber,
+          grade: selectedStudentGrade,
+          section: targetSection,
+        }));
+      await saveStudentsForGrade(toUpdate, selectedStudentGrade, false);
+      setSelectedStudentIds({});
+      await loadStudents();
+      const label =
+        targetSection === 'filles'
+          ? 'Section Filles'
+          : targetSection === 'garcons'
+          ? 'Section Garçons'
+          : 'Non assignée';
+      setMatriculeUpdateNotice(`✅ ${toUpdate.length} élève(s) affecté(s) à : ${label} (synchronisé avec les évaluations et les livrets).`);
+      setTimeout(() => setMatriculeUpdateNotice(''), 5000);
     } finally {
       setSavingStudents(false);
     }
@@ -385,13 +472,19 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
     setSavingStudents(true);
     try {
       await saveStudentsForGrade(
-        [{ id: stuId, name: editStudentName.trim(), studentNumber: editStudentNumber.trim().toUpperCase(), grade: selectedStudentGrade }],
+        [{
+          id: stuId,
+          name: editStudentName.trim(),
+          studentNumber: editStudentNumber.trim().toUpperCase(),
+          grade: selectedStudentGrade,
+          section: editStudentSection,
+        }],
         selectedStudentGrade,
         false
       );
       setEditingStudentId(null);
       await loadStudents();
-      setMatriculeUpdateNotice('✅ Matricule mis à jour : le nouveau matricule a remplacé l\'ancien partout (classe, évaluations, copies et livrets).');
+      setMatriculeUpdateNotice('✅ Élève mis à jour : le nouveau matricule et la section ont été synchronisés partout (classe, évaluations, copies et livrets).');
       setTimeout(() => setMatriculeUpdateNotice(''), 5000);
     } finally {
       setSavingStudents(false);
@@ -399,9 +492,13 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
   };
 
   const handleStartBatchEditMatricules = () => {
-    const drafts: Record<string, { name: string; studentNumber: string }> = {};
+    const drafts: Record<string, { name: string; studentNumber: string; section: StudentSection | '' }> = {};
     studentsForCurrentGrade.forEach(s => {
-      drafts[s.id] = { name: s.name, studentNumber: s.studentNumber || '' };
+      drafts[s.id] = {
+        name: s.name,
+        studentNumber: s.studentNumber || '',
+        section: normalizeStudentSection(s.section),
+      };
     });
     setBatchMatriculeDrafts(drafts);
     setEditingStudentId(null);
@@ -417,6 +514,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
           ...stu,
           name: (draft?.name || stu.name).trim(),
           studentNumber: (draft?.studentNumber || stu.studentNumber || '').trim().toUpperCase(),
+          section: draft ? draft.section : normalizeStudentSection(stu.section),
           grade: selectedStudentGrade,
         };
       });
@@ -424,7 +522,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
       setIsBatchEditingMatricules(false);
       setBatchMatriculeDrafts({});
       await loadStudents();
-      setMatriculeUpdateNotice('✅ Tous les matricules modifiés ont remplacé les anciens matricules dans la classe, les évaluations, les copies et les livrets.');
+      setMatriculeUpdateNotice('✅ Tous les matricules et sections modifiés ont été synchronisés dans la classe, les évaluations, les copies et les livrets.');
       setTimeout(() => setMatriculeUpdateNotice(''), 6000);
     } finally {
       setSavingStudents(false);
@@ -1117,6 +1215,8 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         onClick={() => {
                           setSelectedStudentGrade(grade);
                           setEditingStudentId(null);
+                          setSelectedStudentIds({});
+                          setStudentSectionFilter('all');
                         }}
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold border-2 transition ${
                           isSelected
@@ -1144,19 +1244,38 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                 {/* Zone d'importation rapide par copier-coller */}
                 {showBulkStudentBox && (
                   <div className="bg-slate-50 border-2 border-indigo-200 rounded-2xl p-4 space-y-3">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <label className="text-xs font-bold text-indigo-950 uppercase tracking-wide">
                         📋 Importer une liste d'élèves pour la classe {selectedStudentGrade} (un élève par ligne)
                       </label>
                       <span className="text-[11px] text-slate-500">
-                        Format accepté : <code>Nom Prénom</code> ou <code>Nom Prénom ; Matricule</code>
+                        Format : <code>Nom Prénom</code>, <code>Nom ; Matricule</code> ou <code>Nom ; Matricule ; Filles/Garçons</code>
                       </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-bold text-slate-700">Section par défaut pour cette liste :</span>
+                      {[
+                        { val: '' as const, label: 'Non assignée', cls: 'bg-white border-slate-300 text-slate-700', activeCls: 'bg-slate-700 border-slate-700 text-white' },
+                        { val: 'filles' as const, label: 'Section Filles', cls: 'bg-white border-rose-200 text-rose-700 hover:bg-rose-50', activeCls: 'bg-rose-600 border-rose-600 text-white' },
+                        { val: 'garcons' as const, label: 'Section Garçons', cls: 'bg-white border-sky-200 text-sky-700 hover:bg-sky-50', activeCls: 'bg-sky-600 border-sky-600 text-white' },
+                      ].map(opt => (
+                        <button
+                          key={opt.val || 'none'}
+                          type="button"
+                          onClick={() => setBulkStudentSection(opt.val)}
+                          className={`px-3 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            bulkStudentSection === opt.val ? opt.activeCls : opt.cls
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                     <textarea
                       value={bulkStudentText}
                       onChange={e => setBulkStudentText(e.target.value)}
                       rows={6}
-                      placeholder={`Exemple :\nAdam Benali\nYasmine Mansouri ; 2026-002\nKarim Alami\nSara Toumi`}
+                      placeholder={`Exemple :\nAdam Benali\nYasmine Mansouri ; 2026-002 ; Filles\nKarim Alami ; 2026-003 ; Garçons\nSara Toumi`}
                       className="w-full border border-slate-300 rounded-xl p-3 text-xs font-mono bg-white focus:ring-2 focus:ring-indigo-400 outline-none"
                     />
                     <div className="flex items-center justify-end gap-2">
@@ -1174,7 +1293,10 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition disabled:opacity-50"
                       >
                         {savingStudents ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
-                        <span>Enregistrer la liste dans {selectedStudentGrade}</span>
+                        <span>
+                          Enregistrer dans {selectedStudentGrade}
+                          {bulkStudentSection === 'filles' ? ' (Section Filles)' : bulkStudentSection === 'garcons' ? ' (Section Garçons)' : ''}
+                        </span>
                       </button>
                     </div>
                   </div>
@@ -1186,7 +1308,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                     ➕ Ajouter un élève en {selectedStudentGrade}
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-                    <div className="sm:col-span-6">
+                    <div className="sm:col-span-5">
                       <input
                         type="text"
                         value={newStudentName}
@@ -1196,7 +1318,7 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-semibold focus:ring-2 focus:ring-indigo-400 outline-none"
                       />
                     </div>
-                    <div className="sm:col-span-4">
+                    <div className="sm:col-span-3">
                       <input
                         type="text"
                         value={newStudentNumber}
@@ -1205,6 +1327,17 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         placeholder="N° Matricule (auto si vide)"
                         className="w-full border border-slate-300 rounded-xl px-3.5 py-2 text-xs font-mono focus:ring-2 focus:ring-indigo-400 outline-none"
                       />
+                    </div>
+                    <div className="sm:col-span-2">
+                      <select
+                        value={newStudentSection}
+                        onChange={e => setNewStudentSection(e.target.value as StudentSection | '')}
+                        className="w-full h-full border border-slate-300 rounded-xl px-2.5 py-2 text-xs font-semibold bg-white focus:ring-2 focus:ring-indigo-400 outline-none"
+                      >
+                        <option value="">Section : —</option>
+                        <option value="filles">Section Filles</option>
+                        <option value="garcons">Section Garçons</option>
+                      </select>
                     </div>
                     <div className="sm:col-span-2">
                       <button
@@ -1284,6 +1417,111 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                     )}
                   </div>
 
+                  {studentsForCurrentGrade.length > 0 && (
+                    <div className="px-4 py-2.5 bg-white border-b border-slate-200 flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[11px] font-bold text-slate-500 mr-1">Sections :</span>
+                        <button
+                          type="button"
+                          onClick={() => setStudentSectionFilter('all')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            studentSectionFilter === 'all'
+                              ? 'bg-slate-800 border-slate-800 text-white'
+                              : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          Toutes ({studentsForCurrentGrade.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentSectionFilter('filles')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            studentSectionFilter === 'filles'
+                              ? 'bg-rose-600 border-rose-600 text-white'
+                              : 'bg-rose-50 border-rose-200 text-rose-800 hover:bg-rose-100'
+                          }`}
+                        >
+                          Section Filles ({fillesCount})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStudentSectionFilter('garcons')}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                            studentSectionFilter === 'garcons'
+                              ? 'bg-sky-600 border-sky-600 text-white'
+                              : 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100'
+                          }`}
+                        >
+                          Section Garçons ({garconsCount})
+                        </button>
+                        {unassignedCount > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setStudentSectionFilter('unassigned')}
+                            className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition ${
+                              studentSectionFilter === 'unassigned'
+                                ? 'bg-amber-600 border-amber-600 text-white'
+                                : 'bg-amber-50 border-amber-200 text-amber-800 hover:bg-amber-100'
+                            }`}
+                          >
+                            Non assignés ({unassignedCount})
+                          </button>
+                        )}
+                      </div>
+
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={groupStudentsBySection}
+                          onChange={e => setGroupStudentsBySection(e.target.checked)}
+                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                        />
+                        <span>Grouper par section</span>
+                      </label>
+                    </div>
+                  )}
+
+                  {selectedIdsList.length > 0 && (
+                    <div className="px-4 py-2.5 bg-indigo-50 border-b border-indigo-200 flex items-center justify-between flex-wrap gap-2">
+                      <span className="text-xs font-bold text-indigo-950">
+                        {selectedIdsList.length} élève{selectedIdsList.length > 1 ? 's' : ''} sélectionné{selectedIdsList.length > 1 ? 's' : ''}
+                      </span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => handleBatchAssignSection('filles')}
+                          disabled={savingStudents}
+                          className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition disabled:opacity-50"
+                        >
+                          Affecter → Section Filles
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBatchAssignSection('garcons')}
+                          disabled={savingStudents}
+                          className="px-3 py-1 bg-sky-600 hover:bg-sky-700 text-white rounded-lg text-[11px] font-bold transition disabled:opacity-50"
+                        >
+                          Affecter → Section Garçons
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleBatchAssignSection('')}
+                          disabled={savingStudents}
+                          className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-semibold transition disabled:opacity-50"
+                        >
+                          Retirer section
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSelectedStudentIds({})}
+                          className="px-2 py-1 text-[11px] text-slate-500 hover:text-slate-800 font-semibold"
+                        >
+                          Annuler
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
                   {studentsLoading ? (
                     <div className="p-8 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
                       <Loader2 size={16} className="animate-spin" /> Chargement de la liste des élèves...
@@ -1298,136 +1536,280 @@ const AdminPanel: React.FC<AdminPanelProps> = ({ onClose, onExportCSV, onImportC
                         Ajoutez les élèves ci-dessus ou collez votre liste de classe pour générer automatiquement leurs codes d'évaluation nominatifs.
                       </p>
                     </div>
+                  ) : filteredStudentsForCurrentGrade.length === 0 ? (
+                    <div className="p-8 text-center text-slate-400 text-xs">
+                      Aucun élève dans cette section pour {selectedStudentGrade}.
+                    </div>
                   ) : (
-                    <div className="overflow-x-auto max-h-96 overflow-y-auto">
+                    <div className="overflow-x-auto max-h-[28rem] overflow-y-auto">
                       <table className="w-full text-xs text-left">
-                        <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 sticky top-0">
+                        <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200 sticky top-0 z-10">
                           <tr>
-                            <th className="px-4 py-2.5 w-12">#</th>
+                            <th className="px-3 py-2.5 w-9 text-center">
+                              <input
+                                type="checkbox"
+                                checked={
+                                  filteredStudentsForCurrentGrade.length > 0 &&
+                                  filteredStudentsForCurrentGrade.every(s => selectedStudentIds[s.id])
+                                }
+                                onChange={e => {
+                                  const checked = e.target.checked;
+                                  setSelectedStudentIds(prev => {
+                                    const next = { ...prev };
+                                    filteredStudentsForCurrentGrade.forEach(s => {
+                                      if (checked) next[s.id] = true;
+                                      else delete next[s.id];
+                                    });
+                                    return next;
+                                  });
+                                }}
+                                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                                title="Tout sélectionner dans la vue"
+                              />
+                            </th>
+                            <th className="px-3 py-2.5 w-10">#</th>
                             <th className="px-4 py-2.5">Nom & Prénom de l'élève</th>
                             <th className="px-4 py-2.5">N° Matricule</th>
+                            <th className="px-3 py-2.5">Section</th>
                             <th className="px-4 py-2.5">Aperçu Code Évaluation</th>
                             <th className="px-4 py-2.5 text-right">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-slate-100">
-                          {studentsForCurrentGrade.map((stu, idx) => {
-                            const isEditing = editingStudentId === stu.id;
-                            const batchDraft = batchMatriculeDrafts[stu.id];
-                            return (
-                              <tr key={stu.id} className="hover:bg-slate-50/80 transition">
-                                <td className="px-4 py-2.5 font-bold text-slate-400">{idx + 1}</td>
-                                <td className="px-4 py-2.5">
-                                  {isBatchEditingMatricules ? (
+                          {(() => {
+                            const shouldGroup = groupStudentsBySection && studentSectionFilter === 'all' && hasAnySectionInGrade;
+                            const renderRow = (stu: ClassStudent, displayIdx: number) => {
+                              const isEditing = editingStudentId === stu.id;
+                              const batchDraft = batchMatriculeDrafts[stu.id];
+                              const stuSection = normalizeStudentSection(stu.section);
+                              return (
+                                <tr key={stu.id} className="hover:bg-slate-50/80 transition">
+                                  <td className="px-3 py-2.5 text-center">
                                     <input
-                                      type="text"
-                                      value={batchDraft?.name ?? stu.name}
-                                      onChange={e =>
-                                        setBatchMatriculeDrafts(prev => ({
-                                          ...prev,
-                                          [stu.id]: {
-                                            name: e.target.value,
-                                            studentNumber: prev[stu.id]?.studentNumber ?? stu.studentNumber,
-                                          },
-                                        }))
-                                      }
-                                      className="w-full border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-bold bg-white"
+                                      type="checkbox"
+                                      checked={Boolean(selectedStudentIds[stu.id])}
+                                      onChange={e => {
+                                        const checked = e.target.checked;
+                                        setSelectedStudentIds(prev => {
+                                          const next = { ...prev };
+                                          if (checked) next[stu.id] = true;
+                                          else delete next[stu.id];
+                                          return next;
+                                        });
+                                      }}
+                                      className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
                                     />
-                                  ) : isEditing ? (
-                                    <input
-                                      type="text"
-                                      value={editStudentName}
-                                      onChange={e => setEditStudentName(e.target.value)}
-                                      className="w-full border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-bold"
-                                    />
-                                  ) : (
-                                    <span className="font-bold text-slate-900">{stu.name}</span>
-                                  )}
-                                </td>
-                                <td className="px-4 py-2.5">
-                                  {isBatchEditingMatricules ? (
-                                    <input
-                                      type="text"
-                                      value={batchDraft?.studentNumber ?? stu.studentNumber}
-                                      onChange={e =>
-                                        setBatchMatriculeDrafts(prev => ({
-                                          ...prev,
-                                          [stu.id]: {
-                                            name: prev[stu.id]?.name ?? stu.name,
-                                            studentNumber: e.target.value.toUpperCase(),
-                                          },
-                                        }))
-                                      }
-                                      className="w-40 border-2 border-indigo-300 focus:border-indigo-600 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-indigo-950 uppercase bg-indigo-50/40 outline-none"
-                                    />
-                                  ) : isEditing ? (
-                                    <input
-                                      type="text"
-                                      value={editStudentNumber}
-                                      onChange={e => setEditStudentNumber(e.target.value.toUpperCase())}
-                                      className="w-36 border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-mono uppercase"
-                                    />
-                                  ) : (
-                                    <span className="font-mono text-slate-600">{stu.studentNumber}</span>
-                                  )}
-                                </td>
-                                <td className="px-4 py-2.5">
-                                  <span className="font-mono text-[11px] text-indigo-700 font-bold">
-                                    EVAL-XXXX-{String(idx + 1).padStart(2, '0')} → {stu.name}
-                                  </span>
-                                </td>
-                                <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                                  {isBatchEditingMatricules ? (
-                                    <span className="text-[11px] text-indigo-600 font-semibold">
-                                      {(batchDraft?.studentNumber || '').trim().toUpperCase() !== (stu.studentNumber || '').trim().toUpperCase()
-                                        ? '🔄 Sera remplacé'
-                                        : 'Inchangé'}
+                                  </td>
+                                  <td className="px-3 py-2.5 font-bold text-slate-400">{displayIdx + 1}</td>
+                                  <td className="px-4 py-2.5">
+                                    {isBatchEditingMatricules ? (
+                                      <input
+                                        type="text"
+                                        value={batchDraft?.name ?? stu.name}
+                                        onChange={e =>
+                                          setBatchMatriculeDrafts(prev => ({
+                                            ...prev,
+                                            [stu.id]: {
+                                              name: e.target.value,
+                                              studentNumber: prev[stu.id]?.studentNumber ?? stu.studentNumber,
+                                              section: prev[stu.id]?.section ?? stuSection,
+                                            },
+                                          }))
+                                        }
+                                        className="w-full border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-bold bg-white"
+                                      />
+                                    ) : isEditing ? (
+                                      <input
+                                        type="text"
+                                        value={editStudentName}
+                                        onChange={e => setEditStudentName(e.target.value)}
+                                        className="w-full border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-bold"
+                                      />
+                                    ) : (
+                                      <span className="font-bold text-slate-900">{stu.name}</span>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5">
+                                    {isBatchEditingMatricules ? (
+                                      <input
+                                        type="text"
+                                        value={batchDraft?.studentNumber ?? stu.studentNumber}
+                                        onChange={e =>
+                                          setBatchMatriculeDrafts(prev => ({
+                                            ...prev,
+                                            [stu.id]: {
+                                              name: prev[stu.id]?.name ?? stu.name,
+                                              studentNumber: e.target.value.toUpperCase(),
+                                              section: prev[stu.id]?.section ?? stuSection,
+                                            },
+                                          }))
+                                        }
+                                        className="w-40 border-2 border-indigo-300 focus:border-indigo-600 rounded-lg px-2.5 py-1 text-xs font-mono font-bold text-indigo-950 uppercase bg-indigo-50/40 outline-none"
+                                      />
+                                    ) : isEditing ? (
+                                      <input
+                                        type="text"
+                                        value={editStudentNumber}
+                                        onChange={e => setEditStudentNumber(e.target.value.toUpperCase())}
+                                        className="w-36 border border-indigo-300 rounded-lg px-2.5 py-1 text-xs font-mono uppercase"
+                                      />
+                                    ) : (
+                                      <span className="font-mono text-slate-700 font-semibold">{stu.studentNumber}</span>
+                                    )}
+                                  </td>
+                                  <td className="px-3 py-2.5">
+                                    {isBatchEditingMatricules ? (
+                                      <select
+                                        value={batchDraft?.section ?? stuSection}
+                                        onChange={e =>
+                                          setBatchMatriculeDrafts(prev => ({
+                                            ...prev,
+                                            [stu.id]: {
+                                              name: prev[stu.id]?.name ?? stu.name,
+                                              studentNumber: prev[stu.id]?.studentNumber ?? stu.studentNumber,
+                                              section: e.target.value as StudentSection | '',
+                                            },
+                                          }))
+                                        }
+                                        className="border border-indigo-300 rounded-lg px-2 py-1 text-[11px] font-bold bg-white"
+                                      >
+                                        <option value="">Non assignée</option>
+                                        <option value="filles">Filles</option>
+                                        <option value="garcons">Garçons</option>
+                                      </select>
+                                    ) : isEditing ? (
+                                      <select
+                                        value={editStudentSection}
+                                        onChange={e => setEditStudentSection(e.target.value as StudentSection | '')}
+                                        className="border border-indigo-300 rounded-lg px-2 py-1 text-[11px] font-bold bg-white"
+                                      >
+                                        <option value="">Non assignée</option>
+                                        <option value="filles">Filles</option>
+                                        <option value="garcons">Garçons</option>
+                                      </select>
+                                    ) : (
+                                      <select
+                                        value={stuSection}
+                                        disabled={savingStudents}
+                                        onChange={e => handleQuickUpdateStudentSection(stu, e.target.value as StudentSection | '')}
+                                        className={`rounded-lg px-2 py-1 text-[11px] font-bold border outline-none cursor-pointer transition ${
+                                          stuSection === 'filles'
+                                            ? 'bg-rose-50 border-rose-200 text-rose-800'
+                                            : stuSection === 'garcons'
+                                            ? 'bg-sky-50 border-sky-200 text-sky-800'
+                                            : 'bg-slate-50 border-slate-200 text-slate-500'
+                                        }`}
+                                      >
+                                        <option value="">Non assignée</option>
+                                        <option value="filles">Filles</option>
+                                        <option value="garcons">Garçons</option>
+                                      </select>
+                                    )}
+                                  </td>
+                                  <td className="px-4 py-2.5">
+                                    <span className="font-mono text-[11px] text-indigo-700 font-bold">
+                                      EVAL-XXXX-{String(displayIdx + 1).padStart(2, '0')} → {stu.name}
                                     </span>
-                                  ) : isEditing ? (
-                                    <div className="inline-flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleSaveStudentEdit(stu.id)}
-                                        className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[11px] font-bold"
-                                      >
-                                        Enregistrer
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => setEditingStudentId(null)}
-                                        className="px-2 py-1 bg-slate-100 text-slate-600 rounded-lg text-[11px]"
-                                      >
-                                        Annuler
-                                      </button>
+                                  </td>
+                                  <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                                    {isBatchEditingMatricules ? (
+                                      <span className="text-[11px] text-indigo-600 font-semibold">
+                                        {(batchDraft?.studentNumber || '').trim().toUpperCase() !== (stu.studentNumber || '').trim().toUpperCase() ||
+                                        (batchDraft?.section ?? stuSection) !== stuSection
+                                          ? '🔄 Sera mis à jour'
+                                          : 'Inchangé'}
+                                      </span>
+                                    ) : isEditing ? (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSaveStudentEdit(stu.id)}
+                                          className="px-2.5 py-1 bg-emerald-600 text-white rounded-lg text-[11px] font-bold"
+                                        >
+                                          Enregistrer
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => setEditingStudentId(null)}
+                                          className="px-2 py-1 bg-slate-100 text-slate-600 rounded-lg text-[11px]"
+                                        >
+                                          Annuler
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <div className="inline-flex items-center gap-1">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingStudentId(stu.id);
+                                            setEditStudentName(stu.name);
+                                            setEditStudentNumber(stu.studentNumber);
+                                            setEditStudentSection(stuSection);
+                                          }}
+                                          className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
+                                          title="Modifier l'élève"
+                                        >
+                                          <Edit2 size={13} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteStudent(stu)}
+                                          className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
+                                          title="Supprimer l'élève"
+                                        >
+                                          <Trash2 size={13} />
+                                        </button>
+                                      </div>
+                                    )}
+                                  </td>
+                                </tr>
+                              );
+                            };
+
+                            if (!shouldGroup) {
+                              return filteredStudentsForCurrentGrade.map((stu, idx) => renderRow(stu, idx));
+                            }
+
+                            const groups: { key: string; title: string; badgeCls: string; rowCls: string; items: ClassStudent[] }[] = [
+                              {
+                                key: 'filles',
+                                title: 'Section Filles',
+                                badgeCls: 'bg-rose-600 text-white',
+                                rowCls: 'bg-rose-50/90 border-y border-rose-200 text-rose-900',
+                                items: filteredStudentsForCurrentGrade.filter(s => normalizeStudentSection(s.section) === 'filles'),
+                              },
+                              {
+                                key: 'garcons',
+                                title: 'Section Garçons',
+                                badgeCls: 'bg-sky-600 text-white',
+                                rowCls: 'bg-sky-50/90 border-y border-sky-200 text-sky-900',
+                                items: filteredStudentsForCurrentGrade.filter(s => normalizeStudentSection(s.section) === 'garcons'),
+                              },
+                              {
+                                key: 'unassigned',
+                                title: 'Section non assignée',
+                                badgeCls: 'bg-slate-600 text-white',
+                                rowCls: 'bg-slate-100/90 border-y border-slate-200 text-slate-700',
+                                items: filteredStudentsForCurrentGrade.filter(s => normalizeStudentSection(s.section) === ''),
+                              },
+                            ].filter(g => g.items.length > 0);
+
+                            return groups.map(group => (
+                              <React.Fragment key={group.key}>
+                                <tr className={group.rowCls}>
+                                  <td colSpan={7} className="px-4 py-2 text-[11px] font-black uppercase tracking-wide">
+                                    <div className="flex items-center gap-2">
+                                      <span>{group.title}</span>
+                                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${group.badgeCls}`}>
+                                        {group.items.length} élève{group.items.length > 1 ? 's' : ''}
+                                      </span>
                                     </div>
-                                  ) : (
-                                    <div className="inline-flex items-center gap-1">
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setEditingStudentId(stu.id);
-                                          setEditStudentName(stu.name);
-                                          setEditStudentNumber(stu.studentNumber);
-                                        }}
-                                        className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition"
-                                        title="Modifier l'élève"
-                                      >
-                                        <Edit2 size={13} />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteStudent(stu)}
-                                        className="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg transition"
-                                        title="Supprimer l'élève"
-                                      >
-                                        <Trash2 size={13} />
-                                      </button>
-                                    </div>
-                                  )}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                                  </td>
+                                </tr>
+                                {group.items.map((stu, idx) => renderRow(stu, idx))}
+                              </React.Fragment>
+                            ));
+                          })()}
                         </tbody>
                       </table>
                     </div>

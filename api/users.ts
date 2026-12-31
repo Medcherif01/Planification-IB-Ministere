@@ -32,6 +32,22 @@ function normalizeStudentNameKey(val: any): string {
     .trim();
 }
 
+function normalizeStudentSection(val: any): 'filles' | 'garcons' | '' {
+  const s = String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+  if (!s) return '';
+  if (s === 'filles' || s === 'fille' || s === 'f' || s === 'girl' || s === 'girls' || s === 'feminin' || s === 'بنات' || s === 'بنت' || s.includes('fille')) {
+    return 'filles';
+  }
+  if (s === 'garcons' || s === 'garcon' || s === 'g' || s === 'm' || s === 'boy' || s === 'boys' || s === 'masculin' || s === 'اولاد' || s === 'أولاد' || s === 'ولد' || s.includes('garcon')) {
+    return 'garcons';
+  }
+  return '';
+}
+
 function escapeRegex(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -231,6 +247,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
                 name: cleanName,
                 studentNumber: cleanMat || existing?.studentNumber || '',
                 grade: targetGrade,
+                section: st.section !== undefined ? normalizeStudentSection(st.section) : normalizeStudentSection(existing?.section),
                 birthDate: st.birthDate !== undefined ? String(st.birthDate).trim() : (existing?.birthDate || ''),
                 photoUrl: st.photoUrl !== undefined ? String(st.photoUrl).trim() : (existing?.photoUrl || ''),
                 createdAt: existing?.createdAt || st.createdAt || new Date().toISOString(),
@@ -447,6 +464,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             name: cleanName,
             studentNumber: cleanMat || existing?.studentNumber || '',
             grade: targetGrade,
+            section: st.section !== undefined ? normalizeStudentSection(st.section) : normalizeStudentSection(existing?.section),
             birthDate: st.birthDate !== undefined ? String(st.birthDate).trim() : (existing?.birthDate || ''),
             photoUrl: st.photoUrl !== undefined ? String(st.photoUrl).trim() : (existing?.photoUrl || ''),
             createdAt: existing?.createdAt || st.createdAt || new Date().toISOString(),

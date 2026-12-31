@@ -573,10 +573,13 @@ export interface UnitGroupingPreference {
 
 // ===== ÉVALUATION CRITÉRIÉE ÉLECTRONIQUE (PORTAIL ÉLÈVE & ENSEIGNANT) =====
 
+export type StudentSection = 'filles' | 'garcons';
+
 export interface IndividualAccessCode {
   code: string; // e.g. "EVAL-8492-01" ou token unique
   studentName?: string;
   studentNumber?: string;
+  section?: StudentSection | '';
   submissionId?: string;
   isUsed: boolean;
   usedAt?: string;
@@ -698,6 +701,7 @@ export interface ClassStudent {
   name: string;          // Nom et prénom de l'élève
   studentNumber: string; // Numéro d'inscription / Matricule
   grade: string;         // ex: "PEI 1", "PEI 2", "PEI 3", "PEI 4", "PEI 5"
+  section?: StudentSection | ''; // Section Filles ('filles') ou Garçons ('garcons')
   createdAt?: string;
   birthDate?: string;    // Date de naissance (optionnelle pour livret scolaire, ex: 15/12/2012)
   photoUrl?: string;     // URL ou dataUrl de la photo d'identité
