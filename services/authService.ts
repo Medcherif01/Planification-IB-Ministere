@@ -35,35 +35,53 @@ export interface ModificationRequest {
 
 // ── Session management ────────────────────────────────────────────────────────
 
+export function isBlockedLegacyUsername(val?: string | null): boolean {
+  const compact = String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\s\-_]/g, '')
+    .trim();
+  if (!compact) return false;
+  return compact.includes('alkawthar') || compact.includes('alkawtar') || compact === 'mohamed';
+}
+
+export function isBlockedLegacyUser(user?: Partial<AppUser> | null): boolean {
+  if (!user) return false;
+  if (isBlockedLegacyUsername(user.username)) return true;
+  if (user.role !== 'admin' && user.role !== 'teacher') return true;
+  return false;
+}
+
 export function getCurrentUser(): AppUser | null {
   try {
     const raw = localStorage.getItem('currentUser');
     const username = localStorage.getItem('userUsername') || '';
-    const normUser = username.trim().toLowerCase();
-    let parsedUser = '';
+    const storedRole = localStorage.getItem('userRole') || '';
+    let parsed: AppUser | null = null;
     try {
-      parsedUser = raw ? (JSON.parse(raw)?.username || '').trim().toLowerCase() : '';
-    } catch {}
+      parsed = raw ? (JSON.parse(raw) as AppUser) : null;
+    } catch {
+      parsed = null;
+    }
 
     if (
-      normUser === 'mohamed' || normUser === 'alkawthar' ||
-      parsedUser === 'mohamed' || parsedUser === 'alkawthar'
+      isBlockedLegacyUsername(username) ||
+      (parsed && isBlockedLegacyUser(parsed)) ||
+      (storedRole && storedRole !== 'admin' && storedRole !== 'teacher')
     ) {
       setCurrentUser(null);
-      if (typeof window !== 'undefined') {
-        window.location.reload();
-      }
       return null;
     }
-    if (!raw) return null;
-    return JSON.parse(raw) as AppUser;
+    if (!parsed) return null;
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export function setCurrentUser(user: AppUser | null): void {
-  if (user) {
+  if (user && !isBlockedLegacyUser(user)) {
     localStorage.setItem('currentUser', JSON.stringify(user));
     localStorage.setItem('isAuthenticated', 'true');
     localStorage.setItem('userRole', user.role);
@@ -75,7 +93,32 @@ export function setCurrentUser(user: AppUser | null): void {
     localStorage.removeItem('userRole');
     localStorage.removeItem('userName');
     localStorage.removeItem('userUsername');
+    localStorage.removeItem('authTimestamp');
+    localStorage.removeItem('userSession');
+    localStorage.removeItem('currentView');
   }
+}
+
+export async function verifyActiveSession(user: AppUser | null): Promise<{ valid: boolean; reason?: string }> {
+  if (!user || isBlockedLegacyUser(user)) {
+    return { valid: false, reason: 'legacy_account_disabled' };
+  }
+  try {
+    const response = await fetch('/api/users?action=verify-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: user.username }),
+    });
+    if (response.ok) {
+      const data = await response.json();
+      if (data && data.valid === false) {
+        return { valid: false, reason: data.reason || 'session_invalid' };
+      }
+    }
+  } catch {
+    // En cas de coupure réseau temporaire, ne pas déconnecter un enseignant valide
+  }
+  return { valid: true };
 }
 
 export function isAdmin(): boolean {
@@ -119,10 +162,10 @@ function getAuthHeaders(): Record<string, string> {
 }
 
 export async function loginUser(username: string, password: string): Promise<AppUser> {
-  const normUser = (username || '').trim().toLowerCase();
-  // Alkawthar n'a plus d'accès admin ni utilisateur, seul Mohamed2020 est administrateur
-  if (normUser === 'alkawthar' || normUser === 'mohamed') {
-    throw new Error('Identifiants incorrects');
+  const cleanUser = (username || '').trim();
+  // Alkawthar (et variantes) n'a plus d'accès admin ni utilisateur : seuls les comptes enseignants et admin sont autorisés
+  if (isBlockedLegacyUsername(cleanUser)) {
+    throw new Error('Ce compte a été désactivé. Veuillez utiliser votre compte enseignant ou administrateur.');
   }
 
   // Try MongoDB API first
@@ -130,17 +173,27 @@ export async function loginUser(username: string, password: string): Promise<App
     const response = await fetch('/api/users?action=login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ username, password }),
+      body: JSON.stringify({ username: cleanUser, password }),
     });
     if (response.ok) {
       const data = await response.json();
-      return data.user as AppUser;
+      const user = data?.user as AppUser | undefined;
+      if (!user || isBlockedLegacyUser(user)) {
+        throw new Error('Ce compte a été désactivé. Veuillez utiliser votre compte enseignant ou administrateur.');
+      }
+      return user;
     }
     if (response.status === 401) {
-      throw new Error('Identifiants incorrects');
+      const err = await response.json().catch(() => null);
+      throw new Error(err?.error || 'Identifiants incorrects');
     }
   } catch (e: any) {
-    if (e.message === 'Identifiants incorrects') throw e;
+    if (
+      e.message === 'Identifiants incorrects' ||
+      e.message?.includes('désactivé')
+    ) {
+      throw e;
+    }
     // Fall through to local fallback
     console.warn('[Auth] API non disponible, essai en local:', e.message);
   }
@@ -153,8 +206,8 @@ export async function loginUser(username: string, password: string): Promise<App
     'Mohamed2020': '120786Mmed',
   };
 
-  const user = LOCAL_USERS.find(u => u.username === username);
-  if (user && LOCAL_PASSWORDS[username] === password) {
+  const user = LOCAL_USERS.find(u => u.username === cleanUser);
+  if (user && LOCAL_PASSWORDS[cleanUser] === password) {
     return user;
   }
   throw new Error('Identifiants incorrects');

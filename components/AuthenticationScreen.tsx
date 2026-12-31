@@ -5,9 +5,10 @@ import { loginUser, setCurrentUser } from '../services/authService';
 interface AuthenticationScreenProps {
   onAuthenticated: () => void;
   onGoToStudentPortal?: () => void;
+  notice?: string;
 }
 
-const AuthenticationScreen: React.FC<AuthenticationScreenProps> = ({ onAuthenticated, onGoToStudentPortal }) => {
+const AuthenticationScreen: React.FC<AuthenticationScreenProps> = ({ onAuthenticated, onGoToStudentPortal, notice }) => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -65,6 +66,12 @@ const AuthenticationScreen: React.FC<AuthenticationScreenProps> = ({ onAuthentic
 
         <div className="p-8">
           <form onSubmit={handleSubmit} className="space-y-5">
+            {notice && !error && (
+              <div className="bg-amber-50 border border-amber-300 text-amber-900 px-4 py-3 rounded-lg flex items-center gap-3">
+                <AlertCircle size={18} className="flex-shrink-0 text-amber-600" />
+                <span className="text-xs font-semibold leading-relaxed">{notice}</span>
+              </div>
+            )}
             {error && (
               <div className={`bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg flex items-center gap-3 ${error ? 'animate-shake' : ''}`}>
                 <AlertCircle size={18} className="flex-shrink-0" />

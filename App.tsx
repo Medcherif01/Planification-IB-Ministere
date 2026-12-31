@@ -15,31 +15,43 @@ import { sanitizeUnitPlan } from './services/geminiService';
 import { loadPlansFromDatabase, savePlansToDatabase, migrateLocalStorageToMongoDB, needsMigration, cleanupInvalidLocalStorageKeys } from './services/databaseService';
 import { mergePlansWithReplacement, deduplicatePlans } from './services/excelBackupService';
 import { loadCriteria } from './services/ibCriteriaService';
-import { getCurrentUser, setCurrentUser, recordTeacherUnitChange, type AppUser } from './services/authService';
+import {
+  getCurrentUser,
+  setCurrentUser,
+  recordTeacherUnitChange,
+  isBlockedLegacyUsername,
+  isBlockedLegacyUser,
+  verifyActiveSession,
+  type AppUser,
+} from './services/authService';
 import { flushPendingInterAndSEASync } from './services/interdisciplinarySeaService';
 import { flushPendingSubmissions } from './services/onlineEvaluationService';
 
 // ─── Initialisation synchrone depuis localStorage ───────────────────────────
 function getInitialAuthState(): boolean {
   try {
-    const raw = (localStorage.getItem('currentUser') || '').toLowerCase();
-    const username = (localStorage.getItem('userUsername') || '').trim().toLowerCase();
+    const raw = localStorage.getItem('currentUser') || '';
+    const username = localStorage.getItem('userUsername') || '';
+    const role = localStorage.getItem('userRole') || '';
+    let parsed: Partial<AppUser> | null = null;
+    try {
+      parsed = raw ? (JSON.parse(raw) as Partial<AppUser>) : null;
+    } catch {
+      parsed = null;
+    }
+
     if (
-      username === 'mohamed' || raw.includes('"username":"mohamed"') ||
-      username === 'alkawthar' || raw.includes('"username":"alkawthar"')
+      isBlockedLegacyUsername(username) ||
+      (parsed && isBlockedLegacyUser(parsed)) ||
+      (role && role !== 'admin' && role !== 'teacher')
     ) {
-      localStorage.removeItem('currentUser');
-      localStorage.removeItem('isAuthenticated');
-      localStorage.removeItem('userRole');
-      localStorage.removeItem('userName');
-      localStorage.removeItem('userUsername');
-      if (typeof window !== 'undefined') {
-        window.location.reload();
-      }
+      setCurrentUser(null);
       return false;
     }
-    return localStorage.getItem('isAuthenticated') === 'true';
-  } catch { return false; }
+    return localStorage.getItem('isAuthenticated') === 'true' && Boolean(parsed);
+  } catch {
+    return false;
+  }
 }
 
 function getInitialSession(): { subject: string; grade: string; mode?: AppMode } | null {
@@ -115,6 +127,7 @@ function getInitialView(
 
 const App: React.FC = () => {
   const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => getInitialAuthState());
+  const [authNotice, setAuthNotice] = useState<string>('');
   const [currentUser, setCurrentUserState] = useState<AppUser | null>(() =>
     getInitialAuthState() ? getCurrentUser() : null
   );
@@ -154,6 +167,48 @@ const App: React.FC = () => {
   const [migrationDone, setMigrationDone] = useState(false);
   const [bookletGrade, setBookletGrade] = useState<string>('PEI 4');
   const [reloadTrigger, setReloadTrigger] = useState<number>(0);
+
+  // Vérification automatique de session : déconnecte immédiatement tout ancien compte Alkawthar ou compte supprimé/désactivé
+  useEffect(() => {
+    if (view === AppView.ARABIC_BOOKLET_PORTAL || view === AppView.ENGLISH_BOOKLET_PORTAL || view === AppView.STUDENT_PORTAL) {
+      return;
+    }
+
+    const forceLogoutWithNotice = (msg: string) => {
+      setCurrentUser(null);
+      setIsAuthenticated(false);
+      setCurrentUserState(null);
+      setSession(null);
+      setCurrentPlans([]);
+      setView(AppView.LOGIN);
+      setAuthNotice(msg);
+    };
+
+    const checkSession = async () => {
+      if (!isAuthenticated) return;
+      const activeUser = getCurrentUser();
+      if (!activeUser || isBlockedLegacyUser(activeUser)) {
+        forceLogoutWithNotice("L'ancien compte Alkawthar a été désactivé. Vous avez été déconnecté automatiquement. Veuillez vous reconnecter avec votre compte enseignant ou administrateur.");
+        return;
+      }
+      const res = await verifyActiveSession(activeUser);
+      if (!res.valid) {
+        forceLogoutWithNotice(
+          res.reason === 'legacy_account_disabled'
+            ? "L'ancien compte Alkawthar a été désactivé. Vous avez été déconnecté automatiquement. Veuillez vous reconnecter avec votre compte enseignant ou administrateur."
+            : "Votre session a été fermée car ce compte n'est plus actif. Veuillez vous reconnecter avec votre compte enseignant ou administrateur."
+        );
+      }
+    };
+
+    checkSession();
+    window.addEventListener('focus', checkSession);
+    window.addEventListener('storage', checkSession);
+    return () => {
+      window.removeEventListener('focus', checkSession);
+      window.removeEventListener('storage', checkSession);
+    };
+  }, [isAuthenticated, view]);
 
   // Ref pour suivre la session actuellement chargée et empêcher toute contamination inter-classes
   const loadedSessionKeyRef = React.useRef<string | null>(null);
@@ -286,6 +341,7 @@ const App: React.FC = () => {
   // ── Handlers ───────────────────────────────────────────────────────────────
 
   const handleAuthenticated = () => {
+    setAuthNotice('');
     setIsAuthenticated(true);
     const user = getCurrentUser();
     setCurrentUserState(user);
@@ -620,6 +676,7 @@ const App: React.FC = () => {
   if (!isAuthenticated) {
     return (
       <AuthenticationScreen
+        notice={authNotice}
         onAuthenticated={handleAuthenticated}
         onGoToStudentPortal={() => {
           setView(AppView.STUDENT_PORTAL);

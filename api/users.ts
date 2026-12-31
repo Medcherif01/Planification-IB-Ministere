@@ -48,6 +48,17 @@ function normalizeStudentSection(val: any): 'filles' | 'garcons' | '' {
   return '';
 }
 
+function isBlockedLegacyUsername(val: any): boolean {
+  const compact = String(val || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[\s\-_]/g, '')
+    .trim();
+  if (!compact) return false;
+  return compact.includes('alkawthar') || compact.includes('alkawtar') || compact === 'mohamed';
+}
+
 function escapeRegex(val: string): string {
   return val.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -145,8 +156,13 @@ async function seedAdminIfNeeded(db: ReturnType<MongoClient['db']>) {
     console.log('[Users] Admin migré de Mohamed vers Mohamed2020');
   }
 
-  // Supprimer tout ancien compte Alkawthar pour ne garder que Mohamed2020
-  await col.deleteMany({ username: { $regex: /^alkawthar$/i } });
+  // Supprimer tout ancien compte Alkawthar (et variantes) pour ne garder que l'admin Mohamed2020 et les enseignants
+  await col.deleteMany({
+    $or: [
+      { username: { $regex: /al[\s\-_]*kawt[h]?ar/i } },
+      { displayName: { $regex: /^al[\s\-_]*kawt[h]?ar$/i } },
+    ],
+  });
 
   const count = await col.countDocuments({ username: 'Mohamed2020' });
   if (count === 0) {
@@ -493,15 +509,36 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     if (!db) {
       res.setHeader('X-Storage-Mode', 'in-memory');
 
+      if (req.method === 'POST' && req.query.action === 'verify-session') {
+        const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+        if (!username || isBlockedLegacyUsername(username)) {
+          return res.status(200).json({ valid: false, reason: 'legacy_account_disabled' });
+        }
+        const user = inMemoryUsers.find(
+          u =>
+            u.username?.toLowerCase() === username.toLowerCase() &&
+            u.isActive !== false &&
+            (u.role === 'admin' || u.role === 'teacher')
+        );
+        return res.status(200).json({ valid: Boolean(user), reason: user ? undefined : 'not_found' });
+      }
+
       if (req.method === 'POST' && req.query.action === 'login') {
-        const { username, password } = req.body;
+        const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
         if (!username || !password) return res.status(400).json({ error: 'username et password requis' });
-        const cleanUser = String(username).trim().toLowerCase();
-        if (cleanUser === 'alkawthar' || cleanUser === 'mohamed') {
-          return res.status(401).json({ error: 'Identifiants incorrects' });
+        const cleanUser = username.toLowerCase();
+        if (isBlockedLegacyUsername(cleanUser)) {
+          return res.status(401).json({ error: 'Ce compte a été désactivé. Utilisez votre compte enseignant ou administrateur.' });
         }
         const hash = await hashPassword(password);
-        const user = inMemoryUsers.find(u => u.username?.toLowerCase() === cleanUser && u.passwordHash === hash && u.isActive !== false);
+        const user = inMemoryUsers.find(
+          u =>
+            u.username?.toLowerCase() === cleanUser &&
+            u.passwordHash === hash &&
+            u.isActive !== false &&
+            (u.role === 'admin' || u.role === 'teacher')
+        );
         if (!user) return res.status(401).json({ error: 'Identifiants incorrects' });
         return res.status(200).json({
           success: true,
@@ -516,19 +553,25 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
 
       if (req.method === 'GET') {
-        return res.status(200).json(inMemoryUsers.map(u => ({ ...u, passwordHash: undefined })));
+        return res.status(200).json(
+          inMemoryUsers
+            .filter(u => !isBlockedLegacyUsername(u.username) && (u.role === 'admin' || u.role === 'teacher'))
+            .map(u => ({ ...u, passwordHash: undefined }))
+        );
       }
 
       if (req.method === 'POST') {
-        const { username, password, displayName, subjects } = req.body;
+        const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+        const password = typeof req.body?.password === 'string' ? req.body.password : '';
+        const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+        const subjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
         if (!username || !password || !displayName) return res.status(400).json({ error: 'username, password et displayName requis' });
-        const cleanUser = String(username).trim().toLowerCase();
-        if (cleanUser === 'alkawthar' || cleanUser === 'mohamed') {
+        if (isBlockedLegacyUsername(username)) {
           return res.status(400).json({ error: 'Nom d\'utilisateur non autorisé' });
         }
         const hash = await hashPassword(password);
         const id = `user_${Date.now()}`;
-        const newUser = { id, _id: id, username, passwordHash: hash, role: 'teacher', displayName, subjects: subjects || [], createdAt: new Date().toISOString(), isActive: true };
+        const newUser = { id, _id: id, username, passwordHash: hash, role: 'teacher', displayName, subjects, createdAt: new Date().toISOString(), isActive: true };
         inMemoryUsers.push(newUser);
         return res.status(201).json({ success: true, id });
       }
@@ -539,19 +582,45 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const col = db.collection(COLLECTION);
     await seedAdminIfNeeded(db);
 
+    // ── POST /api/users?action=verify-session ────────────────────────────────
+    if (req.method === 'POST' && req.query.action === 'verify-session') {
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      if (!username || isBlockedLegacyUsername(username)) {
+        return res.status(200).json({ valid: false, reason: 'legacy_account_disabled' });
+      }
+      const user = await col.findOne(
+        {
+          username: { $regex: new RegExp(`^${escapeRegex(username)}$`, 'i') },
+          isActive: { $ne: false },
+          role: { $in: ['admin', 'teacher'] },
+        },
+        { projection: { passwordHash: 0 } }
+      );
+      if (!user) {
+        return res.status(200).json({ valid: false, reason: 'account_removed_or_inactive' });
+      }
+      return res.status(200).json({ valid: true });
+    }
+
     // ── POST /api/users?action=login ─────────────────────────────────────────
     if (req.method === 'POST' && req.query.action === 'login') {
-      const { username, password } = req.body;
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
       if (!username || !password) {
         return res.status(400).json({ error: 'username et password requis' });
       }
-      const cleanUser = String(username).trim().toLowerCase();
-      if (cleanUser === 'alkawthar' || cleanUser === 'mohamed') {
-        return res.status(401).json({ error: 'Identifiants incorrects' });
+      const cleanUser = username.toLowerCase();
+      if (isBlockedLegacyUsername(cleanUser)) {
+        return res.status(401).json({ error: 'Ce compte a été désactivé. Utilisez votre compte enseignant ou administrateur.' });
       }
       const hash = await hashPassword(password);
-      const user = await col.findOne({ username: { $regex: new RegExp(`^${escapeRegex(cleanUser)}$`, 'i') }, passwordHash: hash, isActive: true });
-      if (!user) {
+      const user = await col.findOne({
+        username: { $regex: new RegExp(`^${escapeRegex(cleanUser)}$`, 'i') },
+        passwordHash: hash,
+        isActive: true,
+        role: { $in: ['admin', 'teacher'] },
+      });
+      if (!user || isBlockedLegacyUsername(user.username)) {
         return res.status(401).json({ error: 'Identifiants incorrects' });
       }
       return res.status(200).json({
@@ -572,10 +641,15 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (callerRole !== 'admin') {
         return res.status(403).json({ error: 'Accès réservé à l\'administrateur' });
       }
-      const users = await col.find({}, {
-        projection: { passwordHash: 0 }
-      }).toArray();
-      return res.status(200).json(users.map(u => ({ ...u, id: u._id.toString() })));
+      const users = await col.find(
+        { role: { $in: ['admin', 'teacher'] } },
+        { projection: { passwordHash: 0 } }
+      ).toArray();
+      return res.status(200).json(
+        users
+          .filter(u => !isBlockedLegacyUsername(u.username))
+          .map(u => ({ ...u, id: u._id.toString() }))
+      );
     }
 
     // ── POST /api/users — Créer un enseignant (admin only) ──────────────────
@@ -584,11 +658,17 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       if (callerRole !== 'admin') {
         return res.status(403).json({ error: 'Accès réservé à l\'administrateur' });
       }
-      const { username, password, displayName, subjects } = req.body;
+      const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+      const password = typeof req.body?.password === 'string' ? req.body.password : '';
+      const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName.trim() : '';
+      const subjects = Array.isArray(req.body?.subjects) ? req.body.subjects : [];
       if (!username || !password || !displayName) {
         return res.status(400).json({ error: 'username, password et displayName requis' });
       }
-      const existing = await col.findOne({ username });
+      if (isBlockedLegacyUsername(username)) {
+        return res.status(400).json({ error: 'Nom d\'utilisateur non autorisé' });
+      }
+      const existing = await col.findOne({ username: { $regex: new RegExp(`^${escapeRegex(username)}$`, 'i') } });
       if (existing) {
         return res.status(409).json({ error: 'Ce nom d\'utilisateur existe déjà' });
       }
@@ -598,7 +678,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         passwordHash: hash,
         role: 'teacher',
         displayName,
-        subjects: subjects || [],
+        subjects,
         createdAt: new Date().toISOString(),
         isActive: true,
       });
@@ -613,13 +693,19 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       }
       const { id } = req.query;
       if (!id) return res.status(400).json({ error: 'id requis' });
-      const { username, password, displayName, subjects, isActive } = req.body;
+      const { username, password, displayName, subjects, isActive } = req.body || {};
       const update: Record<string, unknown> = {};
-      if (username !== undefined) update.username = username;
-      if (displayName !== undefined) update.displayName = displayName;
-      if (subjects !== undefined) update.subjects = subjects;
-      if (isActive !== undefined) update.isActive = isActive;
-      if (password) update.passwordHash = await hashPassword(password);
+      if (username !== undefined) {
+        const cleanNewUser = String(username).trim();
+        if (isBlockedLegacyUsername(cleanNewUser)) {
+          return res.status(400).json({ error: 'Nom d\'utilisateur non autorisé' });
+        }
+        update.username = cleanNewUser;
+      }
+      if (displayName !== undefined) update.displayName = String(displayName).trim();
+      if (subjects !== undefined && Array.isArray(subjects)) update.subjects = subjects;
+      if (isActive !== undefined) update.isActive = Boolean(isActive);
+      if (password && typeof password === 'string') update.passwordHash = await hashPassword(password);
       update.updatedAt = new Date().toISOString();
       await col.updateOne({ _id: new ObjectId(id as string) }, { $set: update });
       return res.status(200).json({ success: true });
@@ -639,7 +725,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
     return res.status(405).json({ error: 'Méthode non autorisée' });
   } catch (error: any) {
-    console.warn('[API users] Fallback:', error?.message);
-    return res.status(200).json(inMemoryUsers.map(u => ({ ...u, passwordHash: undefined })));
+    console.warn('[API users] Erreur:', error?.message);
+    if (req.query.action === 'login' || req.query.action === 'verify-session') {
+      return res.status(500).json({ error: 'Erreur serveur d\'authentification' });
+    }
+    return res.status(200).json(
+      inMemoryUsers
+        .filter(u => !isBlockedLegacyUsername(u.username) && (u.role === 'admin' || u.role === 'teacher'))
+        .map(u => ({ ...u, passwordHash: undefined }))
+    );
   }
 }
