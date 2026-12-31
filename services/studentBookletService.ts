@@ -161,6 +161,12 @@ export function getArabicBookletSubjectForGrade(grade?: string): string {
     : 'Acquisition de langue (اللغة العربية)';
 }
 
+export function getEnglishBookletSubjectForGrade(grade?: string): string {
+  return isDPGrade(grade)
+    ? 'Acquisition de langues – Anglais'
+    : 'Acquisition de langues (Anglais)';
+}
+
 export interface SubjectCriteriaMeta {
   A: string;
   B: string;

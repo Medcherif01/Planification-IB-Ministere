@@ -140,6 +140,35 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
     return `${origin}/?mode=arabic-booklet`;
   }, []);
 
+  // Direct English teacher single universal shareable link modal state
+  const [isEnglishLinksModalOpen, setIsEnglishLinksModalOpen] = useState<boolean>(false);
+  const [copiedEnglishLink, setCopiedEnglishLink] = useState<boolean>(false);
+
+  const englishUniversalDirectLink = useMemo(() => {
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    return `${origin}/?mode=english-booklet`;
+  }, []);
+
+  const handleCopyEnglishLink = async () => {
+    const url = englishUniversalDirectLink;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedEnglishLink(true);
+      setTimeout(() => setCopiedEnglishLink(false), 2500);
+    } catch {
+      try {
+        const el = document.createElement('textarea');
+        el.value = url;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedEnglishLink(true);
+        setTimeout(() => setCopiedEnglishLink(false), 2500);
+      } catch {}
+    }
+  };
+
   const handleCopyArabicLink = async () => {
     const url = arabicUniversalDirectLink;
     try {
@@ -742,6 +771,16 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
             >
               <Link2 size={14} />
               Lien direct Arabe
+            </button>
+
+            {/* Bouton Lien direct unique pour enseignants d'Anglais */}
+            <button
+              onClick={() => setIsEnglishLinksModalOpen(true)}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold transition shadow-sm"
+              title="Obtenir le lien unique d'accès direct pour les enseignants d'Anglais (toutes les classes PEI et DP sans connexion)"
+            >
+              <Link2 size={14} />
+              Lien direct Anglais
             </button>
 
             {/* Action buttons: Print preview */}
@@ -1857,6 +1896,105 @@ export const StudentBookletsManager: React.FC<StudentBookletsManagerProps> = ({
               <button
                 type="button"
                 onClick={() => setIsArabicLinksModalOpen(false)}
+                className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition flex-shrink-0"
+              >
+                Fermer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Modal Lien direct unique pour les enseignants d'Anglais (toutes classes) ── */}
+      {isEnglishLinksModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-xl w-full overflow-hidden">
+            <div className="bg-gradient-to-r from-[#0a3c4a] to-teal-700 text-white px-5 py-4 flex items-center justify-between">
+              <div>
+                <h3 className="font-extrabold text-base flex items-center gap-2">
+                  <Link2 size={18} className="text-teal-200" />
+                  Lien direct unique — Enseignants d'Anglais (Toutes les classes)
+                </h3>
+                <p className="text-xs text-teal-100 mt-0.5">
+                  Un seul lien donnant accès exclusivement aux livrets des élèves (Anglais) sans login ni mot de passe, et sans accès au reste du site.
+                </p>
+              </div>
+              <button
+                onClick={() => setIsEnglishLinksModalOpen(false)}
+                className="p-1.5 bg-white/10 hover:bg-white/20 rounded-lg transition"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="bg-teal-50/70 border border-teal-200 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#0a3c4a]">
+                    Lien unique à partager aux enseignants d'Anglais :
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                    Sans login · Livrets uniquement
+                  </span>
+                </div>
+
+                <div className="text-xs font-mono bg-white border-2 border-teal-200 rounded-xl px-3.5 py-2.5 text-slate-800 break-all select-all">
+                  {englishUniversalDirectLink}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCopyEnglishLink}
+                    className={`flex-1 flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition shadow-sm ${
+                      copiedEnglishLink
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-[#0a3c4a] hover:bg-teal-800 text-white'
+                    }`}
+                  >
+                    <Link2 size={15} />
+                    <span>{copiedEnglishLink ? '✓ Lien copié !' : 'Copier le lien unique'}</span>
+                  </button>
+                  <a
+                    href={englishUniversalDirectLink}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-extrabold transition shadow-sm"
+                  >
+                    <ExternalLink size={15} />
+                    <span>Ouvrir le portail</span>
+                  </a>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold text-slate-600">
+                  Classes accessibles directement depuis ce lien ({ALL_GRADES.length} classes) :
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {ALL_GRADES.map(g => (
+                    <span
+                      key={g}
+                      className={`text-xs font-extrabold px-2.5 py-1 rounded-lg border ${
+                        isDPGrade(g)
+                          ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
+                          : 'bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      {g}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                Toutes les notes, compétences ATL et observations IA enregistrées se synchronisent instantanément.
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsEnglishLinksModalOpen(false)}
                 className="px-4 py-1.5 bg-slate-200 hover:bg-slate-300 text-slate-800 rounded-lg text-xs font-bold transition flex-shrink-0"
               >
                 Fermer

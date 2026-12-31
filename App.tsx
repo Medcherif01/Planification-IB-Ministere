@@ -10,6 +10,7 @@ import StudentEvaluationPortal from './components/StudentEvaluationPortal';
 import TeacherEvaluationsManager from './components/TeacherEvaluationsManager';
 import StudentBookletsManager from './components/StudentBookletsManager';
 import ArabicBookletTeacherPortal from './components/ArabicBookletTeacherPortal';
+import EnglishBookletTeacherPortal from './components/EnglishBookletTeacherPortal';
 import { sanitizeUnitPlan } from './services/geminiService';
 import { loadPlansFromDatabase, savePlansToDatabase, migrateLocalStorageToMongoDB, needsMigration, cleanupInvalidLocalStorageKeys } from './services/databaseService';
 import { mergePlansWithReplacement, deduplicatePlans } from './services/excelBackupService';
@@ -63,6 +64,21 @@ function isArabicBookletDirectUrl(): boolean {
   }
 }
 
+function isEnglishBookletDirectUrl(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    const urlParams = new URLSearchParams(window.location.search);
+    const pathname = (window.location.pathname || '').replace(/\/+$/, '').toLowerCase();
+    return (
+      urlParams.get('mode') === 'english-booklet' ||
+      urlParams.get('englishBooklet') === '1' ||
+      pathname === '/english-booklet'
+    );
+  } catch {
+    return false;
+  }
+}
+
 function getInitialView(
   authenticated: boolean,
   session: { subject: string; grade: string; mode?: AppMode } | null
@@ -71,6 +87,9 @@ function getInitialView(
     if (typeof window !== 'undefined') {
       if (isArabicBookletDirectUrl()) {
         return AppView.ARABIC_BOOKLET_PORTAL;
+      }
+      if (isEnglishBookletDirectUrl()) {
+        return AppView.ENGLISH_BOOKLET_PORTAL;
       }
       const urlParams = new URLSearchParams(window.location.search);
       if (urlParams.get('mode') === 'student' || urlParams.get('code') || urlParams.get('eval')) {
@@ -146,9 +165,9 @@ const App: React.FC = () => {
     return () => window.removeEventListener('planifications_updated', handlePlansUpdated);
   }, []);
 
-  // Migration automatique au démarrage (ignorée sur le lien direct des enseignants d'arabe)
+  // Migration automatique au démarrage (ignorée sur les liens directs Arabe / Anglais)
   useEffect(() => {
-    if (view === AppView.ARABIC_BOOKLET_PORTAL) return;
+    if (view === AppView.ARABIC_BOOKLET_PORTAL || view === AppView.ENGLISH_BOOKLET_PORTAL) return;
     const runMigration = async () => {
       if (migrationDone) return;
       try {
@@ -178,7 +197,7 @@ const App: React.FC = () => {
 
   // Charger les plans et les critères IB quand la session change (et vider immédiatement pour éviter toute fuite vers une autre classe)
   useEffect(() => {
-    if (view === AppView.ARABIC_BOOKLET_PORTAL) return;
+    if (view === AppView.ARABIC_BOOKLET_PORTAL || view === AppView.ENGLISH_BOOKLET_PORTAL) return;
     if (session && session.subject && session.grade) {
       const targetKey = `${session.subject.trim()}_${session.grade.trim()}`;
       const currentSeq = ++loadSeqRef.current;
@@ -579,6 +598,18 @@ const App: React.FC = () => {
   if (view === AppView.ARABIC_BOOKLET_PORTAL || isArabicBookletDirectUrl()) {
     return (
       <ArabicBookletTeacherPortal
+        initialGrade={arabicPortalParams.grade}
+        initialTerm={arabicPortalParams.term}
+        lockGrade={arabicPortalParams.lockGrade}
+      />
+    );
+  }
+
+  // Portail direct sans connexion pour les enseignants d'Acquisition de langues (Anglais)
+  // Accès strictement limité aux livrets scolaires des élèves (aucun bouton de retour vers le reste du site)
+  if (view === AppView.ENGLISH_BOOKLET_PORTAL || isEnglishBookletDirectUrl()) {
+    return (
+      <EnglishBookletTeacherPortal
         initialGrade={arabicPortalParams.grade}
         initialTerm={arabicPortalParams.term}
         lockGrade={arabicPortalParams.lockGrade}
